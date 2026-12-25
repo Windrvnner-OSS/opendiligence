@@ -22,6 +22,8 @@ type SubstituteInput = ParseSource & {
   env?: Record<string, string | undefined>
   /** Collects the resolved path of every {file:path} the text reads. */
   references?: Set<string>
+  /** Collects the {env:VAR} and {file:path} values that are missing and so were replaced with nothing. */
+  problems?: string[]
 }
 
 const replaceEnv = (text: string, env: Record<string, string | undefined> | undefined, escape: boolean) =>
@@ -42,6 +44,7 @@ export function substituteEnv(text: string, env?: Record<string, string | undefi
 
 /** Apply {env:VAR} and {file:path} substitutions to config text. */
 export const substitute = Effect.fn("ConfigVariable.substitute")(function* (input: SubstituteInput) {
+  input.problems?.push(...missingEnv(input.text, input.env))
   if (!input.text.includes("{file:")) return substituteEnv(input.text, input.env)
   // Escape only when raw values break the JSON (e.g. Windows paths), so configs that parse today keep their meaning.
   const raw = yield* substituteFiles(input, replaceEnv(input.text, input.env, false))
@@ -51,10 +54,20 @@ export const substitute = Effect.fn("ConfigVariable.substitute")(function* (inpu
   return yield* substituteFiles(input, replaceEnv(input.text, input.env, true))
 })
 
+const missingEnv = (text: string, env: Record<string, string | undefined> | undefined) => {
+  const used = text
+    .split("\n")
+    .flatMap((line) => (line.trimStart().startsWith("//") ? [] : [...line.matchAll(/\{env:([^}]+)\}/g)]))
+  return Array.from(new Set(used.map((match) => match[1])))
+    .filter((name) => !(env?.[name] ?? process.env[name]))
+    .map((name) => `{env:${name}} has no value here, so it was left empty.`)
+}
+
 const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, text: string) {
   const fs = yield* FSUtil.Service
   const configDir = input.type === "path" ? path.dirname(input.path) : input.dir
   const configSource = input.type === "path" ? input.path : input.source
+  const problems = new Set<string>()
   let out = ""
   let cursor = 0
 
@@ -78,6 +91,7 @@ const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, tex
     // Like a missing {env:VAR}, a missing or unreadable file substitutes empty so one stale secret
     // reference cannot take down every Location that loads this config.
     const fileContent = yield* fs.readFileString(resolvedPath).pipe(
+      Effect.tapError(() => Effect.sync(() => problems.add(`${token} can't be read, so it was left empty.`))),
       Effect.catch((cause) =>
         Effect.logWarning("config file reference is missing or unreadable", {
           source: configSource,
@@ -92,5 +106,7 @@ const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, tex
     cursor = index + token.length
   }
 
+  // An escaped second pass over the same text meets the same files.
+  input.problems?.push(...problems.difference(new Set(input.problems)))
   return out + text.slice(cursor)
 })

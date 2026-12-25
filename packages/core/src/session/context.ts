@@ -28,8 +28,10 @@ import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Location } from "../location.js"
 import { MachineInstructions } from "../machine/instructions.js"
 import { Environments } from "../environments.js"
+import { Mcp } from "../mcp/index.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
+import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { EnvSecretInstructions } from "../env-secret/instructions.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { Skill } from "../skill.js"
@@ -124,6 +126,7 @@ const layer = Layer.effect(
     const sessionCwd = yield* SessionCwd.make
     const cwdInstructions = yield* SessionCwdInstructions.Service
     const machineInstructions = yield* MachineInstructions.Service
+    const mcp = yield* Mcp.Service
     const mcpInstructions = yield* McpInstructions.Service
     const mcpTools = yield* McpTool.Service
     const models = yield* SessionRunnerModel.Service
@@ -194,7 +197,7 @@ const layer = Layer.effect(
         return yield* Effect.interrupt
 
       const scope = Diligence.desktop ? yield* Diligence.check(db, session.id) : undefined
-      if (!scope) yield* mcpTools.flush
+      yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
@@ -240,11 +243,14 @@ const layer = Layer.effect(
         tools: scope
           ? {
               ...available,
-              allowed: Diligence.tools(
-                scope,
-                !!session.parentID || agent.info.mode === "subagent",
-                WorkbookEngine.enabled && agent.id === Agent.defaultID,
-              ),
+              allowed: new Set([
+                ...Diligence.tools(
+                  scope,
+                  !!session.parentID || agent.info.mode === "subagent",
+                  WorkbookEngine.enabled && agent.id === Agent.defaultID,
+                ),
+                ...((yield* mcp.servers()).length ? Diligence.mcpTools : []),
+              ]),
             }
           : available,
       })
@@ -255,11 +261,14 @@ const layer = Layer.effect(
             : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
         const instructions = agent.info.instructions
         const skill = Skill.available(yield* skills.list(), policy).find((item) => item.id === "diligence")
-        const system = SessionSystemPrompt.make(
-          tools.definitions.map((tool) => tool.name),
-          skill?.content,
-        )
-        const current = Diligence.requireCurrent(db, scope)
+        const system = [
+          SessionSystemPrompt.make(
+            tools.definitions.map((tool) => tool.name),
+            skill?.content,
+          ),
+          // Only the user's own agents have a prompt here. It adds to the deal prompt and doesn't replace it.
+          ...(agent.info.system ? [agent.info.system] : []),
+        ].join("\n\n")
         return {
           session,
           agent: { ...agent, info: { ...agent.info, system } },
@@ -268,12 +277,22 @@ const layer = Layer.effect(
             execute: (input: Parameters<Tool.Snapshot["execute"]>[0]) =>
               input.sessionID !== session.id
                 ? Effect.interrupt
-                : current.pipe(
-                    Effect.andThen(tools.execute(input)),
-                    Effect.tap(() => current),
-                  ),
+                : Effect.gen(function* () {
+                    // Turning web access off keeps this step running, so its page calls check again.
+                    if (
+                      input.call.name === WebFetchTool.name &&
+                      !(yield* Diligence.current(db, scope.projectId, scope.root)).web
+                    )
+                      return yield* Effect.fail(
+                        new Tool.Error({ message: "Web access is turned off for this project." }),
+                      )
+                    return yield* tools.execute(input)
+                  }),
           },
           instructions: Instructions.combine([
+            yield* mcpInstructions.load(tools),
+            yield* skillInstructions.load(policy),
+            yield* discovery.load(),
             // The other built-ins describe the server's folders and platform, which deal chats leave out.
             InstructionBuiltIns.date,
             AgentInstructions.make(
@@ -393,6 +412,7 @@ export const node = makeLocationNode({
     Location.node,
     MachineInstructions.node,
     Environments.node,
+    Mcp.node,
     McpInstructions.node,
     McpTool.node,
     EnvSecretInstructions.node,

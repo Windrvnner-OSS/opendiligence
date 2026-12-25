@@ -124,6 +124,8 @@ export const read = Effect.fn("ReadTool.read")(function* (
   input: AbsolutePath,
   resource: string,
   page: PageInput = {},
+  // Up to this many bytes, a text file is returned whole instead of as a page.
+  whole = 0,
 ) {
   const virtual = resource.startsWith("skill://")
   const first = yield* files.read(input, { offset: 0, length: FIRST_CHUNK }).pipe(
@@ -157,14 +159,15 @@ export const read = Effect.fn("ReadTool.read")(function* (
     }
   }
 
-  const paged = first.info.size > MAX_READ_BYTES || isExcerpt(page)
+  const paged = first.info.size > Math.max(MAX_READ_BYTES, whole) || isExcerpt(page)
   if (!paged) {
-    if (first.bytes.includes(0)) return yield* new BinaryFileError({ resource })
-    const content = new TextDecoder().decode(first.bytes)
+    const { bytes } = first.bytes.length < first.info.size ? yield* readFile(files, input, resource) : first
+    if (bytes.includes(0)) return yield* new BinaryFileError({ resource })
+    const content = new TextDecoder().decode(bytes)
     const lines = content.split("\n")
     // A final separator ends the last physical line; keep it in whole-file content.
     const count = lines.at(-1) === "" ? lines.length - 1 : lines.length
-    if (count <= MAX_READ_LINES && Buffer.byteLength(content) <= MAX_READ_BYTES)
+    if (whole || (count <= MAX_READ_LINES && Buffer.byteLength(content) <= MAX_READ_BYTES))
       return { type: "text" as const, content, offset: 1, lineCount: count }
   }
 
@@ -187,16 +190,16 @@ const readFile = (
 type Checkpoint = { byte: number; length: number; firstLine: number; start: number; lastLine: number }
 
 // Paging forward through a long file asks for the line after the last page. Remember where that line starts in
-// this version of the file (size and modification time), so the next page seeks there instead of counting lines
+// this version of the file, so the next page seeks there instead of counting lines
 // from the start again, which on a network share means reading the whole file again.
-type PageStarts = { size: number; mtimeMs: number; lines: Map<number, number> }
+type PageStarts = { version: string; lines: Map<number, number> }
 const pageStarts = new WeakMap<Files, Map<string, PageStarts>>()
 const MAX_REMEMBERED_FILES = 64
 const MAX_REMEMBERED_STARTS = 256
 
 function rememberedStart(files: Files, input: AbsolutePath, info: FileInfo, line: number) {
   const known = pageStarts.get(files)?.get(input)
-  if (!known || known.size !== info.size || known.mtimeMs !== info.mtimeMs) return
+  if (known?.version !== Environment.versionOf(info)) return
   let best: { line: number; byte: number } | undefined
   for (const [start, byte] of known.lines)
     if (start <= line && (!best || start > best.line)) best = { line: start, byte }
@@ -207,10 +210,8 @@ function rememberStart(files: Files, input: AbsolutePath, info: FileInfo, line: 
   const byFile = pageStarts.get(files) ?? new Map<string, PageStarts>()
   pageStarts.set(files, byFile)
   const current = byFile.get(input)
-  const known =
-    current && current.size === info.size && current.mtimeMs === info.mtimeMs
-      ? current
-      : { size: info.size, mtimeMs: info.mtimeMs, lines: new Map<number, number>() }
+  const version = Environment.versionOf(info)
+  const known = current?.version === version ? current : { version, lines: new Map<number, number>() }
   byFile.delete(input)
   byFile.set(input, known)
   if (byFile.size > MAX_REMEMBERED_FILES) byFile.delete(byFile.keys().next().value!)

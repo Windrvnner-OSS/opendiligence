@@ -118,6 +118,7 @@ fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut Hash
 }
 
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
+static WEB_VERSION: AtomicU64 = AtomicU64::new(0);
 
 static SANDBOX_STORE: OnceLock<Mutex<ScopedMap<crate::path::Directories>>> = OnceLock::new();
 static GIT_STORE: OnceLock<Mutex<ScopedMap<bool>>> = OnceLock::new();
@@ -158,11 +159,11 @@ pub(crate) fn estimated_bytes() -> usize {
             let names = meta.selection.iter().flat_map(|s| s.files.iter().chain(&s.folders));
             meta.name.capacity().saturating_add(meta.start.capacity())
                 .saturating_add(names.map(String::capacity).sum::<usize>())
-                .saturating_add(meta.selection.as_ref().and_then(|s| s.experimental.qa.as_ref()).map_or(0, |target| {
+                .saturating_add(meta.selection.iter().flat_map(|s| &s.experimental.qa).map(|target| {
                     let columns = target.columns.iter().flatten();
                     size_of::<SelectedSheet>() + target.file.capacity() + target.sheet.capacity()
                         + columns.map(|(field, heading)| field.capacity() + heading.as_ref().map_or(0, String::capacity)).sum::<usize>()
-                }))
+                }).sum::<usize>())
         }))
 }
 
@@ -360,7 +361,11 @@ pub struct ProjectSelection {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct ProjectSelectionExperimental {
-    pub qa: Option<Box<SelectedSheet>>,
+    #[serde(default)]
+    pub qa: Vec<SelectedSheet>,
+    /// Page reading and web pictures in replies.
+    #[serde(default)]
+    pub web: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -374,7 +379,7 @@ pub struct SelectedSheet {
 /// The heading text of each Q&A log field. `None` isn't in the sheet; a missing field isn't chosen yet.
 pub type LogColumns = BTreeMap<String, Option<String>>;
 
-/// One worksheet of a workbook, as the server describes it for use as the Q&A log.
+/// One worksheet of a workbook, as the server describes it for use as a Q&A log.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct SheetCandidate {
     pub name: String,
@@ -404,6 +409,19 @@ pub struct ProjectMeta {
 
 fn meta_store() -> &'static Mutex<ScopedMap<ProjectMeta>> {
     META_STORE.get_or_init(Default::default)
+}
+
+/// Changes whenever a project's web access does, so a drawn reply shows or leaves out its web pictures.
+pub fn project_web_version() -> u64 {
+    WEB_VERSION.load(Ordering::Acquire)
+}
+
+fn store_meta(store: &mut HashMap<String, ProjectMeta>, id: String, meta: ProjectMeta) {
+    let web = |m: &ProjectMeta| m.selection.as_ref().is_some_and(|s| s.experimental.web);
+    let on = web(&meta);
+    if store.insert(id, meta).is_some_and(|old| web(&old)) != on {
+        WEB_VERSION.fetch_add(1, Ordering::Release);
+    }
 }
 
 /// Project settings as the active server last reported them.
@@ -527,7 +545,7 @@ pub fn parse_project(p: &Value) -> Option<Project> {
             if p.get("selection").is_none() {
                 meta.selection = store.get(&id).and_then(|old| old.selection.clone());
             }
-            store.insert(id.clone(), meta);
+            store_meta(store, id.clone(), meta);
         });
     }
     let fallback = Some(crate::path::basename(&dir)).filter(|n| !n.is_empty()).unwrap_or(&dir);
@@ -594,7 +612,7 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                 let store = scoped_entry(&mut outer, scope);
                 for w in &mut raw {
                     if !w.project.id.is_empty() {
-                        store.insert(w.project.id.clone(), std::mem::take(&mut w.meta));
+                        store_meta(store, w.project.id.clone(), std::mem::take(&mut w.meta));
                     }
                 }
             }

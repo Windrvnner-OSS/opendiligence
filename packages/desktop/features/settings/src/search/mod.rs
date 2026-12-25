@@ -280,7 +280,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
                 key!("settings.roles.subagent.explore.title"),
                 Some(key!("settings.roles.section.subagents")),
                 Some(key!("settings.roles.subagent.explore.description")),
-                "subagent explore search agent model override default session",
+                "subagent explore research search agent model override default session",
             );
         }
         let (title_page, title_section) = if s.settings().model_roles() {
@@ -332,7 +332,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps"), "model context protocol tools"),
         (ExtensionsTab::Plugins, "plugins", t!("settings.extensions.tab.plugins"), "extension gui built-in"),
         (ExtensionsTab::Skills, "skills", t!("settings.extensions.tab.skills"), ""),
-    ] {
+    ].into_iter().filter(|(tab, ..)| tab.available()) {
         let mut e = entry(format!("extensions:{id}"), &Page::Extensions, title, Page::Extensions.label(), None, keywords, "", false);
         e.subtab = Some(tab);
         out.push(e);

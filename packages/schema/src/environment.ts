@@ -27,6 +27,8 @@ export interface FileInfo {
   readonly type: FileType
   readonly size: number
   readonly mtimeMs: number
+  /** Local files only. Also changes when a file is replaced by one of the same size and time. */
+  readonly stamp?: string
 }
 
 export interface DirEntry {

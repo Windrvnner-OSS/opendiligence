@@ -87,7 +87,7 @@ const found = (file: string, count: number, text = "match") => ({
       submatches: [],
     }),
   ),
-  more: false,
+  count,
 })
 const show = (match: { readonly line: number; readonly text: string }) => `${match.line}: ${match.text}`
 
@@ -108,6 +108,7 @@ test("matching files share the results", () => {
     "c.pdf:2",
   ])
   expect(shared.truncated).toBe(true)
+  expect(shared.content).toStartWith("Showing 5 of 9 matches.\n")
   expect(shared.content).toContain("More matches in a.csv, c.pdf.")
 
   const fewer = DealSearch.render(all, 2, ["Note"], 10_000, show)
@@ -202,4 +203,58 @@ test("files that were not searched come first, and notes about images take one l
     "Partial review of b.xlsx: Comments are omitted",
     "Images, drawings or formatting not searched in a.pdf, e.pdf, h0.pdf, h1.pdf, h2.pdf and 4 more files.",
   ])
+})
+
+test("the user sees how many files a search left out, and every one by name", () => {
+  const types = Array.from({ length: 7 }, (_, index) => ({ kind: "type" as const, file: `photos/${index}.JPG` }))
+  const images = Array.from({ length: 7 }, (_, index) => ({ kind: "images" as const, file: `h${index}.pdf` }))
+  const parts = Array.from({ length: 12 }, (_, index) => ({
+    kind: "part" as const,
+    file: `b${index}.xlsx`,
+    text: "Comments are omitted",
+  }))
+  const unread = Array.from({ length: 60 }, (_, index) => DealSearch.unavailable(`d${index}.pdf`))
+  const warning = DealSearch.warning([...types, ...images, ...parts, ...unread], [], ["Archive is left out."])
+  expect(warning?.summary).toBe("67 files not searched, 12 in part")
+  const details = warning?.details.join("\n")
+  for (const note of [...types, ...images, ...parts, ...unread]) expect(details).toContain(note.file)
+  expect(details).toContain("Archive is left out.")
+  expect(DealSearch.warning(unread.slice(0, 1))?.summary).toBe("1 file not searched")
+  expect(DealSearch.warning(parts.slice(0, 1))?.summary).toBe("1 file searched in part")
+  expect(DealSearch.warning([], ["Partial search."])?.summary).toBe("Some files not searched")
+  expect(DealSearch.warning(images, [], ["Archive is left out."])).toMatchObject({
+    summary: "Archive folders not searched",
+    details: [expect.stringContaining("h6.pdf"), "Archive is left out."],
+  })
+  // Images and formatting alone never reach the headline.
+  for (const warning of [DealSearch.warning(unread), DealSearch.warning([], [], ["Archive is left out."])])
+    expect(warning).not.toHaveProperty("minor")
+  expect(DealSearch.warning(images)).toMatchObject({ summary: "Some details not searched", minor: true })
+  expect(DealSearch.warning([])).toBeUndefined()
+})
+
+test("charts count as missing content, pictures and formatting don't", () => {
+  const kinds = (warning: string) => DealSearch.coverage("a.docx", [warning]).map((note) => note.kind)
+  expect(kinds("Drawings, charts or embedded objects not read: Paragraph 3")).toEqual(["part"])
+  expect(kinds("Unverified visual content on page 2")).toEqual(["part"])
+  expect(kinds("Images not read: Paragraph 3")).toEqual(["images"])
+  expect(kinds("Some formats are approximate")).toEqual(["images"])
+})
+
+test("saved formula results are named as such, not as images", () => {
+  const saved = "Cached formula results are unverified"
+  expect(DealSearch.notes(DealSearch.coverage("model.xlsx", [saved]))).toEqual([
+    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+  ])
+  expect(
+    DealSearch.notes(DealSearch.coverage("model.xlsx", ["Comments are omitted", saved, "Images omitted"])),
+  ).toEqual([
+    "Partial review of model.xlsx: Comments are omitted",
+    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+    "Images, drawings or formatting not searched in model.xlsx.",
+  ])
+  // Nearly every model has them, so they stay out of the headline.
+  expect(DealSearch.warning(DealSearch.coverage("model.xlsx", [saved]))).toMatchObject({ minor: true })
+  expect(DealSearch.partial([saved], [saved], false)).toMatchObject({ minor: true })
+  expect(DealSearch.partial([saved, "Comments are omitted"], [saved], false)).not.toHaveProperty("minor")
 })

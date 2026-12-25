@@ -24,7 +24,7 @@ export const make = Effect.gen(function* () {
       if (!Diligence.desktop || Installation.active()?.state !== "locked") return unavailable
       if (input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part)))
         return unavailable
-      const scope = yield* Diligence.scopeFor(db, sessionID, "chat")
+      const scope = yield* Diligence.scopeFor(db, sessionID)
       if (!scope) return unavailable
       const file = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, input.file, "file"))
       const access = yield* FileAccess.Service
@@ -43,7 +43,7 @@ export const make = Effect.gen(function* () {
         : { status: "available" as const }
       // The viewer keeps an open copy while this is unchanged, so a citation on a share is not downloaded again.
       const info = yield* target.environment.files.stat(target.absolute)
-      return { ...result, directory: scope.root, version: `${info.size}:${info.mtimeMs}` }
+      return { ...result, directory: scope.root, version: Environment.versionOf(info) }
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => unavailable)),
   )

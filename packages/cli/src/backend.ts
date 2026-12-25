@@ -1,13 +1,13 @@
 // The native package has one entry, distinct from the upstream OpenCode CLI.
 // Do not import the application graph before verifying the installation.
 import { randomBytes, randomUUID } from "node:crypto"
-import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { realpath, utimes } from "node:fs/promises"
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { cp, realpath, utimes } from "node:fs/promises"
 import { homedir, hostname } from "node:os"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
 import { Flock } from "@opencode/util/flock"
-import { Installation } from "@opencode/server/installation"
+import { Installation, ModelChoices } from "@opencode/server/installation"
 import { SystemProxy } from "./system-proxy"
 import { OPENCODE_VERSION } from "./version"
 
@@ -98,6 +98,25 @@ export async function officeEngine(executable: string) {
   if (await Bun.file(file).exists()) return file
 }
 
+/** Copies the user's own instructions and skills to a new installation, and returns what stays behind. */
+export async function carryOver(from: string, to: string) {
+  const own = path.join("config", "opencode")
+  const left: string[] = []
+  for (const name of ["AGENTS.md", "skill", "skills"]) {
+    if (!existsSync(path.join(from, own, name))) continue
+    // The new installation is already in place, so a failed copy is reported and doesn't undo it.
+    await cp(path.join(from, own, name), path.join(to, own, name), { recursive: true, verbatimSymlinks: true }).catch(
+      () => left.push(`${name} (copying it failed)`),
+    )
+  }
+  // Settings can hold keys, so they are never copied. Models chosen in the app belong to the old connection.
+  for (const name of ["opencode.json", "opencode.jsonc"]) {
+    const file = Bun.file(path.join(from, own, name))
+    if ((await file.exists()) && !ModelChoices.only(await file.text().catch(() => ""))) left.push(name)
+  }
+  return left
+}
+
 async function main(args: string[]) {
   const command = args.join(" ")
   const reinstall = args.length === 2 && args[0] === "--reinstall"
@@ -155,10 +174,14 @@ async function main(args: string[]) {
   if (reinstall) {
     // A deliberate reset names the installation it replaces. Never transfer
     // its database, credentials, selections or pending work to the new UUID.
+    // Only the user's own instructions and skills move, which hold none of these.
     if (args[1] !== marker.id) throw new Error(Installation.restore)
     const lease = await lockProfile(profile)
     try {
-      return await Installation.reinstall(marker.id)
+      const next = randomUUID()
+      await Installation.reinstall(marker.id, next)
+      // The desktop names these to the user.
+      return console.log((await carryOver(profile, path.join(root, next))).join("\n"))
     } finally {
       await lease.release()
     }
@@ -190,7 +213,6 @@ async function main(args: string[]) {
         password,
         database: { path: "opendiligence.db" },
         models: { fetch: false },
-        instructions: { claude: false },
         fs: { fff: false },
       },
       {

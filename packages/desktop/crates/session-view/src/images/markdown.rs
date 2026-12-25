@@ -7,7 +7,7 @@
 mod evict;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,12 +34,14 @@ pub type WebFetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 enum Source {
     File { directory: String, path: String },
     Web(String),
+    /// A site's icon. The app never asks the web for one.
+    Icon(String),
 }
 
 fn source_mime(source: &Source) -> &'static str {
     let name = match source {
         Source::File { path, .. } => path.as_str(),
-        Source::Web(url) => url.split(['?', '#']).next().unwrap_or(""),
+        Source::Web(url) | Source::Icon(url) => url.split(['?', '#']).next().unwrap_or(""),
     };
     match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
         Some("gif") => "image/gif",
@@ -97,7 +99,8 @@ struct Fetches {
 /// copy before it connects, so images wait for the host's waker and fetches; the worker starts
 /// with the first image asked for, and a new fetch (a reconnect, another server) or waker
 /// starts a new one, the old one finishing what it was asked first.
-type ReadWork = (Source, f32, f32, Retention);
+/// The last item is `project_web_version` when the picture was asked for.
+type ReadWork = (Source, f32, f32, Retention, u64);
 type ReadPool = Arc<Mutex<(VecDeque<ReadWork>, usize)>>;
 
 enum Enqueue {
@@ -149,7 +152,8 @@ struct Landed {
     thumb: Thumb,
 }
 
-type FetchedEntry = (Source, Result<Landed, String>);
+/// `None` when web access changed before the fetch: a reply that may still show the picture asks again.
+type FetchedEntry = (Source, Option<Result<Landed, String>>);
 
 /// The pictures markdown in replies shows, shared by every reply's view (`Rc`, so a view's
 /// closures can hold it).
@@ -164,6 +168,8 @@ pub struct MdStore {
     fetcher: RefCell<Fetcher>,
     cache: RefCell<Option<Arc<ImageCache>>>,
     slots: RefCell<HashMap<Source, Slot>>,
+    /// The directories whose projects have web access.
+    web: RefCell<HashSet<String>>,
     /// What the readers fetched, already decoding (or a failure), waiting for the view.
     fetched: Arc<Mutex<Vec<FetchedEntry>>>,
     /// A fetch or decode finished since the host last polled: the view must run again.
@@ -185,6 +191,7 @@ impl Default for MdStore {
             fetcher: RefCell::default(),
             cache: RefCell::default(),
             slots: RefCell::default(),
+            web: RefCell::default(),
             fetched: Arc::default(),
             landed: Arc::default(),
             version: Arc::default(),
@@ -211,7 +218,7 @@ impl MdStore {
         for (src, slot) in slots.iter() {
             total = total.saturating_add(match src {
                 Source::File { directory, path } => directory.capacity().saturating_add(path.capacity()),
-                Source::Web(url) => url.capacity(),
+                Source::Web(url) | Source::Icon(url) => url.capacity(),
             });
             if let Slot::Failed(msg) = slot {
                 total = total.saturating_add(msg.capacity());
@@ -246,7 +253,7 @@ impl MdStore {
 
     /// Changes whenever a picture lands or decodes: a memoized row that draws pictures keys on it.
     pub fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
+        self.version.load(Ordering::Acquire).wrapping_add(opencode_kit::project::project_web_version())
     }
 
     /// Whether a picture landed since the last call; the host's `poll` returns it.
@@ -283,10 +290,40 @@ impl MdStore {
         }
     }
 
+    /// Records whether the project of `directory` has web access. Without it no web picture is asked for.
+    pub(super) fn set_web(&self, directory: Option<&str>, on: bool) {
+        let Some(directory) = directory else { return };
+        let mut web = self.web.borrow_mut();
+        if !on {
+            web.remove(directory);
+        } else if !web.contains(directory) {
+            web.insert(directory.to_owned());
+        }
+    }
+
+    fn source(&self, directory: Option<&str>, src: &str) -> Option<Source> {
+        let source = image_source(directory, src)?;
+        let web = || directory.is_some_and(|d| self.web.borrow().contains(d));
+        (!matches!(source, Source::Web(_)) || web()).then_some(source)
+    }
+
+    /// What to say below a reply in `directory` whose web pictures don't all show.
+    pub(crate) fn web_notice(&self, directory: Option<&str>, body: &str) -> Option<&'static str> {
+        let mut pictures = crate::media::parse::web_images(body).peekable();
+        pictures.peek()?;
+        if !directory.is_some_and(|d| self.web.borrow().contains(d)) {
+            return Some("A web picture was left out. To show web pictures in a project's chats, turn on Web access in Project Settings.");
+        }
+        self.land();
+        pictures
+            .any(|src| self.source(directory, &src).is_none_or(|source| self.failure(&source).is_some()))
+            .then_some("A web picture could not be loaded. Web pictures can't load on networks that require a proxy.")
+    }
+
     /// The picture for markdown image `src` in a reply of a session in `directory`, once it is
     /// fetching or decoding; `None` when there is none to show (an unknown type, a failed read).
     pub fn image(&self, directory: Option<&str>, src: &str) -> Option<Image> {
-        self.get(image_source(directory, src)?, MD_MAX_PT)
+        self.get(self.source(directory, src)?, MD_MAX_PT)
     }
 
     fn load_from_slot(&self, source: &Source) -> Option<FullLoad> {
@@ -308,7 +345,7 @@ impl MdStore {
         #[cfg(target_arch = "wasm32")]
         if self.is_hidden() { return FullLoad::Fetching; }
         let _ = self.land_no_trim();
-        let Some(source) = image_source(directory, src) else { return FullLoad::Unavailable };
+        let Some(source) = self.source(directory, src) else { return FullLoad::Unavailable };
         if let Some(hit) = self.load_from_slot(&source) {
             return hit;
         }
@@ -322,7 +359,7 @@ impl MdStore {
         src: &str,
         f: impl FnOnce(&Arc<[u8]>, Option<[u32; 2]>, &Arc<()>) -> R,
     ) -> Option<R> {
-        match self.slots.borrow().get(&image_source(directory, src)?)? {
+        match self.slots.borrow().get(&self.source(directory, src)?)? {
             Slot::Decoding { bytes, size, live, .. } | Slot::Held { bytes, size, live, .. } => {
                 Some(f(bytes, *size, live))
             }
@@ -343,9 +380,9 @@ impl MdStore {
         }
     }
 
-    pub(crate) fn accepts_image(&self, d: Option<&str>, s: &str) -> bool { image_source(d, s).is_some() }
+    pub(crate) fn accepts_image(&self, d: Option<&str>, s: &str) -> bool { self.source(d, s).is_some() }
     pub(crate) fn read_image(&self, directory: Option<&str>, src: &str) -> Result<Option<Image>, String> {
-        let Some(source) = image_source(directory, src) else { return Ok(None) };
+        let Some(source) = self.source(directory, src) else { return Ok(None) };
         let image = self.get(source.clone(), MD_MAX_PT);
         match self.failure(&source) {
             Some(reason) => Err(reason),
@@ -369,7 +406,7 @@ impl MdStore {
     /// local hosts, and until it loads.
     pub fn favicon(&self, url: &str) -> Option<Pixels> {
         let host = favicon_host(url)?;
-        let image = self.get(Source::Web(format!("https://www.google.com/s2/favicons?domain={}&sz=32", percent_encode(&host))), FAVICON_MAX_PT)?;
+        let image = self.get(Source::Icon(format!("https://www.google.com/s2/favicons?domain={}&sz=32", percent_encode(&host))), FAVICON_MAX_PT)?;
         (image.is_ready() && image.error().is_none() && image.size().is_some_and(|[w, _]| w > 0)).then(|| image.pixels().clone())
     }
 
@@ -377,7 +414,7 @@ impl MdStore {
     /// (`site-icon.tsx`: `https://<host>/favicon.ico`), and where it stands. A favicon that failed
     /// stays failed until the fetches change, so later tiles of its host show the letter at once.
     pub fn site_icon(&self, host: &str) -> SiteIcon {
-        let source = Source::Web(format!("https://{host}/favicon.ico"));
+        let source = Source::Icon(format!("https://{host}/favicon.ico"));
         let image = self.get(source.clone(), FAVICON_MAX_PT);
         if matches!(self.slots.borrow().get(&source), Some(Slot::Failed(_))) {
             return SiteIcon::Failed;
@@ -442,6 +479,10 @@ impl MdStore {
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
         let mut last = None;
         for (source, read) in fetched {
+            let Some(read) = read else {
+                slots.remove(&source);
+                continue;
+            };
             let slot = match read {
                 Ok(l) => Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, thumb: l.thumb, last_used: now, last_frame: cur_frame, live: Arc::new(()) },
                 Err(reason) => Slot::Failed(reason),
@@ -505,7 +546,7 @@ impl MdStore {
         let Some(cache) = self.cache() else { return Enqueue::Unready };
         let key_for_rollback = source.clone();
         let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
-        p.0.push_back((source, max_pt, scale, display));
+        p.0.push_back((source, max_pt, scale, display, opencode_kit::project::project_web_version()));
         if p.1 >= MAX_READERS {
             return Enqueue::Queued;
         }
@@ -529,12 +570,18 @@ impl MdStore {
                         }
                     }
                 };
-                let (source, max_pt, scale, display) = next;
+                let (source, max_pt, scale, display, asked) = next;
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { continue; }
+                if matches!(source, Source::Web(_)) && asked != opencode_kit::project::project_web_version() {
+                    fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, None));
+                    notify_landed(&version, &landed, Some(&waker));
+                    continue;
+                }
                 let bytes = match &source {
                     Source::File { directory, path } => (fetch.files)(directory, path),
                     Source::Web(url) => (fetch.web)(url),
+                    Source::Icon(_) => Err("Site icons are turned off.".to_owned()),
                 };
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { drop(bytes); continue; }
@@ -545,7 +592,7 @@ impl MdStore {
                     let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display);
                     Landed { image, bytes, size, thumb }
                 });
-                fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, read));
+                fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, Some(read)));
                 notify_landed(&version, &landed, Some(&waker));
             }
         })

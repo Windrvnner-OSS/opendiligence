@@ -533,7 +533,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         params: { sessionID: Session.ID },
         query: Schema.Struct({ file: Schema.NonEmptyString, location: Schema.NonEmptyString.pipe(Schema.optional) }),
         success: Schema.Struct({
-          status: Schema.Literals(["available", "stale", "unavailable"]),
+          status: Schema.Literals(["available", "stale", "unreadable", "unavailable"]),
           directory: Schema.optionalKey(Schema.String),
           visibility: Schema.optionalKey(Schema.Literals(["hidden", "unknown"])),
           version: Schema.optionalKey(Schema.String),
@@ -544,7 +544,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "experimental.session.citation",
           summary: "Check a selected source and its cited location",
           description:
-            "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. The version changes whenever the file's size or modification time does. Experimental: may change without compatibility guarantees.",
+            "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. In an unreadable file, the location could not be checked. The version changes whenever the file's size or modification time does. Experimental: may change without compatibility guarantees.",
         }),
       ),
     )
@@ -552,7 +552,23 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       HttpApiEndpoint.post("session.restoreWorkbook", "/api/experimental/session/:sessionID/workbook/restore", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ saveID: Schema.String.check(Schema.isUUID()) }),
-        success: Schema.Struct({ status: Schema.Literals(["restored", "changed", "locked", "stale", "unavailable"]) }),
+        success: Schema.Struct({
+          status: Schema.Literals([
+            "restored",
+            "changed",
+            "locked",
+            "stale",
+            "readonly",
+            "full",
+            "missing",
+            "archive-missing",
+            "archive-changed",
+            "backup",
+            "unchanged",
+            "unavailable",
+            "uncertain",
+          ]),
+        }),
         error: [SessionNotFoundError, LocationNotFoundError],
       }).annotateMerge(
         OpenApi.annotations({

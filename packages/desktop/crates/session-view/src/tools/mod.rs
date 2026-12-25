@@ -286,6 +286,9 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
     if c.shows_error_card() {
         return crate::disclosure::is_open(s, &key(c.id), default_open(s, c));
     }
+    if c.summary().warning().is_some() && s.expanded().contains(&sub_key(c.id, "warning")) {
+        return true;
+    }
     match c.name {
         "wait" => Display::of(s, cx, c, true).open(),
         "shell" if is_shell_msg => {
@@ -349,7 +352,7 @@ pub(crate) fn view_in<S: TimelineHost>(
     } else {
         cx
     };
-    let build = || {
+    let call = || {
         if c.shows_error_card() {
             return error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset);
         }
@@ -384,6 +387,9 @@ pub(crate) fn view_in<S: TimelineHost>(
             }
             _ => lists::generic(s, p, cx, c),
         }
+    };
+    let build = || match c.summary().warning() {
+        Some(w) => lists::warned(s, p, c, call(), w), None => call(),
     };
     cached_with(
         s,

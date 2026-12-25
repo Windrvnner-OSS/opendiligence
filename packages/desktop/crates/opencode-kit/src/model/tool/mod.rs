@@ -33,7 +33,7 @@ pub(crate) use cold_str::{COLD_STR_MIN_BYTES, ColdStr};
 pub use cold_str::release_tls_zstd_contexts;
 pub use summary::{
     CustomInputSummary, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary,
-    ToolFileSummary, ToolSummary, is_chainable_patch, one_line_prefix,
+    ToolFileSummary, ToolSummary, ToolWarning, is_chainable_patch, one_line_prefix,
 };
 pub(crate) use tail::PayloadTail;
 

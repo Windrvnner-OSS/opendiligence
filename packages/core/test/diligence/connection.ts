@@ -29,7 +29,9 @@ import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ModelChoices } from "@opencode/core/diligence/model-choices"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
+import { Diligence } from "@opencode/core/diligence/scope"
 import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -56,6 +58,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
+const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook", "skill"]
 const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
@@ -188,6 +191,7 @@ const it = testEffect(
       Bus.node,
       BlobStore.node,
       Database.node,
+      Agent.node,
       Provider.node,
       Model.node,
       ModelResolver.node,
@@ -245,7 +249,25 @@ const it = testEffect(
                     info: Schema.decodeUnknownSync(Info)({ agents: { capped: { steps: 2 } } }),
                   }),
                 ]
-              : [],
+              : scenario === "off" || scenario === "opt-in"
+                ? [
+                    new Document({
+                      type: "document",
+                      path: ModelChoices.file(Global.Path.config),
+                      info: Schema.decodeUnknownSync(Info)({
+                        agents: { general: { model: "opencode/" + free }, title: { model: "opencode/" + free } },
+                      }),
+                    }),
+                    // An administrator's OpenCode config can't pick one.
+                    new Document({
+                      type: "document",
+                      path: AbsolutePath.make("/etc/opencode/opencode.json"),
+                      info: Schema.decodeUnknownSync(Info)({
+                        agents: { general: { model: "opencode/gpt-5.4" }, explore: { model: "opencode/" + free } },
+                      }),
+                    }),
+                  ]
+                : [],
         ),
       ),
       ...(stateful || scenario === "anthropic-rotation"
@@ -600,17 +622,6 @@ it.live("sidecar connection: " + scenario, () =>
       const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
       const second = (yield* resolver.resolveModel(choices.find((m) => m.id === "second")!)).ref
       if (crashing) {
-        if (scenario === "north-pause-crash") {
-          const parent = yield* sessions.create({ location, model, title: "Retired review" })
-          const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
-          yield* kv.set("retired-reviewer", child.id)
-          // A crash can leave a reviewer's claim behind after the grant change commits
-          // but before its asynchronous cancellation runs. Regranting cannot revive it.
-          const store = yield* SessionStore.Service
-          yield* store.claim(child.id)
-          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
-          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
-        }
         const stopped = yield* sessions.create({ location, model, title: "Stopped review" })
         yield* kv.set("stopped-review", stopped.id)
         const before = turns.length
@@ -658,13 +669,6 @@ it.live("sidecar connection: " + scenario, () =>
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         yield* restart.resumeSuspendedSessions
-        const retired = Session.ID.make(String(yield* kv.get("retired-reviewer")))
-        const store = yield* SessionStore.Service
-        yield* eventually(store.listSuspended(), (ids) => !ids.includes(retired))
-        expect((yield* sessions.get(retired))?.outcome).toBe("interrupted")
-        expect(yield* sessions.messages({ sessionID: retired })).not.toContainEqual(
-          expect.objectContaining({ type: "synthetic", description: "Continuing after restart" }),
-        )
         yield* sessions.wait(id)
         expect(turns).toHaveLength(0)
         const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
@@ -687,7 +691,7 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
-        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(["question"])
+        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(withoutFiles)
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
@@ -809,7 +813,7 @@ it.live("sidecar connection: " + scenario, () =>
           checkDiligence((yield* ask(parent.id, "Parent opening")).turn, "Analyze")
           const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make(agent) })
           const review = yield* ask(child.id, "Read pair")
-          expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
+          expect(names(review.made[0])).toEqual(helperTools)
           expect(review.last).toEqual([user("Read pair"), ...pair])
           expect(reads(child.id)).toEqual(once)
           yield* sessions.wait(parent.id)
@@ -864,7 +868,7 @@ it.live("sidecar connection: " + scenario, () =>
           )
         }
         const review = yield* ask(child.id, "Child read")
-        expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
+        expect(names(review.made[0])).toEqual(helperTools)
         expect(review.last).toEqual([user("Child read"), ...pair])
         expect(reads(child.id)).toEqual({ "Fees/a.txt": 1, "b.txt": 1 })
         yield* sessions.wait(parent.id)
@@ -1321,7 +1325,7 @@ it.live("sidecar connection: " + scenario, () =>
         ])
         expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
-        expect(names(parallel.turn)).toEqual(["question"])
+        expect(names(parallel.turn)).toEqual(withoutFiles)
         expect(JSON.stringify(parallel.turn)).not.toMatch(/Atlas|First selection|Second selection/)
         start = turns.length
         yield* ask(beacon.id, "Beacon follow-up")
@@ -1337,35 +1341,43 @@ it.live("sidecar connection: " + scenario, () =>
         expect(JSON.stringify(auto.last).split("After auto compaction")).toHaveLength(2)
         expect(auto.last.filter((m) => m.content === "Beacon opening")).toEqual([])
 
-        // Withdrawal stops the outstanding request and its queue while preserving this chat.
+        // Removing files from the deal stops neither the outstanding request nor its queue.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
+        // `/btw` sees the chat and the deal's instructions, and leaves nothing in the chat.
+        const opening = turns.at(-1)!
+        const chat = yield* sessions.messages({ sessionID: scoped.id })
+        yield* sessions.generate({ sessionID: scoped.id, prompt: "Side question" })
+        const side = turns.at(-1)!
+        expect(plain(side.messages.at(-1)!.content)).toBe("Side question")
+        expect(side.tools).toEqual([])
+        expect(side.messages[0]).toEqual(opening.messages[0])
+        expect(plain(side.messages[0].content)).toContain("You assist the banker with deal diligence.")
+        expect(JSON.stringify(side.messages)).toContain("Answer to Scoped opening")
+        expect(yield* sessions.messages({ sessionID: scoped.id })).toEqual(chat)
         // A one-shot generation is independent of the chat's running turn.
         const held = hold("Pending summary")
         const generation = yield* sessions
           .generate({ sessionID: scoped.id, prompt: "Pending summary" })
           .pipe(Effect.forkScoped)
         yield* held.arrived
-        // An independently interrupted turn can leave a durable restart claim.
-        const claims = yield* SessionStore.Service
-        yield* claims.claim(id)
         onReply = async () => {
+          onReply = undefined
           await Effect.runPromise(
             sessions.prompt({ sessionID: scoped.id, text: "Queued", delivery: "queue", resume: false }),
           )
           await Effect.runPromise(projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }))
         }
         yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
-        expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
-        onReply = undefined
+        yield* sessions.resume(scoped.id)
         const narrowed = yield* ask(scoped.id, "New Atlas")
-        expect(names(narrowed.turn)).toEqual(["question"])
+        expect(names(narrowed.turn)).toEqual(withoutFiles)
         expect(narrowed.last).toContainEqual(assistant("Answer to Scoped opening"))
         expect(narrowed.last.at(-1)).toEqual(user("New Atlas"))
-        expect(narrowed.last).not.toContainEqual(user("Queued"))
+        expect(narrowed.last).toContainEqual(user("Queued"))
         const history = JSON.stringify(yield* sessions.messages({ sessionID: scoped.id }))
         expect(history).toContain("Answer to Scoped opening")
-        expect(history).not.toContain("Answer to Late Atlas")
+        expect(history).toContain("Answer to Late Atlas")
         expect(yield* sessions.inbox(scoped.id)).toEqual([])
         const beforeRegrant = turns.length
         yield* projects.update({
@@ -1376,7 +1388,6 @@ it.live("sidecar connection: " + scenario, () =>
         const regranted = yield* ask(scoped.id, "Read again")
         expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
         expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
-        expect(JSON.stringify(regranted.made)).not.toMatch(/Queued|Answer to Late Atlas/)
 
         // The chat can't carry a scan. Its read uploads it, asks for the text and deletes it again.
         yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), pdfOf(1)))
@@ -1392,12 +1403,7 @@ it.live("sidecar connection: " + scenario, () =>
           })
         expect(uploads).toEqual(["%PDF-", "file-1", "DELETE"])
         held.release()
-        yield* sessions.prompt({ sessionID: id, text: "Fresh input", resume: false })
-        expect((yield* Fiber.await(generation))._tag).toBe("Failure")
-        expect(yield* claims.listSuspended()).not.toContain(id)
-        expect((yield* sessions.prompt({ sessionID: restoredReviewer, text: "Stale" }).pipe(Effect.result))._tag).toBe(
-          "Failure",
-        )
+        expect((yield* Fiber.await(generation))._tag).toBe("Success")
       }
       // Every request stands alone, including retries, titles and summaries.
       expect(violations).toEqual([])
@@ -2128,6 +2134,16 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe(
         opted ? "Success" : "Failure",
       )
+      // Settings → Roles names the free model for helpers and titles. It counts only while free models are allowed.
+      const agents = yield* Agent.Service
+      expect((yield* agents.get(Agent.ID.make("general")))?.model).toEqual(ref)
+      expect((yield* agents.get(Agent.ID.make("explore")))?.model).toBeUndefined()
+      const session = yield* sessions.create({
+        location,
+        model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("mistral-large-4") }),
+      })
+      const title = yield* (yield* SessionContext.Service).selectTitle(session)
+      expect(title?.selected.ref.id === ref.id).toBe(opted)
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.metadata?.installation).toMatchObject({
         allowFreeModels: opted,
         manualModels: true,
@@ -2630,6 +2646,10 @@ it.live("sidecar connection: " + scenario, () =>
       yield* runner.resolve(child, models.available, { kind: "primary", agent: child.agent ?? Agent.defaultID }),
     )
     const resolved = yield* resolver.resolveModel(choices[0])
+    // A tool of an MCP server that the user added runs in the app, like the app's own.
+    Diligence.mcpTools.add("files_echo")
+    const body = JSON.stringify({ model: resolved.model.id, tools: [{ type: "function", name: "files_echo" }] })
+    expect(DiligenceSend.validBody(resolved.model, body)).toBe(true)
     const beforeTools = sent.length
     for (const tool of [{ type: "web_search" }, { type: "mcp" }, { type: "function", name: "browser" }]) {
       const result = yield* Effect.tryPromise(() =>
@@ -2745,6 +2765,18 @@ const uploads: string[] = []
 const lookups: unknown[] = []
 // A tool that North runs for the account's default agent.
 const prices = { type: "north_tool", north_tool: { name: "mcp.example/prices" } }
+// The tools of a lead whose deal has no selected files.
+const withoutFiles = [
+  "automation_create",
+  "automation_delete",
+  "automation_list",
+  "automation_pause",
+  "automation_resume",
+  "automation_update",
+  "question",
+  "read",
+  "skill",
+]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>
