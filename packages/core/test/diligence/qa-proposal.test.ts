@@ -48,7 +48,6 @@ test("append uses the mapped headings under a title, takes the next number and p
     { cell: "D5", value: "Open" },
     { cell: "B5", value: "=New question" },
   ])
-  expect(() => prepare({ working }, { edits: [{ cell: "C4", value: "Overwrite" }] })).toThrow()
   expect(() => prepare({ working }, { edits: [{ cell: "J4", value: "Other" }] })).toThrow()
   expect(() => Workbook.log([{ ...sheet, cells: { ...sheet.cells, G2: "Response" } }], sheet.name)).toThrow()
 })
@@ -309,10 +308,10 @@ test("only the banker knows what follows other numbers", () => {
   expect(() => propose()).toThrow(
     "The last question number is 1.1, so the app can't tell the next one. Ask the banker, then supply number.",
   )
-  // The model never sees a hidden number.
+  // A hidden number is named with its row.
   const row = { hidden: { A6: 1.7, B6: "Hidden question." }, hiddenRows: [[6, 6]] as const }
   expect(() => add({}, {}, row)).toThrow(
-    "The last question number is in hidden row 6, so the app can't tell the next one. Ask the banker, then supply number.",
+    "The last question number is 1.7 in hidden row 6, so the app can't tell the next one. Ask the banker, then supply number.",
   )
   expect(propose("1.2")).toMatchObject([{ cell: "A5", value: "1.2" }, {}, {}, { cell: "A6", value: "1.3" }, {}, {}])
   expect(() => propose(7)).toThrow("Question number 7 is already in use.")
@@ -335,6 +334,55 @@ test.each([
   expect(prepare({ working }, { edits }).changes).toMatchObject(changes)
   const supplied = changes.filter((change) => edits.some((edit) => edit.cell === change.cell))
   expect(prepare({ working }, { edits, undated: true }).changes).toMatchObject(supplied)
+})
+
+test("a filled answer, date or question can be corrected, and only what was asked for changes", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F4: "2026-12-18" } }])
+  const edits = [
+    { cell: "C4", value: "See VDR 1.4." },
+    { cell: "F4", value: "2026-12-19" },
+    { cell: "B4", value: "Please provide the signed schedule." },
+  ]
+  const before = ["Already replied", "2026-12-18", "Please provide the schedule."]
+  expect(prepare({ working }, { edits }).changes).toMatchObject([
+    { ...edits[0], before: before[0] },
+    { cell: "F4", value: { date: "2026-12-19" }, before: before[1] },
+    { ...edits[2], before: before[2] },
+  ])
+  // The date of the first reply stays, also when there is none.
+  expect(prepare({ working }, { edits: edits.slice(0, 1) }).changes).toMatchObject([edits[0]!])
+  const undated = Workbook.log([sheet])
+  expect(prepare({ working: undated }, { edits: edits.slice(0, 1) }).changes).toHaveLength(1)
+})
+
+test("a filled cell can be cleared", () => {
+  const working = Workbook.log([
+    { ...sheet, cells: { ...sheet.cells, B3: "Please provide the schedule.", F4: "2026-12-18" } },
+  ])
+  const clear = (...cells: string[]) =>
+    prepare({ working }, { edits: cells.map((cell) => ({ cell, value: "" })) }).changes
+  expect(clear("C4", "F4")).toEqual([
+    { cell: "C4", value: "", before: "Already replied", source: undefined },
+    { cell: "F4", value: "", before: "2026-12-18", source: undefined },
+  ])
+  // Two that are cleared aren't the same question.
+  expect(clear("B3", "B4").map(({ source }) => source)).toEqual([undefined, undefined])
+  // An answer's date stays unless it is cleared too, and the approval says so.
+  const notes = (...cells: string[]) =>
+    prepare({ working }, { edits: cells.map((cell) => ({ cell, value: "" })) }).notes
+  expect(notes("C4")).toEqual(["C4 is cleared, but its date in F4 stays"])
+  expect(notes("C4", "F4")).toEqual([])
+  // Nothing to clear, so no answer to date either.
+  expect(clear("C3")).toEqual([])
+})
+
+test("a row whose question was cleared can still be corrected", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B4: "" } }])
+  const edit = (cell: string, value: string) => prepare({ working }, { edits: [{ cell, value }] }).changes
+  expect(edit("B4", question)).toMatchObject([{ cell: "B4", value: question, before: "" }])
+  expect(edit("C4", "")).toMatchObject([{ cell: "C4", value: "", before: "Already replied" }])
+  // Rows without a question or an answer aren't part of the log.
+  expect(() => edit("B9", question)).toThrow("B9 is outside an existing request")
 })
 
 test("an answer beside a merged Response Date needs the banker to leave the date blank", () => {
@@ -391,6 +439,29 @@ test("a question that is asked twice is added or corrected, and its line says so
   )
   const hidden = { hidden: { B5: question }, hiddenRows: [[5, 5]] as const }
   expect(add({}, {}, hidden).changes.at(-1)).toMatchObject({ cell: "B6", source: "Same question as hidden row 5" })
+})
+
+test("a question in a hidden row can be answered, and the approval says that the row is hidden", () => {
+  const { A4, B4, C4, D4, E4, ...cells } = sheet.cells
+  const row = { cells, hidden: { A4, B4, D4, E4 }, hiddenRows: [[4, 4]] as const }
+  const edit = (hidden: Sheet["hidden"]) =>
+    prepare({ working: Workbook.log([{ ...sheet, ...row, hidden }]) }, { edits: [{ cell: "C4", value: "VDR 2" }] })
+  expect(edit(row.hidden).changes).toEqual([
+    { cell: "C4", value: "VDR 2", before: "", source: "hidden row 4" },
+    { cell: "F4", value: { date: today }, before: "", source: "hidden row 4" },
+  ])
+  // An answer that is there can be corrected.
+  expect(edit({ ...row.hidden, C4: "VDR" }).changes).toMatchObject([{ before: "VDR", source: "hidden row 4" }])
+})
+
+test("a proposal says which question numbers are used more than once", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A4: 7 } }])
+  const note = "Number 7 is used in rows 3 and 4"
+  expect(prepare({ working }, { edits: [{ cell: "C3", value: "VDR 1" }] }).notes).toContain(note)
+  expect(prepare({ working }, { append: [{ question }] }).notes).toContain(note)
+  expect(prepare({ working: Workbook.log([sheet]) }, { append: [{ question }] }).notes.join()).not.toContain(
+    "is used in",
+  )
 })
 
 test("new questions follow the last one, whatever is between the others, and only content below stops them", () => {
@@ -504,14 +575,16 @@ test("a new question goes into the next prepared row and keeps its number and st
     const batch = prepare({ working }, { append: [{ question, number }, { question: "Other" }] })
     return [Object.fromEntries(batch.changes.map((c) => [c.cell, c.value])), batch.notes]
   }
-  // The question's line shows the number, unless its row is hidden from the model.
+  // The question's line shows the number, and whether its row is hidden.
   const lines = (question: string, change: Partial<Sheet> = {}) => {
     const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A5: 13 }, ...change }])
     return prepare({ working }, { append: [{ question }] }).changes.find((c) => c.cell === "B5")?.source
   }
   expect(lines(question)).toBe("keeps No. 13")
   expect(lines("Please provide the schedule.")).toBe("keeps No. 13 · Same question as row 3, row 4")
-  expect(lines(question, { cells: sheet.cells, hidden: { A5: 13 }, hiddenRows: [[5, 5]] })).toBe("keeps its number")
+  expect(lines(question, { cells: sheet.cells, hidden: { A5: 13 }, hiddenRows: [[5, 5]] })).toBe(
+    "keeps No. [hidden row 5] 13",
+  )
   const questions = { B5: question, B6: "Other" }
   expect(fill({ A5: 8, D5: "New", A6: 9 })).toEqual([{ ...questions, D6: "Open" }, []])
   expect(fill({ A3: "Q1", A4: "Q2", A5: "Q3" })).toEqual([{ ...questions, D5: "Open", A6: "Q4", D6: "Open" }, []])
@@ -554,11 +627,11 @@ test("a new question goes into the next prepared row and keeps its number and st
   expect(() => fill({ A5: 8, C5: "Corp", A6: 9, C6: "Corp" })).toThrow(
     "Requests!C5 has content below the last question. Move or delete it",
   )
-  // A hidden section stays as it is, and its numbers stay hidden.
+  // A hidden section stays as it is, and new questions go below it.
   const tax = { hidden: { A5: "2.1", A6: "2.2" }, hiddenRows: [[5, 6]] as const }
   expect(fill(sections, tax, "1.3")[0]).toMatchObject({ A7: "1.3", B7: question, A8: "1.4", B8: "Other" })
   const next = { cells: { ...sheet.cells, A3: 1.1, A4: 1.2 }, hidden: { A5: 1.3 }, hiddenRows: [[5, 5]] as const }
-  expect(() => fill({ A3: 1.1, A4: 1.2 }, next)).toThrow("The last question number is in hidden row 5, so")
+  expect(() => fill({ A3: 1.1, A4: 1.2 }, next)).toThrow("The last question number is 1.3 in hidden row 5, so")
   // Anything else in the row is content.
   for (const [cells, cell] of [
     [{ A5: 8, C5: "See above." }, "C5"],

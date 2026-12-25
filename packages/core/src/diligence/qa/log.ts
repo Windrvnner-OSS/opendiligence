@@ -5,6 +5,8 @@ import { Schema } from "effect"
 import { Template } from "./template.js"
 
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(32767))
+// Empty clears the cell.
+const replacement = Schema.String.check(Schema.isMaxLength(32767))
 const row = Schema.Int.check(Schema.isGreaterThan(0))
 type Field = keyof typeof Template.columns
 export const fields = Object.keys(Template.columns) as Field[]
@@ -12,7 +14,7 @@ export const Proposal = Schema.Struct({
   project: Schema.optional(text),
   undated: Schema.optional(Schema.Boolean),
   headings: Schema.optional(Schema.Array(Schema.Literals(fields))),
-  edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: text }))),
+  edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: replacement }))),
   append: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -49,8 +51,7 @@ export const Sheet = Schema.Struct({
   // The first and last cell of each range that formulas or names read, and their cells or names. Neighbours in a
   // column are together, such as "Summary!B2:B40".
   reads: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Array(Schema.String)])),
-  // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers and to
-  // compare questions, and the model never sees them.
+  // The cells with content in a hidden row or column. Wherever one is shown, it is marked as hidden (see marked).
   hidden: Cells,
   // The first and last of each run of hidden rows and columns, with or without content.
   hiddenRows: Schema.Array(Schema.Tuple([Schema.Number, Schema.Number])),
@@ -68,8 +69,13 @@ export const isMerged = (sheet: Sheet, cell: string) => {
     return first.row <= row && row <= last.row && covers([first.col, last.col], col)
   })
 }
+// Such as #REF!. The cells of a merged area below or beside its first one have no value either, and are only blank.
+const unreadable = (sheet: Sheet, cell: string) =>
+  (sheet.cells[cell] === null || sheet.hidden[cell] === null) &&
+  (!isMerged(sheet, cell) || sheet.merged.some(([first]) => first === cell))
 export const isHidden = (sheet: Sheet, row: number) =>
   sheet.hiddenRows.some(([first, last]) => first <= row && row <= last)
+export const capital = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1)
 export const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
 export const aliases = new Map<string, Field>([
   ["request id", "number"],
@@ -205,10 +211,10 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
       (table) => covers(table.columns, columns.question!) && table.rows[0] > header + 1,
     )
     return Object.entries(sheet.cells)
-      .map(([cell, value]) => ({ ...split(cell), value }))
+      .map(([cell, value]) => ({ cell, ...split(cell), value }))
       .filter(({ col, row }) => col === columns[key] && row > header)
       .filter(({ row }) => !others.some(({ rows: [top, bottom] }) => top <= row && row <= bottom))
-      .filter(({ value }) => String(value ?? "").trim())
+      .filter(({ cell, value }) => (value === null ? unreadable(sheet, cell) : `${value}`.trim()))
       .sort((a, b) => a.row - b.row)
   }
   // Only text is a question. A number or date in its column is a count or a note.
@@ -252,7 +258,7 @@ export function log(
         return { col, value: String(value).trim() ? value : null }
       })
       const questions = asked(header)
-      // The other side can hide a column or row that still tells two questions apart. The model never sees these values.
+      // The other side can hide a column or row that still tells two questions apart.
       const everything = { ...sheet, cells: { ...sheet.cells, ...sheet.hidden } }
       const all = access(everything, {
         ...Object.fromEntries(
@@ -306,6 +312,59 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
   }
+}
+/** The question numbers that are used more than once, such as "number 2 is used in rows 3 and 4", or an empty string. */
+export function repeated({ sheet, header, all }: Log) {
+  const rows = all.filled("question", header).map(({ row }) => row)
+  const numbered = rows.filter((row) => normalize(all.get("number", row)))
+  return [...Map.groupBy(numbered, (row) => normalize(all.get("number", row)))]
+    .filter(([, rows]) => rows.length > 1)
+    .map(([number, rows]) => {
+      const places = rows.map((row) => `${row}${isHidden(sheet, row) ? " (hidden)" : ""}`)
+      return `number ${number} is used in rows ${new Intl.ListFormat("en-GB").format(places)}`
+    })
+    .join("; ")
+}
+// Every row with a question, an answer or hidden content, for the model, and what is unusual about it.
+export function listed({ sheet, header, all }: Log) {
+  // The hidden heading row is listed with the headings.
+  const hidden = Map.groupBy(
+    Object.keys(sheet.hidden).filter((cell) => split(cell).row !== header && marked(sheet, cell)),
+    (cell) => split(cell).row,
+  )
+  const cells = [...all.filled("question", header), ...all.filled("answer", header)]
+  const rows = [...new Set([...cells.map(({ row }) => row), ...hidden.keys()])].sort((a, b) => a - b)
+  const questions = all.asked(header)
+  return rows.map((row) => {
+    const question = all.at("question", row)
+    const plain = row > header && !questions.includes(row) && !unreadable(sheet, question)
+    const others = (hidden.get(row) ?? []).filter((cell) => !listedFields.some((key) => all.at(key, row) === cell))
+    const notes = [
+      ...(plain
+        ? [all.get("question", row) ? "the question is only a number or date" : "no question in this row"]
+        : []),
+      ...others.map((cell) => `${cell}: ${marked(sheet, cell)}`),
+    ]
+    return { row, values: listedFields.map((key) => marked(sheet, all.at(key, row))), note: notes.join(" · ") }
+  })
+}
+const listedFields = ["number", "question", "reference", "answer", "date", "status"] as const
+
+/** Where a cell is hidden, such as "hidden row 3, column F", or an empty string. */
+export function hiddenAt(sheet: Sheet, cell: string) {
+  if (!(cell in sheet.hidden)) return ""
+  const { col, row } = split(cell)
+  const places = [
+    ...(isHidden(sheet, row) ? [`row ${row}`] : []),
+    ...(sheet.hiddenColumns.some((span) => covers(span, col)) ? [`column ${col}`] : []),
+  ]
+  return `hidden ${places.join(", ") || "cell"}`
+}
+/** What a cell says. If it is hidden, that stays in front of the text wherever the text goes. */
+export function marked(sheet: Sheet, cell = "") {
+  const text = unreadable(sheet, cell) ? "(can't be read)" : `${sheet.cells[cell] ?? sheet.hidden[cell] ?? ""}`.trim()
+  const place = hiddenAt(sheet, cell)
+  return text && place ? `[${place}] ${text}` : text
 }
 export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
@@ -420,6 +479,8 @@ export function prepare(
   const notes: string[] = []
   if (hidden.length && (input.append?.length || input.headings?.length))
     notes.push(`Hidden in this sheet: ${whereHidden(sheet, hidden)}`)
+  const twice = repeated(working)
+  if (twice) notes.push(capital(twice))
   const changes: Change[] = []
   const columns = { ...working.columns }
   const untitled = working.headings.find(
@@ -466,13 +527,19 @@ export function prepare(
   const fallback = input.undated ? undefined : today
   const add = (cell: string, value: string | number | { formulaRow: number }, source?: string) => {
     const before = cells[cell] ?? ""
-    if (!cell || String(value).trim() === "" || cells[cell] === null || isMerged(sheet, cell) || targets.has(cell))
+    const blank = value !== "" && String(value).trim() === ""
+    if (!cell || blank || cells[cell] === null || isMerged(sheet, cell) || targets.has(cell))
       throw new Error(
         `${sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
       )
     targets.add(cell)
     if (before === value) return
-    changes.push({ cell, value: dates.includes(split(cell).col) ? { date: String(value) } : value, before, source })
+    changes.push({
+      cell,
+      value: value && dates.includes(split(cell).col) ? { date: `${value}` } : value,
+      before,
+      source,
+    })
   }
   if (input.project && !create)
     throw new Error("This log already has its title. Leave out project. The banker can change the title in Excel.")
@@ -482,21 +549,24 @@ export function prepare(
     add("E3", `Project ${project}`)
   }
   const edits = input.edits ?? []
+  const rows = new Set([...w.all.filled("question", header), ...w.all.filled("answer", header)].map(({ row }) => row))
   for (const edit of edits) {
     const { col, row } = split(edit.cell)
     const field = fields.find((k) => w.columns[k] === col)
-    if (!field || !["question", "answer", "date", "status"].includes(field) || !w.questions.includes(row))
+    if (!field || !["question", "answer", "date", "status"].includes(field) || !rows.has(row))
       throw new Error(
         `${edit.cell} is outside an existing request or supported heading. Confirm the sheet row and column.`,
       )
-    if (field === "date") checkDate(edit.value, edit.cell)
-    if ((field === "answer" || field === "date") && w.get(field, row) && w.get(field, row) !== edit.value)
-      throw new Error(`${edit.cell} already records an exchange. Preserve it and append a follow-up.`)
-    add(edit.cell, edit.value)
-    if (!fallback || field !== "answer" || w.get(field, row)) continue
+    if (field === "date" && edit.value) checkDate(edit.value, edit.cell)
+    const place = isHidden(sheet, row) ? `hidden row ${row}` : undefined
+    add(edit.cell, edit.value, place)
     const date = w.at("date", row)
+    const own = edits.some((other) => other.cell === date)
+    if (field === "answer" && !edit.value && w.get(field, row) && w.get("date", row) && !own)
+      notes.push(`${edit.cell} is cleared, but its date in ${date} stays`)
+    if (!fallback || field !== "answer" || !edit.value || w.get(field, row)) continue
     const blank = !w.get("date", row) && !formulas.has(date)
-    if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
+    if (date && blank && !own) add(date, fallback, place)
   }
   const questions = w.asked(header)
   const numbered = questions.filter((row) => w.get("number", row))
@@ -543,9 +613,7 @@ export function prepare(
       const row = start + i
       if (isHidden(sheet, row) && row !== moved) notes.push(`New question in hidden row ${row}`)
       const kept = prepared.includes(row) ? numbers([row])[0] : undefined
-      // The model never sees a hidden number.
-      const keeps =
-        kept === undefined ? undefined : `keeps ${w.at("number", row) in sheet.hidden ? "its number" : `No. ${kept}`}`
+      const keeps = kept === undefined ? undefined : `keeps No. ${marked(sheet, w.at("number", row))}`
       const number = kept ?? entry.number ?? nextNumber(used)
       if (kept === undefined && inUse(number))
         throw new Error(`Question number ${number} is already in use. Supply another, or leave it out.`)
@@ -576,7 +644,7 @@ export function prepare(
             (row) => isHidden(sheet, row) && used.at(-1) === numbers([row])[0],
           )
           throw new Error(
-            `The last question number is ${secret ? `in hidden row ${secret}` : used.at(-1)}, so the app can't tell the next one. Ask the banker, then supply number.`,
+            `The last question number is ${used.at(-1)}${secret ? ` in hidden row ${secret}` : ""}, so the app can't tell the next one. Ask the banker, then supply number.`,
           )
         }
         if (value !== undefined) add(cell, value, key === "question" ? keeps : undefined)
@@ -592,13 +660,13 @@ export function prepare(
   const asked = new Map(questions.map((row) => [row, w.get("question", row)]))
   const written = changes.filter(({ cell }) => split(cell).col === w.columns.question && split(cell).row > header)
   for (const { cell, value } of written) asked.set(split(cell).row, String(value))
-  for (const change of written) {
+  for (const change of written.filter(({ value }) => value !== "")) {
     const { row } = split(change.cell)
     // Two firms can ask the same question. Each needs its own answer.
     const twins = [...asked].filter(([n, text]) => n !== row && normalize(text) === normalize(asked.get(row)!))
     const same = twins.map(([n]) => {
       const party = w.at("party", n)
-      const firm = !(party in sheet.hidden) && (changes.find(({ cell }) => cell === party)?.value ?? w.get("party", n))
+      const firm = changes.find(({ cell }) => cell === party)?.value ?? marked(sheet, party)
       return `${isHidden(sheet, n) ? "hidden " : ""}row ${n}${firm ? ` (${firm})` : ""}`
     })
     change.source =
