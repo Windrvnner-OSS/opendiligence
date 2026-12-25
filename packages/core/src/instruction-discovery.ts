@@ -2,11 +2,14 @@ export * as InstructionDiscovery from "./instruction-discovery.js"
 
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { Event } from "@opencode/schema/instruction-discovery"
 import { createPatch } from "diff"
 import { Bus } from "./bus.js"
 import { Installation } from "./diligence/installation.js"
 import { Instructions } from "./instructions/index.js"
 import { State } from "./state.js"
+
+export { Event } from "@opencode/schema/instruction-discovery"
 
 export class File extends Schema.Class<File>("InstructionDiscovery.File")({
   // An absolute file path, or the URL of a configured remote instruction.
@@ -16,10 +19,6 @@ export class File extends Schema.Class<File>("InstructionDiscovery.File")({
 
 const Files = Schema.Array(File)
 const key = Instructions.Key.make("core/instructions")
-
-export const Event = {
-  Updated: Bus.ephemeral({ type: "instruction-discovery.updated", schema: {} }),
-}
 
 export type Data = {
   files: Map<string, Types.DeepMutable<File>>

@@ -33,8 +33,8 @@ impl OwnFiles {
     }
 }
 
-/// Reads them when the service connects, when its settings change, and when the page opens or
-/// the user comes back to it from editing a file.
+/// Reads them when the service connects, when its settings or instruction files change, and when
+/// the page opens.
 pub fn load(s: &mut dyn SettingsHost) {
     if cfg!(not(target_arch = "wasm32")) {
         s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadOwnFiles));
@@ -47,12 +47,6 @@ pub fn loaded(s: &mut dyn SettingsHost, next: OwnFiles, tx: &mut Tx) {
     let last = s.settings_pages_mut().own_files.replace(next.clone());
     if !next.problems.is_empty() && last.is_none_or(|last| last.problems != next.problems) {
         s.toast_fail("Check your settings file".into(), next.problems.join("\n"));
-    }
-}
-
-pub fn on_window_focus(s: &mut dyn SettingsHost) {
-    if s.settings_open() && s.settings_pages().page == super::Page::General {
-        load(s);
     }
 }
 

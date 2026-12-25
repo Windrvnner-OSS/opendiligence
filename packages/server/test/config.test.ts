@@ -5,7 +5,6 @@ import { Config } from "@opencode/schema/config"
 import { Effect, Schema } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
-import { eventually } from "../../core/test/lib/eventually"
 import { startServer } from "./fixture/server"
 import { AbsolutePath } from "@opencode/schema/schema"
 
@@ -60,26 +59,36 @@ it.live("returns ordered config entries for the requested directory", () =>
   }),
 )
 
-it.live("names the instruction files being followed", () =>
+it.live("announces and names the instruction files being followed", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-instructions-")))
     const global = path.join(tmp.path, "global")
     const file = path.join(global, "AGENTS.md")
     yield* Effect.promise(() => Bun.write(file, "Answer briefly"))
     const server = yield* startServer(global)
-    const entries = Effect.promise(() =>
+    const events = new URL("/api/event", server.base)
+    events.searchParams.set("types", "instruction-discovery.updated")
+    const stream = yield* Effect.promise(() => fetch(events, { headers: server.headers }))
+    const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader()
+    yield* Effect.addFinalizer(() => Effect.promise(() => reader.cancel()))
+    const followed = Effect.promise(() =>
       fetch(new URL("/api/config", server.base), { headers: server.headers }).then((response) => response.json()),
-    ).pipe(Effect.map(Schema.decodeUnknownSync(Schema.Array(Config.Entry))))
-    // Plugins load in the background, and one of them finds the files.
-    const found = yield* eventually(
-      entries.pipe(
-        Effect.map((list) =>
-          list.flatMap((entry) => (entry.type === "directory" ? (entry.experimental?.instructions ?? []) : [])),
-        ),
+    ).pipe(
+      Effect.map(Schema.decodeUnknownSync(Schema.Array(Config.Entry))),
+      Effect.map((entries) =>
+        entries.flatMap((entry) => (entry.type === "directory" ? (entry.experimental?.instructions ?? []) : [])),
       ),
-      (files) => files.length > 0,
     )
-    expect(found).toContain(file)
+    // The first request starts the location. A plugin then finds the file in the background.
+    yield* followed
+    yield* Effect.promise(async () => {
+      for (let text = ""; !text.includes('"instruction-discovery.updated"'); ) {
+        const chunk = await reader.read()
+        if (chunk.done) throw new Error("The event stream ended without the update")
+        text += chunk.value
+      }
+    })
+    expect(yield* followed).toContain(file)
   }),
 )
 

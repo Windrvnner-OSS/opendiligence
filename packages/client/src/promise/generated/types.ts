@@ -2350,6 +2350,15 @@ export type ConfigUpdated = {
   data: {}
 }
 
+export type InstructionDiscoveryUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "instruction-discovery.updated"
+  location?: LocationRef
+  data: {}
+}
+
 export type SkillUpdated = {
   id: EventID
   created: number
@@ -3676,6 +3685,7 @@ export type V2Event =
   | WorktreeResolved
   | CommandUpdated
   | ConfigUpdated
+  | InstructionDiscoveryUpdated
   | SkillUpdated
   | PtyCreated
   | PtyUpdated
@@ -5442,6 +5452,7 @@ export type EventSubscribeInput = {
         | "worktree.resolved"
         | "command.updated"
         | "config.updated"
+        | "instruction-discovery.updated"
         | "skill.updated"
         | "pty.created"
         | "pty.updated"
