@@ -636,6 +636,13 @@ export function prepare(
     const numbers = Workbook.repeated(log)
     return numbers ? [`In the ${name}, ${numbers}`] : []
   })
+  const separate = [
+    { name: "log", log: working },
+    { name: "returned copy", log: returned },
+  ].flatMap(({ name, log }) => {
+    const rows = Workbook.leftOut(log)
+    return rows ? [`Left out of the ${name}, as a separate table: ${rows}`] : []
+  })
   const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
   return {
     ...own,
@@ -646,6 +653,7 @@ export function prepare(
       ...checked.map(({ note }) => note),
       ...firmless,
       ...twice,
+      ...separate,
       ...others,
       ...compared,
       ...outcomes.flatMap(({ note }) => note ?? []),
