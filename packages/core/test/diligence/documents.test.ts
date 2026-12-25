@@ -270,6 +270,40 @@ function countedFiles() {
   return { files: counted, state }
 }
 
+it.live("a page that is a picture with a stamp counts as unread", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/lease.pdf")
+    const page = "612 0 0 792 0 0"
+    const strips = (count: number) =>
+      Array.from({ length: count }, (_, index) => `612 0 0 ${792 / count} 0 ${(792 / count) * index}`)
+    // A stamped scan, a sideways one, a letter with a logo, a scan with recognized text, a short page, and scans
+    // stored as strips. PDF.js draws many strips in one step.
+    const pictures = [[page], ["0 792 -612 0 612 0"], ["60 0 0 40 40 720"], [page], [], strips(4), strips(40)]
+    const text = Array.from({ length: 20 }, () => "The tenant shall pay the rent.").join(") Tj 0 -14 Td (")
+    const words = ["VDR 1.2.3 Page 7", "Page 8", "Dear Sir", text, "Annex", "Page 6", "Page 7"]
+    yield* files.write(
+      file,
+      pdfOf(
+        7,
+        (number) => words[number - 1],
+        undefined,
+        (number) => pictures[number - 1]!,
+      ),
+    )
+    const doc = yield* Documents.extract(proc, files, file, "lease.pdf")
+    expect(doc.warnings).toContain("Scanned, with almost no readable text: pages 1–2, 6–7")
+    expect(doc.warnings).toContain("Images on pages 3–4 are outside extracted text")
+    // The assistant looks at the scans first, and a search still finds the stamp.
+    expect(doc.visual).toEqual([1, 2, 6, 7, 3, 4])
+    expect(doc.lines[0]).toEqual(["Page 1", "VDR 1.2.3 Page 7"])
+    const found = yield* Documents.read(proc, files, file, "lease.pdf", { offset: 1 })
+    expect(found.warning).toMatchObject({ summary: "Some content not read" })
+    expect(found.warning).not.toHaveProperty("minor")
+  }),
+)
+
 it.live("reads the text of a PDF over the attachment limit without attaching it", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
