@@ -57,6 +57,7 @@ import { AutomationShell } from "./automation/shell.js"
 import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
+import { Installation } from "./diligence/installation.js"
 import { FileSystem } from "./filesystem.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
@@ -68,10 +69,11 @@ import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
 import { Session } from "./session.js"
 import { SessionExecution } from "./session/execution.js"
+import { SessionHistory } from "./session/history.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { requireOpen } from "./session/session.js"
-import { SessionInboxTable, SessionTable } from "./session/sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
 import { ShellResult } from "./shell/result.js"
 
@@ -330,6 +332,39 @@ const layer = Layer.effect(
           }),
       )
     const info = (record: Record) => toInfo(record, inflight.has(record.id))
+
+    /**
+     * A prompt run is recorded as fired once its message is in the chat. In the installed app the Automations page also
+     * has to show when the reply to it failed, which the chat's next idle marker records.
+     */
+    const withReply = Effect.fnUntraced(function* (record: Record) {
+      const { lastOutcome, lastMessageID } = record.history
+      if (!Installation.desktop || !lastMessageID || (lastOutcome !== "fired" && lastOutcome !== "late"))
+        return info(record)
+      const message = yield* db
+        .select({ sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, lastMessageID))
+        .get()
+        .pipe(Effect.orDie)
+      if (!message) return info(record)
+      const row = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, message.sessionID),
+            eq(SessionMessageTable.type, "idle"),
+            gt(SessionMessageTable.seq, message.seq),
+          ),
+        )
+        .orderBy(asc(SessionMessageTable.seq))
+        .get()
+        .pipe(Effect.orDie)
+      const idle = row && (yield* SessionHistory.decodeMessageRow(row).pipe(Effect.orElseSucceed(() => undefined)))
+      if (idle?.type !== "idle" || idle.outcome !== "failed") return info(record)
+      return { ...info(record), lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+    })
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
@@ -764,7 +799,7 @@ const layer = Layer.effect(
               return yield* settle(record, run, {
                 ended: yield* Clock.currentTimeMillis,
                 updated: now,
-                note: { lastOutcome: "skipped" },
+                note: { lastOutcome: "skipped", lastOutput: "The last run's message is still waiting in the chat" },
               })
             }
             return yield* admit(target, text, { note: { lastOutput: deliverySummary(target.id, action.to.subagent) } })
@@ -1446,6 +1481,10 @@ const layer = Layer.effect(
      * when it's written.
      */
     const prepare = Effect.fnUntraced(function* (input: PrepareInput, invocation?: Invocation, previous?: Record) {
+      if (Installation.desktop && input.action.type !== "prompt")
+        return yield* new InvalidError({
+          reason: "OpenDiligence has no command line, so an automation can't run a script. Use a prompt instead.",
+        })
       const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
       // Every action type outlives its creating session and runs against this server, so a session
       // confined to a workspace environment may not create one.
@@ -1661,10 +1700,10 @@ const layer = Layer.effect(
         const shown = new Set(
           yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map(info)
+        return yield* Effect.forEach(yield* readable(matching.filter((row) => shown.has(row.directory))), withReply)
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
-        return info(yield* findVisible(id, options?.projectID))
+        return yield* withReply(yield* findVisible(id, options?.projectID))
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
         const record = yield* findVisible(id)

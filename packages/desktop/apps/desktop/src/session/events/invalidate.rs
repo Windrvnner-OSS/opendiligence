@@ -22,6 +22,7 @@ impl App {
                 | "reference.updated"
                 | "agent.updated"
                 | "shell-select.updated"
+                | "instruction-discovery.updated"
                 | "env_secret.updated"
         ) {
             return false;
@@ -100,6 +101,9 @@ impl App {
             crate::settings::pages::extensions::on_config_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
             crate::automations::source::invalidate_commands(self, &server, None, true);
+        }
+        if matches!(ty, "config.updated" | "instruction-discovery.updated") {
+            crate::settings::pages::own_files::load(self);
         }
         if ty == "env_secret.updated" {
             crate::settings::pages::secrets::on_updated(self);

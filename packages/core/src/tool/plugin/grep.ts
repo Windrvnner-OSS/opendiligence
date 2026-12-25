@@ -2,7 +2,7 @@ import { AppProcess } from "@opencode/util/process"
 import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { DealSearch } from "../../diligence/search.js"
-import { ignored } from "../../diligence/archive.js"
+import { leftOut, skipping } from "../../diligence/archive.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -116,6 +116,7 @@ export const Plugin = {
       input: Ripgrep.GrepInput,
       notes: DealSearch.Note[],
       general: Set<string>,
+      exclude: (file: string) => boolean,
     ) {
       if (!proc || !scoped || !saved) return []
       const onUnreadable = Effect.sync(() => void general.add(ToolSearch.partial))
@@ -132,7 +133,7 @@ export const Plugin = {
         environment: options.environment,
         cwd: options.cwd,
         targets: options.targets,
-        exclude: ignored,
+        exclude,
         hidden: true,
         pattern: options.include ?? "**/*",
         limit: Number.POSITIVE_INFINITY,
@@ -143,12 +144,12 @@ export const Plugin = {
       const found = new Map<string, DealSearch.Found>()
       // Every file is searched, and each keeps as many matches as it can still show.
       const progress = { searched: 0, share: input.limit, reportedAt: yield* Clock.currentTimeMillis }
-      const add = (matches: readonly FileSystem.Match[], more = false) =>
+      const add = (matches: readonly FileSystem.Match[], counts: ReadonlyMap<string, number>) =>
         Map.groupBy(matches, (match) => match.entry.path).forEach((matches, file) =>
           found.set(file, {
             file,
             matches: matches.slice(0, progress.share),
-            more: more || matches.length > progress.share,
+            count: counts.get(file)!,
           }),
         )
       // Only a search that takes a while says how far it is.
@@ -160,7 +161,11 @@ export const Plugin = {
         yield* context.progress({ searched: progress.searched, total: files.length })
       })
       const resolve = (file: string) =>
-        Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
+        scoped(context.sessionID).pipe(
+          Effect.flatMap((latest) =>
+            Effect.promise(() => Diligence.resolveRead(latest, file, "file").catch(() => undefined)),
+          ),
+        )
       const changed = (file: string) => void notes.push(DealSearch.unavailable(file))
       const check = Effect.fnUntraced(function* (file: string) {
         const absolute = yield* resolve(file)
@@ -189,18 +194,34 @@ export const Plugin = {
       })
 
       const texts = Effect.fnUntraced(function* (batch: string[]) {
-        const readable = yield* Effect.filter(batch, (file) => check(file).pipe(Effect.map((source) => !!source)), {
-          concurrency: 16,
-        })
+        const readable = yield* Effect.filter(
+          batch,
+          Effect.fnUntraced(function* (file) {
+            const source = yield* check(file)
+            if (source && (yield* Documents.unconverted(options.environment.files, source.absolute)))
+              notes.push({
+                kind: "part",
+                file,
+                text: "It is too large to convert to UTF-8, so words with umlauts or accents can be missed.",
+              })
+            return !!source
+          }),
+          { concurrency: 16 },
+        )
+        const counts = new Map<string, number>()
         const matches = yield* ripgrep.grep({
           ...options,
           include: undefined,
           targets: readable.map((file) => "./" + file),
-          perFile: progress.share + 1,
+          perFile: progress.share,
+          onCount: (file, count) => counts.set(file, count),
           onUnreadable,
         })
         const kept = new Set<string>(yield* Effect.filter(readable, unchanged, { concurrency: 16 }))
-        add(matches.filter((match) => kept.has(match.entry.path)))
+        add(
+          matches.filter((match) => kept.has(match.entry.path)),
+          counts,
+        )
       })
       // Emails, archives and pictures are named instead of searched for text that they can't have.
       const searchable = Effect.fnUntraced(function* (file: string) {
@@ -232,7 +253,7 @@ export const Plugin = {
           include: undefined,
           stdin: Buffer.concat(documents.map((document) => document.values)),
           width,
-          keep: (offset) => kept[ends.findIndex((end) => offset < end)]!++ <= progress.share,
+          keep: (offset) => kept[ends.findIndex((end) => offset < end)]!++ < progress.share,
         })
         if (!matches.length) return
         // ripgrep counts lines and bytes over all documents together.
@@ -265,7 +286,32 @@ export const Plugin = {
               text: text + DealSearch.row(part.labels, part.values, line, offset),
             }
           }),
+          new Map(documents.map((document, index) => [document.file, kept[index]!])),
         )
+      })
+
+      // Large files are searched as they come instead of being held together.
+      const full = (pending: Extracted[]) =>
+        pending.reduce((size, document) => size + document.values.length, 0) >= 16 * 1024 * 1024
+
+      // ripgrep only reads UTF-8 and UTF-16. Text in another encoding is searched here, as `read` shows it. Returns the
+      // files that ripgrep can read itself.
+      const converted = Effect.fnUntraced(function* (batch: RelativePath[]) {
+        const pending: Extracted[] = []
+        const rest = yield* Effect.filter(
+          batch,
+          Effect.fnUntraced(function* (file) {
+            const source = yield* check(file)
+            const values = source && (yield* Documents.converted(options.environment.files, source.absolute))
+            if (!values) return true
+            if (yield* unchanged(file)) pending.push({ file, values })
+            if (full(pending)) yield* extracted(pending.splice(0))
+            return false
+          }),
+          { concurrency: 16 },
+        )
+        yield* extracted(pending)
+        return rest
       })
 
       // A slow drive, such as a share over a VPN, would send its text files again for every search.
@@ -286,7 +332,7 @@ export const Plugin = {
         const saves = (file: string) => Documents.supports(file) || (slow && Documents.plain(file))
         const documents = batch.filter(saves)
         const direct = batch.filter((file) => !documents.includes(file))
-        yield* texts(yield* Effect.filter(direct, searchable, { concurrency: 16 }))
+        yield* texts(yield* converted(yield* Effect.filter(direct, searchable, { concurrency: 16 })))
         yield* advance(direct.length)
         const pending: Extracted[] = []
         const rest: string[] = []
@@ -320,16 +366,14 @@ export const Plugin = {
             if (!doc.success.values.length) return
             notes.push(...DealSearch.coverage(file, doc.success.warnings))
             pending.push({ file, ...doc.success })
-            // Large workbooks are searched as they come instead of being held together.
-            if (pending.reduce((size, document) => size + document.values.length, 0) >= 16 * 1024 * 1024)
-              yield* flush(pending.splice(0))
+            if (full(pending)) yield* flush(pending.splice(0))
           }),
           { concurrency: 16, discard: true },
         )
         yield* flush(pending.toSorted((a, b) => documents.indexOf(a.file) - documents.indexOf(b.file)))
         yield* texts(rest)
         progress.share = DealSearch.share([...found.values()], input.limit)
-        found.forEach((item) => add(item.matches, item.more))
+        found.forEach((item) => found.set(item.file, { ...item, matches: item.matches.slice(0, progress.share) }))
       }
       return files.flatMap((file) => found.get(file) ?? [])
     })
@@ -371,11 +415,13 @@ export const Plugin = {
               const root = target.absolute
               if (scope) {
                 const missing: string[] = []
+                const latest = yield* scoped(context.sessionID)
                 const targets = yield* Effect.promise(() =>
-                  Diligence.searchTargets(scope, input.path ?? ".", input.include, true, missing),
+                  Diligence.searchTargets(latest, input.path ?? ".", input.include, true, missing),
                 )
                 const notes: DealSearch.Note[] = missing.map(DealSearch.unavailable)
                 const general = new Set<string>()
+                const skipped = skipping()
                 // A deal is searched to the end, however long that takes. The user sees its progress and can stop it.
                 const found = yield* selected(
                   scope,
@@ -383,14 +429,19 @@ export const Plugin = {
                   { ...input, environment: target.environment, cwd: root, targets, limit: maximum },
                   notes,
                   general,
+                  skipped.exclude,
                 )
-                return DealSearch.render(
-                  found,
-                  maximum,
-                  [...general, ...DealSearch.notes(notes)],
-                  maxBytes ?? ToolOutput.MAX_BYTES,
-                  (match) => show({ ...match, text: match.text.trimEnd() }),
-                )
+                const archives = leftOut(skipped.folders)
+                return {
+                  ...DealSearch.render(
+                    found,
+                    maximum,
+                    [...general, ...DealSearch.notes(notes), ...archives],
+                    maxBytes ?? ToolOutput.MAX_BYTES,
+                    (match) => show({ ...match, text: match.text.trimEnd() }),
+                  ),
+                  warning: DealSearch.warning(notes, [...general], archives),
+                }
               }
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
@@ -430,7 +481,11 @@ export const Plugin = {
               Effect.map((result) => ({
                 output: result.matches,
                 content: result.content,
-                metadata: { matches: result.matches.length, truncated: result.truncated },
+                metadata: {
+                  matches: result.matches.length,
+                  truncated: result.truncated,
+                  ...("warning" in result && result.warning && { warning: result.warning }),
+                },
               })),
               Effect.mapError((error) => {
                 if (error instanceof ToolFailure) return error

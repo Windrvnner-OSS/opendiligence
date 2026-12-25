@@ -169,10 +169,14 @@ try {
     if (process.platform === "win32") await waitForLeaseExpiry(installation.profile)
 
     stage = "replace-installation"
+    const instructions = (profile: string) => path.join(profile, "config", "opencode", "AGENTS.md")
+    await Bun.write(instructions(installation.profile), "Answer briefly")
     await runBackend(["--reinstall", installation.id])
     const replacement = await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))
     if (replacement.id === installation.id || replacement.profile !== path.join(home, ".opendiligence", replacement.id))
       throw new Error("Idle reinstall did not create a fresh installation profile")
+    if ((await Bun.file(instructions(replacement.profile)).text()) !== "Answer briefly")
+      throw new Error("Reinstall lost the user's instructions")
 
     if (process.platform === "linux") {
       stage = "other-home"

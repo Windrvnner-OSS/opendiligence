@@ -51,11 +51,11 @@ export const pattern = (input: string, literal = false) => {
     .join("")
 }
 
-/** The matches kept of a file. It has more if they were cut off. */
+/** The matches kept of a file, and how many it has. */
 export interface Found {
   readonly file: string
   readonly matches: readonly FileSystem.Match[]
-  readonly more: boolean
+  readonly count: number
 }
 
 // The largest number up to a maximum that fits, or 0.
@@ -101,10 +101,11 @@ export const render = (
   const select = (files: number, each: number) => {
     const shown = found.slice(0, files).map((item) => ({ ...item, matches: item.matches.slice(0, each) }))
     const matches = shown.flatMap((item) => item.matches)
-    const more = shown.filter((item, index) => item.more || item.matches.length < found[index]!.matches.length)
+    const more = shown.filter((item) => item.matches.length < item.count)
     const rest = found.slice(files)
     const truncated = more.length > 0 || rest.length > 0
-    const count = truncated ? `Showing ${matches.length} matches. There are more.` : `Found ${matches.length} matches`
+    const total = found.reduce((total, item) => total + item.count, 0)
+    const count = truncated ? `Showing ${matches.length} of ${total} matches.` : `Found ${matches.length} matches`
     const cut = [
       "Results are truncated. To see the rest, search one of these files with path, or use a more specific pattern.",
       ...(rest.length ? [`Matches not shown: ${names(rest.map((item) => item.file))}.`] : []),
@@ -183,12 +184,19 @@ export type Note =
 export const unavailable = (file: string): Note => ({
   kind: "unread",
   file,
-  text: "It changed or became unavailable.",
+  text: "It changed, became unavailable or was removed from the deal.",
 })
 
-// Nearly every deal has these. Any other warning means that a search can miss text.
+// Nearly every deal has these. Any other warning means that text, figures or charts can be missing.
 const routine =
-  /^(?:Images|Vector drawings|Unverified visual content|Drawings, charts|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+
+/** What the user is told on a tool's row. A minor one, such as only pictures or formatting, stays out of the headline. */
+export interface Warning {
+  readonly summary: string
+  readonly details: readonly string[]
+  readonly minor?: true
+}
 
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
@@ -199,8 +207,9 @@ export const coverage = (file: string, warnings: readonly string[]): Note[] => {
   ]
 }
 
-/** Files that were not searched come first, by name. */
-export const notes = (input: readonly Note[]) => {
+/** Files that were not searched come first, by name. Long lists are shortened, except for the user. */
+export const notes = (input: readonly Note[], whole = false) => {
+  const partial = whole ? input.length : MAX_PARTIAL
   // Files are read at the same time and finish in any order.
   const sorted = input.toSorted((a, b) => (a.file < b.file ? -1 : 1))
   const files = (kind: Note["kind"]) => sorted.flatMap((note) => (note.kind === kind ? [note.file] : []))
@@ -213,18 +222,59 @@ export const notes = (input: readonly Note[]) => {
       (note) => note.text,
     )
       .entries()
-      .map(([text, notes]) => `Unreviewed ${names(notes.map((note) => note.file))}: ${text}`),
+      .map(
+        ([text, notes]) =>
+          `Unreviewed ${names(
+            notes.map((note) => note.file),
+            whole ? notes.length : MAX_NAMES,
+          )}: ${text}`,
+      ),
     ...(types.size
       ? [
           `Not searched, because a search can't read these file types: ${[...types]
-            .map(([type, files]) => `${type} (${files.length > 5 ? `${files.length} files` : files.join(", ")})`)
+            .map(
+              ([type, files]) => `${type} (${files.length > 5 && !whole ? `${files.length} files` : files.join(", ")})`,
+            )
             .join(", ")}.`,
         ]
       : []),
-    ...part.slice(0, MAX_PARTIAL).map((note) => `Partial review of ${note.file}: ${note.text}`),
-    ...(part.length > MAX_PARTIAL
-      ? [`Also searched only in part: ${names(part.slice(MAX_PARTIAL).map((note) => note.file))}.`]
+    ...part.slice(0, partial).map((note) => `Partial review of ${note.file}: ${note.text}`),
+    ...(part.length > partial
+      ? [`Also searched only in part: ${names(part.slice(partial).map((note) => note.file))}.`]
       : []),
-    ...(images.length ? [`Images, drawings or formatting not searched in ${names(images, 5)}.`] : []),
+    ...(images.length
+      ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
+      : []),
   ]
+}
+
+/** What the user sees on a search that left something out: a few words, and every file by name. */
+export const warning = (
+  input: readonly Note[],
+  general: readonly string[] = [],
+  archives: readonly string[] = [],
+): Warning | undefined => {
+  const details = [...general, ...notes(input, true), ...archives]
+  if (!details.length) return
+  const count = (kinds: readonly Note["kind"][]) =>
+    new Set(input.flatMap((note) => (kinds.includes(note.kind) ? [note.file] : []))).size
+  const files = (count: number) => (count === 1 ? "1 file" : `${count} files`)
+  const [missed, part] = [count(["unread", "type"]), count(["part"])]
+  if (missed) return { summary: `${files(missed)} not searched${part ? `, ${part} in part` : ""}`, details }
+  if (part) return { summary: `${files(part)} searched in part`, details }
+  if (general.length) return { summary: "Some files not searched", details }
+  if (archives.length) return { summary: "Archive folders not searched", details }
+  return { summary: "Some details not searched", details, minor: true }
+}
+
+/** The same for a document that was read. `seen` means that the model was given its pages to look at. */
+export const partial = (
+  warnings: readonly string[],
+  details: readonly string[],
+  seen: boolean,
+): Warning | undefined => {
+  if (!details.length) return
+  if (seen || warnings.every((warning) => routine.test(warning)))
+    return { summary: "Some details not read", details, minor: true }
+  return { summary: "Some content not read", details }
 }

@@ -1,6 +1,6 @@
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
-import { ignored } from "../../diligence/archive.js"
+import { leftOut, skipping } from "../../diligence/archive.js"
 export * as GlobTool from "./glob.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
@@ -87,9 +87,10 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               const missing: string[] = []
-              const targets = scope
+              const latest = scoped && (yield* scoped(context.sessionID))
+              const targets = latest
                 ? yield* Effect.promise(() =>
-                    Diligence.searchTargets(scope, searchPath, input.pattern, input.hidden ?? false, missing),
+                    Diligence.searchTargets(latest, searchPath, input.pattern, input.hidden ?? false, missing),
                   )
                 : undefined
               const notices = missing.map(ToolSearch.unavailable)
@@ -99,20 +100,26 @@ export const Plugin = {
               if (type !== "directory")
                 return yield* Effect.fail(new ToolFailure({ message: `Search path is not a directory: ${searchPath}` }))
               const root = target.absolute
-              const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
+              const skipped = skipping()
+              // A deal is listed to the end, however long that takes, because the files left out are counted.
+              const search = scope ? ToolSearch.page : ToolSearch.bounded
+              const result = yield* search(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.glob({
                   environment: target.environment,
                   cwd: root,
                   targets,
-                  exclude: scope ? ignored : undefined,
+                  exclude: scope ? skipped.exclude : undefined,
                   pattern: input.pattern,
                   hidden: input.hidden,
-                  limit,
+                  limit: scope ? Number.POSITIVE_INFINITY : limit,
                   onUnreadable: scope ? Effect.sync(() => void notices.push(ToolSearch.partial)) : undefined,
                 }),
               )
+              const archives = leftOut(skipped.folders)
               return {
-                notices,
+                notices: [...ToolSearch.shown(notices), ...archives],
+                left: [...new Set(notices), ...archives],
+                partial: notices.length > 0,
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({
                     ...entry,
@@ -125,7 +132,7 @@ export const Plugin = {
               Effect.map((result) => ({
                 output: result.entries,
                 content: [
-                  ...ToolSearch.shown(result.notices),
+                  ...result.notices,
                   toModelContent(
                     scoped
                       ? result.entries
@@ -136,7 +143,16 @@ export const Plugin = {
                     result.truncated,
                   ),
                 ].join("\n"),
-                metadata: { count: result.entries.length, truncated: result.truncated },
+                metadata: {
+                  count: result.entries.length,
+                  truncated: result.truncated,
+                  ...(result.left.length && {
+                    warning: {
+                      summary: result.partial ? "Some files not listed" : "Archive folders not listed",
+                      details: result.left,
+                    },
+                  }),
+                },
               })),
               Effect.mapError((error) =>
                 error instanceof Ripgrep.InvalidGlobError
