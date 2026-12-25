@@ -38,6 +38,8 @@ enum Failure {
     ReadOnly,
     DiskFull,
     Missing,
+    ArchiveMissing,
+    ArchiveChanged,
     NoBackup,
     Unchanged,
     Unavailable,
@@ -321,6 +323,8 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
             Some("readonly") => Err(Failure::ReadOnly),
             Some("full") => Err(Failure::DiskFull),
             Some("missing") => Err(Failure::Missing),
+            Some("archive-missing") => Err(Failure::ArchiveMissing),
+            Some("archive-changed") => Err(Failure::ArchiveChanged),
             Some("backup") => Err(Failure::NoBackup),
             Some("unchanged") => Err(Failure::Unchanged),
             Some("unavailable") => Err(Failure::Unavailable),
@@ -391,6 +395,12 @@ fn notify(app: &mut App, session: &str, failure: Failure) {
         Failure::DiskFull => "Nothing was restored. The disk is full.",
         Failure::Missing => {
             "Nothing was restored. The Q&A log or its folder can't be found. It may have been moved or deleted."
+        }
+        Failure::ArchiveMissing => {
+            "Nothing was restored. The copy in the Archive folder is gone. If someone moved or renamed it, put it back and try again."
+        }
+        Failure::ArchiveChanged => {
+            "Nothing was restored. The copy in the Archive folder was changed after the save."
         }
         Failure::NoBackup => {
             "Nothing was restored. The app's copy of the earlier version is gone or damaged. Look for an earlier version in the Archive folder beside the log."
