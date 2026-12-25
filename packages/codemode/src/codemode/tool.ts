@@ -84,7 +84,7 @@ export type DurableOptions<
 > = {
   readonly start: (input: Input, context: ToolContext) => Effect.Effect<Data, unknown, RStart>
   readonly wait: (data: NoInfer<Data>, context: ToolContext) => Effect.Effect<Output, unknown, RWait>
-  readonly cancel: (data: NoInfer<Data>) => Effect.Effect<void, unknown, RCancel>
+  readonly cancel: (data: NoInfer<Data>, context: ToolContext) => Effect.Effect<void, unknown, RCancel>
 }
 
 /** A tool execution wrapper for work that keeps running across a suspend and reconnects through its JSON data. */
@@ -92,7 +92,7 @@ export type Durable<Input = unknown, Output = unknown, R = never> = {
   readonly _tag: "CodeModeDurable"
   readonly start: (input: Input, context: ToolContext) => Effect.Effect<Schema.Json, unknown, R>
   readonly wait: (data: never, context: ToolContext) => Effect.Effect<Output, unknown, R>
-  readonly cancel: (data: never) => Effect.Effect<void, unknown, R>
+  readonly cancel: (data: never, context: ToolContext) => Effect.Effect<void, unknown, R>
 }
 
 // Carries Input, Output, and R as a call signature on Tool.make options so TypeScript infers them from the schemas.
@@ -107,7 +107,7 @@ type DurableOption<Input = unknown, Output = unknown, R = never> = {
   readonly _tag: "CodeModeDurable"
   readonly start: (input: Input, context: ToolContext) => Effect.Effect<Schema.Json, unknown, R>
   readonly wait: (data: never, context: ToolContext) => Effect.Effect<Output, unknown, R>
-  readonly cancel: (data: never) => Effect.Effect<void, unknown, R>
+  readonly cancel: (data: never, context: ToolContext) => Effect.Effect<void, unknown, R>
 }
 
 /** Executable tool exposed through CodeMode's `tools` object. */

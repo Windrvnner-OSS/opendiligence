@@ -2124,7 +2124,10 @@ it.live("sidecar connection: " + scenario, () =>
       expect(Model.isFree((yield* resolver.fallback())!)).toBe(false)
       const ref = Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make(free) })
       expect(Boolean(yield* resolver.resolve(ref))).toBe(opted)
-      expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe("Failure")
+      // Reviewers can use any model on offer.
+      expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe(
+        opted ? "Success" : "Failure",
+      )
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.metadata?.installation).toMatchObject({
         allowFreeModels: opted,
         manualModels: true,
