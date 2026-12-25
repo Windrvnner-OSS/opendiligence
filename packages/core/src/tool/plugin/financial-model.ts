@@ -7,6 +7,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { Effect, Schema } from "effect"
 import { Database } from "../../database/database.js"
 import { Documents } from "../../diligence/documents.js"
+import { Rebuilt } from "../../diligence/rebuilt.js"
 import { Diligence } from "../../diligence/scope.js"
 import { DealSearch } from "../../diligence/search.js"
 import { Permission } from "../../permission.js"
@@ -99,6 +100,7 @@ export const Plugin = {
             "Run a read-only financial calculation in OpenCode Code Mode. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
             "Optional source is a selected relative file. It arrives whole, up to 16 MiB of text. A workbook, PDF, Word or PowerPoint file has one cell, page, paragraph or slide per line. A CSV, JSON or other text file arrives as it is. The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
             "For workbooks (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlsb), numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
+            "If you rebuild a workbook's formulas here, also return your results for the unchanged inputs as unchanged, by cell, such as {unchanged: {'Model!B4': 3570}, ...}. The app compares them with the workbook's results and returns warnings. Tell the user about every difference before giving a figure that depends on it.",
             "Estimates are returned as {source, approximate, partial, notice, result}. Label derived figures approximate and report any coverage notice.",
             "To total, compare or check figures across a large workbook or CSV, pass it as source here instead of paging through it with read.",
             "For larger inputs, use a smaller selected input or verified figures. Cite inputs and label assumptions.",
@@ -121,17 +123,29 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: "No calculation result. Return a finite number or JSON data.",
                 })
-              const content = JSON.stringify(
-                source?.provenance ? { ...source.provenance, result: result.value } : result.value,
-              )
+              const warning =
+                args.source && typeof source?.input === "string" && Documents.workbook(args.source)
+                  ? Rebuilt.warning(
+                      source.input,
+                      result.value,
+                      // The Office engine's note on a file that it had to calculate.
+                      source.provenance?.notice?.includes("the app's own calculation"),
+                    )
+                  : undefined
+              const about =
+                source?.provenance || warning
+                  ? {
+                      ...(warning && { warnings: warning.details }),
+                      ...(source?.provenance ?? { source: args.source }),
+                    }
+                  : undefined
+              const content = JSON.stringify(about ? { ...about, result: result.value } : result.value)
               if (result.truncated || Buffer.byteLength(content) > ToolOutput.MAX_BYTES)
                 return yield* new ToolFailure({
                   message: "The calculation output was too large. Return fewer results.",
                 })
-              return {
-                content,
-                metadata: { ...source?.provenance, ...(source?.warning && { warning: source.warning }) },
-              }
+              const left = DealSearch.joined([warning, source?.warning])
+              return { content, metadata: left ? { ...source?.provenance, warning: left } : source?.provenance }
             }).pipe(Effect.mapError(toolFailure("Check the selected input and permissions before modeling."))),
         })
         editor.add({
