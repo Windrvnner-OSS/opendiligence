@@ -258,3 +258,19 @@ test("saved formula results are named as such, not as images", () => {
   expect(DealSearch.partial([saved], [saved], false)).toMatchObject({ minor: true })
   expect(DealSearch.partial([saved, "Comments are omitted"], [saved], false)).not.toHaveProperty("minor")
 })
+
+test("a workbook that the app calculated counts as searched, unless the calculation failed", () => {
+  const calculated =
+    "Formulas show the app's own calculation, not Excel's saved results: the file has none for some of them, or asks to be calculated when it opens"
+  const failed = "The app could not calculate this workbook, so formulas show what the file holds"
+  expect(DealSearch.notes(DealSearch.coverage("model.xlsx", [calculated]))).toEqual([
+    "Formula results are the app's own calculation, not Excel's saved results, in model.xlsx.",
+  ])
+  expect(DealSearch.warning(DealSearch.coverage("model.xlsx", [calculated]))).toMatchObject({ minor: true })
+  expect(DealSearch.partial([calculated], [calculated], false)).toMatchObject({ minor: true })
+  expect(DealSearch.warning(DealSearch.coverage("model.xlsx", [failed]))).toEqual({
+    summary: "1 file searched in part",
+    details: [`Partial review of model.xlsx: ${failed}`],
+  })
+  expect(DealSearch.partial([failed], [failed], false)).not.toHaveProperty("minor")
+})
