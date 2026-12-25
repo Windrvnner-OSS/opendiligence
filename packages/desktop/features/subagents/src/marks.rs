@@ -22,12 +22,20 @@ const DOT: f32 = 6.0;
 const HALO: f32 = 1.5;
 const MAX_FAILED_SESSIONS: usize = 256;
 
+/// How a session's latest live step went wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Failure {
+    Failed,
+    /// It waits to try again. Carries what failed.
+    Retrying(Box<str>),
+}
+
 /// Per-server set of sessions whose latest live step failed or is waiting to retry, kept in its
 /// own host slot so steady-state SSE traffic and closed activity popovers incur zero [`crate::Shells`]
-/// or timeline invalidations. A session that waits to retry has what failed beside it.
+/// or timeline invalidations. A session without an entry has no failure.
 #[derive(Default)]
 pub struct SubagentFailures {
-    by_server: BTreeMap<String, HashMap<String, Option<Box<str>>>>,
+    by_server: BTreeMap<String, HashMap<String, Failure>>,
 }
 
 impl SubagentFailures {
@@ -37,7 +45,10 @@ impl SubagentFailures {
 
     /// What failed in `id`'s last request, while it waits to try again.
     pub fn retrying(&self, scope: &str, id: &str) -> Option<&str> {
-        self.by_server.get(scope)?.get(id)?.as_deref()
+        match self.by_server.get(scope)?.get(id)? {
+            Failure::Retrying(why) => Some(why),
+            Failure::Failed => None,
+        }
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {
@@ -48,10 +59,10 @@ impl SubagentFailures {
         self.by_server.get(scope).is_some_and(|set| set.len() >= MAX_FAILED_SESSIONS)
     }
 
-    fn insert(&mut self, scope: &str, id: &str, retry: Option<Box<str>>, running: Option<&HashSet<String>>) -> bool {
+    fn insert(&mut self, scope: &str, id: &str, next: Failure, running: Option<&HashSet<String>>) -> bool {
         let set = self.by_server.entry(scope.to_owned()).or_default();
         if let Some(last) = set.get_mut(id) {
-            return std::mem::replace(last, retry.clone()) != retry;
+            return std::mem::replace(last, next.clone()) != next;
         }
         if set.len() >= MAX_FAILED_SESSIONS {
             if let Some(live) = running {
@@ -63,7 +74,7 @@ impl SubagentFailures {
                 set.remove(&evict);
             }
         }
-        set.insert(id.to_owned(), retry);
+        set.insert(id.to_owned(), next);
         true
     }
 
@@ -89,18 +100,19 @@ impl SubagentFailures {
         let mut total = self
             .by_server
             .len()
-            .saturating_mul(size_of::<(String, HashMap<String, Option<Box<str>>>)>().saturating_mul(2));
+            .saturating_mul(size_of::<(String, HashMap<String, Failure>)>().saturating_mul(2));
         for (scope, set) in &self.by_server {
             total = total.saturating_add(scope.capacity());
             if set.capacity() > 0 {
                 let raw = set.capacity().saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
                 let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
                 total = total.saturating_add(
-                    buckets.saturating_mul(size_of::<(String, Option<Box<str>>)>().saturating_add(1)).saturating_add(16),
+                    buckets.saturating_mul(size_of::<(String, Failure)>().saturating_add(1)).saturating_add(16),
                 );
             }
-            for (sid, retry) in set {
-                total = total.saturating_add(sid.capacity()).saturating_add(retry.as_deref().map_or(0, str::len));
+            for (sid, failure) in set {
+                let why = if let Failure::Retrying(why) = failure { why.len() } else { 0 };
+                total = total.saturating_add(sid.capacity()).saturating_add(why);
             }
         }
         total
@@ -108,22 +120,22 @@ impl SubagentFailures {
 }
 
 /// Explicit live SSE failure transition for a session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum FailureOp {
     Ignore,
-    Set,
+    Set(Failure),
     Clear,
     Delete,
 }
 
 fn classify_event(ty: &str, data: &Value) -> FailureOp {
     match ty {
-        "session.retry.scheduled" => FailureOp::Set,
+        "session.retry.scheduled" => FailureOp::Set(Failure::Retrying(data["error"]["message"].as_str().unwrap_or_default().into())),
         "session.step.failed" => {
             let aborted = data["error"]["type"]
                 .as_str()
                 .is_some_and(session_view::timeline::interrupted);
-            if aborted { FailureOp::Clear } else { FailureOp::Set }
+            if aborted { FailureOp::Clear } else { FailureOp::Set(Failure::Failed) }
         }
         "session.execution.failed" => {
             let aborted = data["error"]["type"]
@@ -134,7 +146,7 @@ fn classify_event(ty: &str, data: &Value) -> FailureOp {
                         data["error"]["message"].as_str().or_else(|| data["error"].as_str()),
                         Some("Aborted" | "Interrupted")
                     ));
-            if aborted { FailureOp::Clear } else { FailureOp::Set }
+            if aborted { FailureOp::Clear } else { FailureOp::Set(Failure::Failed) }
         }
         "session.step.started"
         | "session.step.ended"
@@ -165,10 +177,9 @@ pub fn event(
     let Some(current) = host.subagent_failures_untracked() else {
         return false;
     };
-    let retry = (ty == "session.retry.scheduled").then(|| data["error"]["message"].as_str()).flatten();
-    let needs_write = match op {
+    let needs_write = match &op {
         FailureOp::Ignore => false,
-        FailureOp::Set => !sid.is_empty() && (!current.contains(scope, sid) || current.retrying(scope, sid) != retry),
+        FailureOp::Set(next) => !sid.is_empty() && current.by_server.get(scope).and_then(|set| set.get(sid)) != Some(next),
         FailureOp::Clear => !sid.is_empty() && current.contains(scope, sid),
         FailureOp::Delete => {
             (!sid.is_empty() && current.contains(scope, sid))
@@ -181,10 +192,10 @@ pub fn event(
     let scope = scope.to_owned();
     match op {
         FailureOp::Ignore => false,
-        FailureOp::Set => {
+        FailureOp::Set(next) => {
             let keep = current.at_cap(&scope).then(|| host.running_sessions().clone());
             host.subagent_failures_mut()
-                .is_some_and(|f| f.insert(&scope, sid, retry.map(Into::into), keep.as_ref()))
+                .is_some_and(|f| f.insert(&scope, sid, next, keep.as_ref()))
         }
         FailureOp::Clear => host.subagent_failures_mut().is_some_and(|f| f.remove(&scope, sid)),
         FailureOp::Delete => host.subagent_failures_mut().is_some_and(|f| {
@@ -235,7 +246,7 @@ fn note_failed(
     let scope = scope.to_owned();
     let keep = current.at_cap(&scope).then(|| host.running_sessions().clone());
     host.subagent_failures_mut()
-        .is_some_and(|f| f.insert(&scope, id, None, keep.as_ref()))
+        .is_some_and(|f| f.insert(&scope, id, Failure::Failed, keep.as_ref()))
 }
 
 /// Records `id` in [`SubagentFailures`] when a freshly fetched newest message page shows its

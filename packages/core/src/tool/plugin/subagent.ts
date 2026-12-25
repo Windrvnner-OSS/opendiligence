@@ -152,8 +152,9 @@ export const Plugin = {
                 const has = (ref: Model.Ref | undefined) =>
                   available.some((item) => item.providerID === ref?.providerID && item.id === ref.id)
                 // A child whose own model is gone would fail again, so it moves to the one a new child gets.
-                // The list is empty until the provider has loaded.
-                const gone = available.length > 0 && !has(existing.model)
+                // Providers load one by one, so only a list with other models of its provider says so.
+                const gone =
+                  available.some((item) => item.providerID === existing.model?.providerID) && !has(existing.model)
                 const model =
                   override ??
                   (switched || gone ? agent.model : undefined) ??

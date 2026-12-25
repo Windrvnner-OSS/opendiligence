@@ -829,7 +829,7 @@ describe("SubagentTool", () => {
           yield* withSubagent(parent.location)
           const locations = yield* LocationServiceMap.Service
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
-          const continued = Effect.fnUntraced(function* (agent: string, model: Model.Ref) {
+          const continued = Effect.fnUntraced(function* (agent: string, model?: Model.Ref) {
             const child = yield* sessions.create({
               parentID: parent.id,
               title: "review",
@@ -854,6 +854,10 @@ describe("SubagentTool", () => {
           expect(yield* continued("fallback", gone)).toMatchObject(plain)
           // A model that is still there stays, even when Settings names another one now.
           expect(yield* continued("reviewer", overrideModel)).toMatchObject(overrideModel)
+          // Nothing says that these are gone: a provider that hasn't loaded yet, and no saved model.
+          const loading = Model.Ref.make({ id: Model.ID.make("later"), providerID: Provider.ID.make("loading") })
+          expect(yield* continued("reviewer", loading)).toMatchObject(loading)
+          expect(yield* continued("reviewer")).toBeUndefined()
         }),
       ),
     ),
