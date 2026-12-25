@@ -6,9 +6,9 @@ use xlsx_model::DateSystem;
 
 use super::geometry::format_as_cell;
 use super::model::{
-    ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
-    ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
-    ChartSpace, ChartTextProperties,
+    CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
+    ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel,
+    ChartSeries, ChartSpace, ChartTextProperties,
 };
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
@@ -101,6 +101,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         .iter()
         .map(|chart| parse_plot_group(*chart, budget))
         .collect::<Vec<_>>();
+    fill_blanks(chart_space, &mut plot_groups);
     // Colours come last, from what the data left of the budget, so varying
     // them can never cost a later group its values.
     for (chart, group) in chart_elements.iter().zip(&mut plot_groups) {
@@ -193,6 +194,32 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         fill: parse_fill(child(chart_space, "spPr")),
         plot_layout,
     })
+}
+
+/// Missing values as Excel shows them: an empty cell is a gap unless the chart says otherwise, and a line goes on past
+/// `#N/A` unless the chart counts that as an empty cell.
+fn fill_blanks<E: ChartXml>(chart_space: &E, groups: &mut [ChartPlotGroup]) {
+    let blank = match first_deep(chart_space, "dispBlanksAs", 0) {
+        Some(node) => match val_attr(Some(node)) {
+            Some("gap") => f64::NAN,
+            Some("span") => CONNECTED,
+            _ => 0.0,
+        },
+        None => f64::NAN,
+    };
+    let errors = first_deep(chart_space, "dispNaAsBlank", 0)
+        .is_some_and(|node| !matches!(val_attr(Some(node)), Some("0" | "false")));
+    for series in groups.iter_mut().flat_map(|group| &mut group.series) {
+        if blank == 0.0 {
+            let length = series.values.len().max(series.categories.len());
+            series.values.resize(length, blank);
+        }
+        for value in &mut series.values {
+            if value.is_nan() || errors && *value == CONNECTED {
+                *value = blank;
+            }
+        }
+    }
 }
 
 /// Categories that are numbers, such as dates, in the number format of their axis.
@@ -501,7 +528,10 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
     let mut next = 0;
     let entries = take_points(children(cache, "pt"), budget, |point| {
         let text = decode_xstring(&child(point, "v")?.descendant_text());
-        let value = parse_number(Some(text.trim()))?;
+        let value = match text.trim() {
+            "#N/A" => CONNECTED,
+            text => parse_number(Some(text))?,
+        };
         let index = point_index_attr(point, next);
         next = index.saturating_add(1);
         Some((index, value))

@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+/// Stands among the values of a series for one that is missing but that a line goes on past. Other missing ones are NaN.
+pub(super) const CONNECTED: f64 = f64::INFINITY;
+
 /// A parsed `c:chartSpace`, free of any host-package metadata.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

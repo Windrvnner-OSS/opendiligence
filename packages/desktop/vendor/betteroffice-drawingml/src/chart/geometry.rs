@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::ChartSpace;
+use super::model::{CONNECTED, ChartSpace};
 use xlsx_model::{CellValue, DateSystem};
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
@@ -2035,6 +2035,11 @@ impl<'a> SeriesView<'a> {
         self.data_value(index).unwrap_or(0.0)
     }
 
+    /// Whether a line goes on past the value that is missing here.
+    fn connects(&self, index: usize) -> bool {
+        self.data_value(index).is_none() && self.series.values.get(index) == Some(&CONNECTED)
+    }
+
     fn data_value(&self, index: usize) -> Option<f64> {
         self.point(index)
             .and_then(|point| point.value)
@@ -2343,6 +2348,19 @@ fn push_line<S: PlotSink + ?Sized>(
         color: color.to_owned(),
         width,
     });
+}
+
+/// A line through `points`, with a gap at each that is missing.
+fn push_runs<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    points: &[Option<(usize, (f64, f64))>],
+    color: &str,
+    width: f64,
+) {
+    for run in points.split(Option::is_none) {
+        let run: Vec<_> = run.iter().flatten().map(|(_, point)| *point).collect();
+        push_polyline(ops, &run, color, width);
+    }
 }
 
 /// A line through `points`. Of those within the same half pixel across, only the first, the lowest, the highest and the
@@ -4359,17 +4377,26 @@ fn emit_line<S: PlotSink + ?Sized>(
         let mut points = Vec::with_capacity(cat_count);
         for i in 0..cat_count {
             let value = if stacking == Stacking::None {
-                series.value(i)
+                if series.connects(i) {
+                    continue;
+                }
+                series.data_value(i)
             } else {
+                // Excel counts an empty cell as 0 here.
                 stacked_spans(family, i, spans);
-                spans.get(ser_idx).map_or(0.0, |(_, end)| *end)
+                spans.get(ser_idx).map(|(_, end)| *end)
             };
-            points.push((line_x(family, plot, i, cat_count), scale.y(plot, value)));
+            points.push(value.map(|value| {
+                (
+                    i,
+                    (line_x(family, plot, i, cat_count), scale.y(plot, value)),
+                )
+            }));
         }
         if let Some(width) = width {
-            push_polyline(ops, &points, &color, width);
+            push_runs(ops, &points, &color, width);
         }
-        for (i, (x, y)) in points.into_iter().enumerate() {
+        for (i, (x, y)) in points.into_iter().flatten() {
             if ops.exhausted() {
                 return;
             }
@@ -4635,22 +4662,19 @@ fn emit_scatter<S: PlotSink + ?Sized>(
         let color = series_color(Some(series.series), ser_idx);
         let width = series_line_width(series.series);
         let points: Vec<_> = (0..series.length().min(MAX_PLOT_DATA_SCAN))
+            .filter(|i| !series.connects(*i))
             .map(|i| {
                 let (x, y) = series.xy_value(i)?;
-                Some((x_scale.x(plot, x), y_scale.y(plot, y)))
+                Some((i, (x_scale.x(plot, x), y_scale.y(plot, y))))
             })
             .collect();
         if lines && let Some(width) = width {
-            for run in points.split(Option::is_none) {
-                let run: Vec<_> = run.iter().flatten().copied().collect();
-                push_polyline(ops, &run, &color, width);
-            }
+            push_runs(ops, &points, &color, width);
         }
-        for (i, point) in points.into_iter().enumerate() {
+        for (i, (x, y)) in points.into_iter().flatten() {
             if ops.exhausted() {
                 return;
             }
-            let Some((x, y)) = point else { continue };
             if markers {
                 push_marker(
                     ops,
@@ -4816,13 +4840,17 @@ fn emit_radar<S: PlotSink + ?Sized>(
             return;
         }
         let color = series_color(Some(series.series), ser_idx);
-        let ring: Vec<(f64, f64)> = (0..spokes)
-            .map(|index| at(index, series.value(index)))
+        let ring: Vec<_> = (0..spokes)
+            .filter(|index| filled || !series.connects(*index))
+            .map(|index| {
+                let value = series.data_value(index).or(filled.then_some(0.0))?;
+                Some((index, at(index, value)))
+            })
             .collect();
         if filled {
             let mut commands = Vec::with_capacity(spokes + 1);
-            for (index, (x, y)) in ring.iter().enumerate() {
-                commands.push(if index == 0 {
+            for (index, (x, y)) in ring.iter().flatten() {
+                commands.push(if *index == 0 {
                     GeometryPathCommand::Move { x: *x, y: *y }
                 } else {
                     GeometryPathCommand::Line { x: *x, y: *y }
@@ -4832,14 +4860,16 @@ fn emit_radar<S: PlotSink + ?Sized>(
             push_path(ops, plot, commands, &color, None);
         }
         if !filled && let Some(width) = series_line_width(series.series) {
-            for (from, to) in ring_edges(&ring) {
+            for edge in ring_edges(&ring) {
                 if ops.exhausted() {
                     return;
                 }
-                push_line(ops, from.0, from.1, to.0, to.1, &color, width);
+                if let (Some((_, from)), Some((_, to))) = edge {
+                    push_line(ops, from.0, from.1, to.0, to.1, &color, width);
+                }
             }
         }
-        for (index, (x, y)) in ring.iter().enumerate() {
+        for (index, (x, y)) in ring.into_iter().flatten() {
             if ops.exhausted() {
                 return;
             }
@@ -4847,8 +4877,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
                 push_marker(
                     ops,
                     series.marker_symbol(index, ser_idx),
-                    *x,
-                    *y,
+                    x,
+                    y,
                     series.marker_size(index),
                     &series.point_color(index, ser_idx),
                 );
@@ -4859,8 +4889,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
                 series,
                 ser_idx,
                 index,
-                *x,
-                *y - 4.0,
+                x,
+                y - 4.0,
                 48.0,
                 category_total(family, index),
                 TextAnchor::Start,
@@ -4871,7 +4901,7 @@ fn emit_radar<S: PlotSink + ?Sized>(
 
 /// The edges of a closed radar ring, without the doubled edge two spokes
 /// would otherwise produce.
-fn ring_edges(ring: &[(f64, f64)]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
+fn ring_edges<T: Copy>(ring: &[T]) -> impl Iterator<Item = (T, T)> + '_ {
     let closes = ring.len() > 2;
     ring.iter()
         .enumerate()
@@ -4922,6 +4952,14 @@ fn emit_stock<S: PlotSink + ?Sized>(
                 bands.slot - 4.0,
                 family.label(),
             );
+        }
+        let prices = [open, Some(high), Some(low), Some(close)];
+        if prices
+            .into_iter()
+            .flatten()
+            .any(|index| family.series[index].data_value(cat_idx).is_none())
+        {
+            continue;
         }
         let value = |index: usize| family.series[index].value(cat_idx);
         let (high_y, low_y) = (scale.y(plot, value(high)), scale.y(plot, value(low)));

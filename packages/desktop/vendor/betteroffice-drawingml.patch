@@ -9,6 +9,7 @@
 # - A series has the colour of its own number (`c:idx`), so a line over bars doesn't have the colour of the bars.
 # - A line through more points than fit side by side leaves out those that can't be seen: 75,000 points, as in 30 charts of
 #   ten years of daily prices, were more than a frame can have, and the sheet stayed empty.
+# - A line has a gap at an empty cell, and goes on past `#N/A`, or as the chart says (`c:dispBlanksAs`). It fell to 0.
 # `Cargo.toml` names what it takes from the workspace.
 #
 # To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
@@ -65,13 +66,15 @@ index 044cb00..48c486a 100644
 -tiff = { version = "0.11" }
 +[workspace]
 diff --git a/src/chart/geometry.rs b/src/chart/geometry.rs
-index 0b01c66..02d8065 100644
+index 0b01c66..8d3ecae 100644
 --- a/src/chart/geometry.rs
 +++ b/src/chart/geometry.rs
-@@ -7,6 +7,7 @@ use crate::GeometryPathCommand;
+@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
+ use crate::GeometryPathCommand;
  use crate::fmath;
  
- use super::model::ChartSpace;
+-use super::model::ChartSpace;
++use super::model::{CONNECTED, ChartSpace};
 +use xlsx_model::{CellValue, DateSystem};
  
  pub const CHART_AXIS_COLOR: &str = "#666666";
@@ -217,10 +220,35 @@ index 0b01c66..02d8065 100644
  /// The bands a family's drawn axis labels need.
  fn axis_bands<S: PlotSink + ?Sized>(
      ops: &mut Emitter<'_, S>,
-@@ -2224,6 +2345,30 @@ fn push_line<S: PlotSink + ?Sized>(
+@@ -1914,6 +2035,11 @@ impl<'a> SeriesView<'a> {
+         self.data_value(index).unwrap_or(0.0)
+     }
+ 
++    /// Whether a line goes on past the value that is missing here.
++    fn connects(&self, index: usize) -> bool {
++        self.data_value(index).is_none() && self.series.values.get(index) == Some(&CONNECTED)
++    }
++
+     fn data_value(&self, index: usize) -> Option<f64> {
+         self.point(index)
+             .and_then(|point| point.value)
+@@ -2224,6 +2350,43 @@ fn push_line<S: PlotSink + ?Sized>(
      });
  }
  
++/// A line through `points`, with a gap at each that is missing.
++fn push_runs<S: PlotSink + ?Sized>(
++    ops: &mut Emitter<'_, S>,
++    points: &[Option<(usize, (f64, f64))>],
++    color: &str,
++    width: f64,
++) {
++    for run in points.split(Option::is_none) {
++        let run: Vec<_> = run.iter().flatten().map(|(_, point)| *point).collect();
++        push_polyline(ops, &run, color, width);
++    }
++}
++
 +/// A line through `points`. Of those within the same half pixel across, only the first, the lowest, the highest and the
 +/// last show, so years of daily prices don't use up the lines a frame can have.
 +fn push_polyline<S: PlotSink + ?Sized>(
@@ -248,7 +276,7 @@ index 0b01c66..02d8065 100644
  fn has_legend(chart: &PlotChart<'_>) -> bool {
      chart
          .legend
-@@ -3969,18 +4114,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -3969,18 +4132,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
      let scale = value_scale(family);
      let bands = bar_bands(family, cat_count, if horizontal { plot.h } else { plot.w });
      let category_style = &family.category_text();
@@ -276,7 +304,7 @@ index 0b01c66..02d8065 100644
              for (line, text) in label.split('\n').enumerate() {
                  if horizontal {
                      let text = text.trim();
-@@ -4007,10 +4159,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4007,10 +4177,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
                      push_text_aligned(
                          ops,
                          text.trim(),
@@ -289,7 +317,7 @@ index 0b01c66..02d8065 100644
                          category_style,
                          TextAnchor::Center,
                      );
-@@ -4163,14 +4315,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4163,14 +4333,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
      let style = &family.category_text();
      // A category name carries its own line breaks, and PowerPoint stacks the
      // lines under the tick, each centred on the band the category occupies.
@@ -308,7 +336,7 @@ index 0b01c66..02d8065 100644
          for (line, text) in label.split('\n').enumerate() {
              push_text_aligned(
                  ops,
-@@ -4178,7 +4330,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4178,7 +4348,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
                  x,
                  category_baseline(family, plot, style, label.split('\n').count())
                      + step * line as f64,
@@ -317,7 +345,7 @@ index 0b01c66..02d8065 100644
                  style,
                  TextAnchor::Center,
              );
-@@ -4204,21 +4356,22 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4204,21 +4374,31 @@ fn emit_line<S: PlotSink + ?Sized>(
          let color = series_color(Some(series.series), ser_idx);
          let width = series_line_width(series.series);
          let markers = family.group.and_then(|group| group.markers) != Some(false);
@@ -328,27 +356,38 @@ index 0b01c66..02d8065 100644
 -                return;
 -            }
              let value = if stacking == Stacking::None {
-                 series.value(i)
+-                series.value(i)
++                if series.connects(i) {
++                    continue;
++                }
++                series.data_value(i)
              } else {
++                // Excel counts an empty cell as 0 here.
                  stacked_spans(family, i, spans);
-                 spans.get(ser_idx).map_or(0.0, |(_, end)| *end)
+-                spans.get(ser_idx).map_or(0.0, |(_, end)| *end)
++                spans.get(ser_idx).map(|(_, end)| *end)
              };
 -            let x = line_x(family, plot, i, cat_count);
 -            let y = scale.y(plot, value);
 -            if let (Some(width), Some((prev_x, prev_y))) = (width, prev) {
 -                push_line(ops, prev_x, prev_y, x, y, &color, width);
-+            points.push((line_x(family, plot, i, cat_count), scale.y(plot, value)));
++            points.push(value.map(|value| {
++                (
++                    i,
++                    (line_x(family, plot, i, cat_count), scale.y(plot, value)),
++                )
++            }));
 +        }
 +        if let Some(width) = width {
-+            push_polyline(ops, &points, &color, width);
++            push_runs(ops, &points, &color, width);
 +        }
-+        for (i, (x, y)) in points.into_iter().enumerate() {
++        for (i, (x, y)) in points.into_iter().flatten() {
 +            if ops.exhausted() {
 +                return;
              }
              if markers {
                  push_marker(
-@@ -4241,7 +4394,6 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4241,7 +4421,6 @@ fn emit_line<S: PlotSink + ?Sized>(
                  if visible { series.marker_size(i) } else { 0.0 },
                  category_total(family, i),
              );
@@ -356,7 +395,7 @@ index 0b01c66..02d8065 100644
          }
      }
  }
-@@ -4292,20 +4444,7 @@ fn emit_area<S: PlotSink + ?Sized>(
+@@ -4292,20 +4471,7 @@ fn emit_area<S: PlotSink + ?Sized>(
          commands.push(GeometryPathCommand::Close);
          let color = series_color(Some(series.series), ser_idx);
          push_path(ops, plot, commands, &color, None);
@@ -378,7 +417,7 @@ index 0b01c66..02d8065 100644
          for (i, (x, y)) in upper.iter().enumerate() {
              push_point_label(
                  ops,
-@@ -4440,7 +4579,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
+@@ -4440,7 +4606,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
          return;
      }
      let format = family.x_axis.and_then(|axis| axis.number_format);
@@ -393,25 +432,23 @@ index 0b01c66..02d8065 100644
          if ops.exhausted() {
              return;
          }
-@@ -4489,20 +4634,23 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4489,20 +4661,20 @@ fn emit_scatter<S: PlotSink + ?Sized>(
      for (ser_idx, series) in family.series.iter().enumerate() {
          let color = series_color(Some(series.series), ser_idx);
          let width = series_line_width(series.series);
 -        let mut prev: Option<(f64, f64)> = None;
 -        for i in 0..series.length().min(MAX_PLOT_DATA_SCAN) {
 +        let points: Vec<_> = (0..series.length().min(MAX_PLOT_DATA_SCAN))
++            .filter(|i| !series.connects(*i))
 +            .map(|i| {
 +                let (x, y) = series.xy_value(i)?;
-+                Some((x_scale.x(plot, x), y_scale.y(plot, y)))
++                Some((i, (x_scale.x(plot, x), y_scale.y(plot, y))))
 +            })
 +            .collect();
 +        if lines && let Some(width) = width {
-+            for run in points.split(Option::is_none) {
-+                let run: Vec<_> = run.iter().flatten().copied().collect();
-+                push_polyline(ops, &run, &color, width);
-+            }
++            push_runs(ops, &points, &color, width);
 +        }
-+        for (i, point) in points.into_iter().enumerate() {
++        for (i, (x, y)) in points.into_iter().flatten() {
              if ops.exhausted() {
                  return;
              }
@@ -424,11 +461,10 @@ index 0b01c66..02d8065 100644
 -            if lines && let (Some(width), Some((prev_x, prev_y))) = (width, prev) {
 -                push_line(ops, prev_x, prev_y, x, y, &color, width);
 -            }
-+            let Some((x, y)) = point else { continue };
              if markers {
                  push_marker(
                      ops,
-@@ -4524,7 +4672,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4524,7 +4696,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                  if visible { series.marker_size(i) } else { 0.0 },
                  category_total(family, i),
              );
@@ -436,7 +472,95 @@ index 0b01c66..02d8065 100644
          }
      }
  }
-@@ -5443,242 +5590,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
+@@ -4669,13 +4840,17 @@ fn emit_radar<S: PlotSink + ?Sized>(
+             return;
+         }
+         let color = series_color(Some(series.series), ser_idx);
+-        let ring: Vec<(f64, f64)> = (0..spokes)
+-            .map(|index| at(index, series.value(index)))
++        let ring: Vec<_> = (0..spokes)
++            .filter(|index| filled || !series.connects(*index))
++            .map(|index| {
++                let value = series.data_value(index).or(filled.then_some(0.0))?;
++                Some((index, at(index, value)))
++            })
+             .collect();
+         if filled {
+             let mut commands = Vec::with_capacity(spokes + 1);
+-            for (index, (x, y)) in ring.iter().enumerate() {
+-                commands.push(if index == 0 {
++            for (index, (x, y)) in ring.iter().flatten() {
++                commands.push(if *index == 0 {
+                     GeometryPathCommand::Move { x: *x, y: *y }
+                 } else {
+                     GeometryPathCommand::Line { x: *x, y: *y }
+@@ -4685,14 +4860,16 @@ fn emit_radar<S: PlotSink + ?Sized>(
+             push_path(ops, plot, commands, &color, None);
+         }
+         if !filled && let Some(width) = series_line_width(series.series) {
+-            for (from, to) in ring_edges(&ring) {
++            for edge in ring_edges(&ring) {
+                 if ops.exhausted() {
+                     return;
+                 }
+-                push_line(ops, from.0, from.1, to.0, to.1, &color, width);
++                if let (Some((_, from)), Some((_, to))) = edge {
++                    push_line(ops, from.0, from.1, to.0, to.1, &color, width);
++                }
+             }
+         }
+-        for (index, (x, y)) in ring.iter().enumerate() {
++        for (index, (x, y)) in ring.into_iter().flatten() {
+             if ops.exhausted() {
+                 return;
+             }
+@@ -4700,8 +4877,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
+                 push_marker(
+                     ops,
+                     series.marker_symbol(index, ser_idx),
+-                    *x,
+-                    *y,
++                    x,
++                    y,
+                     series.marker_size(index),
+                     &series.point_color(index, ser_idx),
+                 );
+@@ -4712,8 +4889,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
+                 series,
+                 ser_idx,
+                 index,
+-                *x,
+-                *y - 4.0,
++                x,
++                y - 4.0,
+                 48.0,
+                 category_total(family, index),
+                 TextAnchor::Start,
+@@ -4724,7 +4901,7 @@ fn emit_radar<S: PlotSink + ?Sized>(
+ 
+ /// The edges of a closed radar ring, without the doubled edge two spokes
+ /// would otherwise produce.
+-fn ring_edges(ring: &[(f64, f64)]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
++fn ring_edges<T: Copy>(ring: &[T]) -> impl Iterator<Item = (T, T)> + '_ {
+     let closes = ring.len() > 2;
+     ring.iter()
+         .enumerate()
+@@ -4776,6 +4953,14 @@ fn emit_stock<S: PlotSink + ?Sized>(
+                 family.label(),
+             );
+         }
++        let prices = [open, Some(high), Some(low), Some(close)];
++        if prices
++            .into_iter()
++            .flatten()
++            .any(|index| family.series[index].data_value(cat_idx).is_none())
++        {
++            continue;
++        }
+         let value = |index: usize| family.series[index].value(cat_idx);
+         let (high_y, low_y) = (scale.y(plot, value(high)), scale.y(plot, value(low)));
+         if hi_lo {
+@@ -5443,242 +5628,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
          .unwrap_or_else(|| format_number(value))
  }
  
@@ -694,11 +818,24 @@ index 0b01c66..02d8065 100644
 +        .trim()
 +        .to_owned()
  }
+diff --git a/src/chart/model.rs b/src/chart/model.rs
+index 9544184..b9b4407 100644
+--- a/src/chart/model.rs
++++ b/src/chart/model.rs
+@@ -1,5 +1,8 @@
+ use serde::{Deserialize, Serialize};
+ 
++/// Stands among the values of a series for one that is missing but that a line goes on past. Other missing ones are NaN.
++pub(super) const CONNECTED: f64 = f64::INFINITY;
++
+ /// A parsed `c:chartSpace`, free of any host-package metadata.
+ #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+ #[serde(rename_all = "camelCase")]
 diff --git a/src/chart/parse.rs b/src/chart/parse.rs
-index 4e92d80..dbfedab 100644
+index 4e92d80..fbe7822 100644
 --- a/src/chart/parse.rs
 +++ b/src/chart/parse.rs
-@@ -2,6 +2,9 @@
+@@ -2,10 +2,13 @@
  
  use std::collections::HashSet;
  
@@ -706,9 +843,24 @@ index 4e92d80..dbfedab 100644
 +
 +use super::geometry::format_as_cell;
  use super::model::{
-     ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
-     ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
-@@ -110,6 +113,25 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+-    ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
+-    ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
+-    ChartSpace, ChartTextProperties,
++    CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
++    ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel,
++    ChartSeries, ChartSpace, ChartTextProperties,
+ };
+ 
+ pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
+@@ -98,6 +101,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+         .iter()
+         .map(|chart| parse_plot_group(*chart, budget))
+         .collect::<Vec<_>>();
++    fill_blanks(chart_space, &mut plot_groups);
+     // Colours come last, from what the data left of the budget, so varying
+     // them can never cost a later group its values.
+     for (chart, group) in chart_elements.iter().zip(&mut plot_groups) {
+@@ -110,6 +114,25 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
              }
          }
      }
@@ -734,7 +886,7 @@ index 4e92d80..dbfedab 100644
      let first_type = plot_groups[0].chart_type.as_deref();
      let chart_type = match first_type {
          Some("bar" | "column" | "line" | "pie" | "doughnut") => first_type.unwrap().to_owned(),
-@@ -146,7 +168,15 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+@@ -146,7 +169,15 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
          .child_elements()
          .filter(|child| matches!(child.local_name(), "catAx" | "dateAx" | "valAx" | "serAx"))
          .take(MAX_AXES)
@@ -751,10 +903,36 @@ index 4e92d80..dbfedab 100644
          .collect::<Vec<_>>();
      let axes = parse_axes(plot_area, series.first());
      let title = first_deep(chart_space, "title", 0);
-@@ -165,6 +195,60 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+@@ -165,6 +196,86 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
      })
  }
  
++/// Missing values as Excel shows them: an empty cell is a gap unless the chart says otherwise, and a line goes on past
++/// `#N/A` unless the chart counts that as an empty cell.
++fn fill_blanks<E: ChartXml>(chart_space: &E, groups: &mut [ChartPlotGroup]) {
++    let blank = match first_deep(chart_space, "dispBlanksAs", 0) {
++        Some(node) => match val_attr(Some(node)) {
++            Some("gap") => f64::NAN,
++            Some("span") => CONNECTED,
++            _ => 0.0,
++        },
++        None => f64::NAN,
++    };
++    let errors = first_deep(chart_space, "dispNaAsBlank", 0)
++        .is_some_and(|node| !matches!(val_attr(Some(node)), Some("0" | "false")));
++    for series in groups.iter_mut().flat_map(|group| &mut group.series) {
++        if blank == 0.0 {
++            let length = series.values.len().max(series.categories.len());
++            series.values.resize(length, blank);
++        }
++        for value in &mut series.values {
++            if value.is_nan() || errors && *value == CONNECTED {
++                *value = blank;
++            }
++        }
++    }
++}
++
 +/// Categories that are numbers, such as dates, in the number format of their axis.
 +fn format_categories<E: ChartXml>(
 +    plot_area: &E,
@@ -812,7 +990,19 @@ index 4e92d80..dbfedab 100644
  /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
  /// plot from the frame edges — the mode PowerPoint writes and the one this
  /// layout can honour without re-deriving the axis gutters.
-@@ -558,6 +642,9 @@ fn parse_series<E: ChartXml>(
+@@ -417,7 +528,10 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
+     let mut next = 0;
+     let entries = take_points(children(cache, "pt"), budget, |point| {
+         let text = decode_xstring(&child(point, "v")?.descendant_text());
+-        let value = parse_number(Some(text.trim()))?;
++        let value = match text.trim() {
++            "#N/A" => CONNECTED,
++            text => parse_number(Some(text))?,
++        };
+         let index = point_index_attr(point, next);
+         next = index.saturating_add(1);
+         Some((index, value))
+@@ -558,6 +672,9 @@ fn parse_series<E: ChartXml>(
                  .and_then(E::solid_fill_hex);
              // Varied colours only replace automatic ones: a series that paints
              // itself lends that fill to every point without its own.
@@ -822,7 +1012,7 @@ index 4e92d80..dbfedab 100644
              let series_fill = explicit_fill(series);
              let varied = varies && series_fill.is_none();
              let points = take_points(children(series, "dPt"), budget, |point| {
-@@ -599,14 +686,7 @@ fn parse_series<E: ChartXml>(
+@@ -599,14 +716,7 @@ fn parse_series<E: ChartXml>(
                  order: parse_index(val_attr(child(series, "order"))),
                  category_formula: child_formula(category.or(x_value)),
                  value_formula: child_formula(value),
