@@ -1849,6 +1849,7 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ["SUM(VLOOKUP(C20,CHOOSE({1,2,3},K1:K5,J1:J5,I1:I5),{2,3},FALSE))", 22.5, 22.5, 22.5, 33.5, 22.5],
   ["SUM(VLOOKUP(K1:K2,CHOOSE({1,2},K1:K5,L1:L5),2,FALSE))+B20", 110, 115, 95, 110, 110],
   ["SUM(LOOKUP({10,30},A1:E1,A2:E2))*B20", 100, 125, 25, 100, 100],
+  ["SUM(LOOKUP({10,30},A1:E2))*B20", 100, 125, 25, 100, 100],
   ['SUM(MATCH({"a*",20},A1:A5,0))+B20', 29, 34, 14, 29, 29],
   ['SUM(MATCH({"?ate","b*"},K1:K5,0))+B20', 26, 31, 11, 26, 26],
   ['SUM(_xlfn.SWITCH(C20,"banana",A1:E1,"c*",A2:E2))', 150, 150, 150, 17.5, "#N/A"],
@@ -1992,7 +1993,57 @@ office("reads a workbook whose formula chains many comparisons", () =>
     const doc = yield* extractWorkbook("model.xlsx", [
       ["Data", `${rows.join("")}<row r="41"><c r="A41"><f>${chain}</f></c></row>`],
     ])
-    expect(shown(doc, "Data!A41")).toBe(`FALSE [formula =${chain}; verify result]`)
+    // Written out for the engine it gets too long, which has to show.
+    expect(shown(doc, "Data!A41")).toBe(`#VALUE! [formula =${chain}; verify result]`)
+  }),
+)
+
+office("looks up a list of places in tables as large as those of a model", () =>
+  Effect.gen(function* () {
+    // Each cell of the data holds its row times 1000 and its column: 40 rows of 60 columns, the first 3 of 256, and column 1 to 3
+    // down to row 256.
+    const letters = (column: number): string =>
+      column > 26
+        ? letters(Math.floor((column - 1) / 26)) + letters(((column - 1) % 26) + 1)
+        : String.fromCharCode(64 + column)
+    const data = Array.from({ length: 256 }, (_, i) => {
+      const width = i < 3 ? 256 : i < 40 ? 60 : 3
+      return row(
+        i + 1,
+        ...Array.from({ length: width }, (_, j) => number(`${letters(j + 1)}${i + 1}`, (i + 1) * 1000 + j + 1)),
+      )
+    })
+    const table = "Data!$A$1:$BH$40"
+    const cases = [
+      [`SUM(VLOOKUP(3001,${table},{2,12},FALSE))`, 6014],
+      [`SUM(VLOOKUP(B1,${table},{2,12},FALSE))`, 6014],
+      [`SUM(VLOOKUP(3001,${table},{2,40},FALSE))`, 6042],
+      [`SUM(VLOOKUP(B1,${table},{2;40},FALSE))`, 6042],
+      [`SUM(VLOOKUP(3500,${table},{2,40}))`, 6042],
+      ["SUM(VLOOKUP(B1,Data!$A$1:$IV$3,{2,255},FALSE))", 6257],
+      ["VLOOKUP(B1,Data!$A$1:$IV$3,{255},FALSE)", 3255],
+      [`SUMPRODUCT(VLOOKUP(B1,${table},E1:F1,FALSE))`, 6042],
+      [`SUMPRODUCT(VLOOKUP(B1,${table},COLUMN(B1:M1),FALSE))`, 36090],
+      [`SUMPRODUCT(VLOOKUP(B1:B2,${table},{2,40},FALSE))`, 14084],
+      [`SUM(HLOOKUP(1002,${table},{2,12},FALSE))`, 14004],
+      [`SUM(HLOOKUP(C1,${table},{2,40},FALSE))`, 42004],
+      ["SUM(HLOOKUP(C1,Data!$A$1:$C$256,{2,255},FALSE))", 257004],
+      [`SUMPRODUCT(HLOOKUP(C1,${table},E1:F1,FALSE))`, 42004],
+      // A list of keys with places that the formula calculates gets too long here, which has to show.
+      [`SUMPRODUCT(VLOOKUP(B1:B2,${table},COLUMN(B1:M1),FALSE))`, "#VALUE!"],
+    ] as const
+    const given = [
+      row(1, number("B1", 3001), number("C1", 1002), number("E1", 2), number("F1", 40)),
+      row(2, number("B2", 4001)),
+      ...cases.map(([text], i) => row(i + 3, `<c r="A${i + 3}"><f>${text}</f></c>`)),
+    ]
+    const doc = yield* extractWorkbook("model.xlsx", [
+      ["Data", data.join("")],
+      ["Model", given.join("")],
+    ])
+    expect(cases.map(([text], i) => [text, shown(doc, `Model!A${i + 3}`)?.split(" ")[0]])).toEqual(
+      cases.map(([text, value]) => [text, String(value)]),
+    )
   }),
 )
 

@@ -3,7 +3,7 @@
 //!
 //! No form adds a function that the engine only has for arrays, such as `LET`, unless the formula works on arrays anyway.
 //! With one inside, the engine no longer reads a whole row as its cell in the formula's own column.
-use std::cell::RefCell;
+use std::cell::{self, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
 use betteroffice_xlsx::{Cell, CellRange, CellRef, CellValue, DefinedName, Sheet, SheetId, WorkbookModel};
@@ -11,8 +11,10 @@ use xlsx_calc::{BinaryOp, Expr, UnaryOp, parse_formula};
 
 /// Stands for an argument left empty, which the printer would write as an empty text.
 const LEFT_EMPTY: &str = "_left_empty";
-/// A form can repeat its parts, so a long formula could grow without end.
+/// A form can repeat its parts, so a long formula could grow without end. Past this it shows `TOO_LONG`, an error, because
+/// the engine would read the formula from the file differently without a word.
 const LONGEST: usize = 32_768;
+const TOO_LONG: &str = "VALUE(\"too long\")";
 /// Functions that calculate with each argument as a number, even one that is a text such as `1,520`.
 const OF_NUMBERS: [&str; 21] = [
     "ABS", "CEILING", "EVEN", "EXP", "FLOOR", "FV", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PMT", "POWER", "PV", "ROUND", "ROUNDDOWN", "ROUNDUP", "SQRT", "TRUNC",
@@ -29,7 +31,7 @@ pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)>
     let long: Vec<_> = sheets().map(|(_, sheet)| long_numbers(sheet)).collect();
     let names = RefCell::default();
     let formulas = sheets().flat_map(|(id, sheet)| sheet.iter_cells().filter_map(move |(at, cell)| Some((id, at, cell.formula.as_deref()?))));
-    formulas.filter_map(|(sheet, at, formula)| Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet })?))).collect()
+    formulas.filter_map(|(sheet, at, formula)| Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet, too_long: cell::Cell::default() })?))).collect()
 }
 
 /// What a formula on `sheet` finds in the workbook.
@@ -38,6 +40,8 @@ struct Cells<'a> {
     long: &'a [BTreeSet<(u32, u32)>],
     names: &'a RefCell<HashMap<(SheetId, String), Option<Expr>>>,
     sheet: SheetId,
+    /// A form of this formula got longer than `LONGEST`.
+    too_long: cell::Cell<bool>,
 }
 
 impl Cells<'_> {
@@ -92,6 +96,12 @@ impl Cells<'_> {
         found
     }
 
+    /// `form`, unless one got too long.
+    fn within(&self, form: Expr) -> Option<Expr> {
+        self.too_long.set(self.too_long.get() || form.to_formula().len() > LONGEST);
+        (!self.too_long.get()).then_some(form)
+    }
+
     /// The text that `expr` is, or that its cell holds now.
     fn text<'b>(&'b self, expr: &'b Expr) -> Option<&'b str> {
         let cell = match expr {
@@ -108,13 +118,24 @@ impl Cells<'_> {
             Expr::ArrayLiteral { .. } => true,
             Expr::Name { .. } => !matches!(self.meaning(expr), Some(Expr::Ref { .. })),
             Expr::FuncCall { name, .. } if ["AND", "AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "OR", "SUM", "SUMPRODUCT"].contains(&bare(name)) => false,
-            Expr::FuncCall { name, args, .. } if ["HLOOKUP", "MATCH", "VLOOKUP"].contains(&bare(name)) => args.first().is_some_and(|key| self.several(key)),
+            expr if let Some(keys) = self.keys(expr) => keys.iter().any(|key| self.several(key)),
             // A place in a table is one cell, unless it names a whole row or column.
             Expr::FuncCall { name, args, .. } if bare(name) == "INDEX" && args.len() > 1 => {
                 let line = args.len() == 2 && self.shape(&args[0]).is_none_or(|(rows, columns)| rows > 1 && columns > 1);
                 line || args[1..].iter().any(|place| zero(place) || self.several(place))
             }
             _ => reference(expr) || children(&mut expr.clone()).iter().any(|part| self.several(part)),
+        }
+    }
+
+    /// What a lookup gives a result for each of: the keys and the places, not the table.
+    fn keys<'b>(&self, expr: &'b Expr) -> Option<Vec<&'b Expr>> {
+        let Expr::FuncCall { name, args, .. } = expr else { return None };
+        match (bare(name), &args[..]) {
+            ("HLOOKUP" | "VLOOKUP", [key, _, at, ..]) => Some(vec![key, at]),
+            ("MATCH", [key, ..]) => Some(vec![key]),
+            ("XLOOKUP", [key, _, values, ..]) if self.shape(values).is_some_and(|(rows, columns)| rows == 1 || columns == 1) => Some(vec![key]),
+            _ => None,
         }
     }
 
@@ -126,9 +147,12 @@ impl Cells<'_> {
             Expr::Range { range: CellRange { start, end }, .. } => Some((end.row - start.row + 1, end.col - start.col + 1)),
             Expr::ColumnRange { range, .. } => Some((u32::MAX, range.end - range.start + 1)),
             Expr::ArrayLiteral { cols, values } => Some(((values.len() / cols) as u32, *cols as u32)),
+            Expr::FuncCall { name, args, .. } if bare(name) == "INDEX" && matches!(&args[..], [_, row, column] if zero(row) != zero(column)) => {
+                self.shape(&args[0]).map(|(rows, columns)| if zero(&args[1]) { (rows, 1) } else { (1, columns) })
+            }
             // One that leads to other cells tells nothing.
             Expr::FuncCall { .. } | Expr::TableRef { .. } if reference(expr) => None,
-            expr => children(&mut expr.clone()).iter().try_fold((1, 1), |(rows, columns), part| {
+            expr => self.keys(expr).unwrap_or(children(&mut expr.clone()).iter().map(|part| &**part).collect()).iter().try_fold((1, 1), |(rows, columns), part| {
                 self.shape(part).map(|(more_rows, more_columns)| (rows.max(more_rows), columns.max(more_columns)))
             }),
         }
@@ -169,10 +193,16 @@ fn long_numbers(sheet: &Sheet) -> BTreeSet<(u32, u32)> {
 
 /// `formula` for the engine, if it reads the one in the file differently.
 fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
-    let before = parse_formula(formula).ok()?;
+    let mut before = parse_formula(formula).ok()?;
+    // `A1:A1` is printed as `A1`.
+    let single = |expr: &Expr| if let Expr::Range { sheet, range } = expr && range.start == range.end { Some(Expr::Ref { sheet: sheet.clone(), cell: range.start }) } else { None };
+    visit(&mut before, &mut |expr| replace(expr, single));
     let mut after = before.clone();
     visit(&mut after, &mut |expr| replace(expr, |expr| cells.named(expr)));
     correct(&mut after, cells);
+    if cells.too_long.get() {
+            return Some(TOO_LONG.into());
+    }
     // Brackets around the whole formula turn this off in Excel.
     let inner = formula.trim().strip_prefix('(').and_then(|formula| formula.strip_suffix(')'));
     if matches!(before, Expr::Binary { .. }) && !inner.is_some_and(|inner| parse_formula(inner).is_ok_and(|read| read == before)) {
@@ -184,7 +214,9 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
     let mut printed = after.clone();
     visit(&mut printed, &mut |expr| replace(expr, |expr| empty(expr).then(|| Expr::Name { scope: None, name: LEFT_EMPTY.into() })));
     let text = printed.to_formula().replace(LEFT_EMPTY, "");
-    parse_formula(&text).is_ok_and(|read| read == after).then_some(text)
+    // The engine also refuses one with too many functions inside each other.
+    let reads = parse_formula(&text).is_ok_and(|read| read == after);
+    Some(if reads { text } else { TOO_LONG.into() })
 }
 
 fn correct(formula: &mut Expr, cells: &Cells) {
@@ -194,6 +226,9 @@ fn correct(formula: &mut Expr, cells: &Cells) {
     });
     visit(formula, &mut |expr| {
         replace(expr, |expr| {
+            if cells.too_long.get() {
+                return None;
+            }
             // How many of its parts have to be numbers.
             let numbers = match expr {
                 Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow, .. } | Expr::Unary { op: UnaryOp::Neg, .. } | Expr::Percent(_) => 2,
@@ -210,7 +245,7 @@ fn correct(formula: &mut Expr, cells: &Cells) {
                 Expr::FuncCall { name, args, .. } => call(bare(name), args, cells),
                 _ => None,
             };
-            form.map(|form| choice(&form, cells).unwrap_or(form)).filter(|form| form.to_formula().len() <= LONGEST)
+            form.and_then(|form| cells.within(choice(&form, cells).unwrap_or(form)))
         })
     });
 }
@@ -220,18 +255,19 @@ fn correct(formula: &mut Expr, cells: &Cells) {
 fn choice(expr: &Expr, cells: &Cells) -> Option<Expr> {
     let Expr::FuncCall { name, args, .. } = expr else { return None };
     let [test, choices @ ..] = &args[..] else { return None };
-    if !args.iter().any(|arg| cells.several(arg)) || args.len() * expr.to_formula().len() > LONGEST {
+    if !args.iter().any(|arg| cells.several(arg)) {
         return None;
     }
     // The engine's `IF` gives no more rows and columns than its test has, so the test gets those of each choice. The outer
     // `ISERROR` takes away the errors where one is smaller than another.
     let fits = |choice: &&Expr| matches!((cells.shape(test), cells.shape(choice)), (Some((rows, columns)), Some((least_rows, least_columns))) if least_rows <= rows && least_columns <= columns);
     let widened = || {
-        let mut larger = choices.iter().filter(|choice| cells.several(test) && cells.several(choice) && !fits(choice));
-        let all = larger.try_fold(test.clone(), |all, choice| form("ALL+ISERROR(CHOICE)", &[("ALL", &all), ("CHOICE", choice)]))?;
+        let mut larger: Vec<_> = choices.iter().filter(|choice| cells.several(test) && cells.several(choice) && !fits(choice)).collect();
+        larger.dedup_by_key(|choice| cells.shape(choice).ok_or(choice.to_formula()));
+        let all = larger.into_iter().try_fold(test.clone(), |all, choice| form("ALL+ISERROR(CHOICE)", &[("ALL", &all), ("CHOICE", choice)]))?;
         if all == *test { Some(all) } else { form("TEST+0*ISERROR(ALL)", &[("TEST", test), ("ALL", &all)]) }
     };
-    match (bare(name), test) {
+    let form = match (bare(name), test) {
         ("CHOOSE" | "IF", Expr::ArrayLiteral { cols, values }) if choices.iter().any(|choice| cells.several(choice)) && let Some(columns) = beside(bare(name), *cols, values, choices, cells) => Some(columns),
         ("IF", _) => {
             let args = [&[widened()?], choices].concat();
@@ -251,7 +287,8 @@ fn choice(expr: &Expr, cells: &Cells) -> Option<Expr> {
             cases.rev().try_fold(other, |rest, case| form("IF(AT=KEY,PICKED,REST)", &[("AT", at), ("KEY", &case[0]), ("PICKED", &case[1]), ("REST", &rest)]))
         }
         _ => None,
-    }
+    };
+    cells.within(form?)
 }
 
 /// `INDEX(IF(n=1,A1:A9,B1:B9),2)` as `IF(n=1,INDEX(A1:A9,2),INDEX(B1:B9,2))`, for what the engine only does with cells.
@@ -267,10 +304,6 @@ fn choice_outside(expr: &Expr, cells: &Cells) -> Option<Expr> {
     if bare(&name) == "IF" && args.len() == 2 {
         args.push(Expr::Bool(false));
     }
-    // Several of them multiply the text.
-    if args.len() * expr.to_formula().len() > LONGEST {
-        return None;
-    }
     for choice in &mut args[1..] {
         let mut inner = outer.clone();
         *children(&mut inner)[at] = choice.clone();
@@ -279,7 +312,8 @@ fn choice_outside(expr: &Expr, cells: &Cells) -> Option<Expr> {
             inner = parse_formula(&inner.to_formula()).ok()?;
         }
         replace(&mut inner, |expr| choice_outside(expr, cells));
-        *choice = inner;
+        // Several of them multiply the text.
+        *choice = cells.within(inner)?;
     }
     Some(Expr::func_call(name, args))
 }
@@ -345,20 +379,42 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             let found = FOUND.replace(PLACES, "ROW(XFD1:INDEX(XFD1:XFD1048576,ROWS(CELLS)))");
             wildcards(key, &found, "MATCH(KEY,CELLS,0)", &[("CELLS", table)])
         }
-        // The engine reads one place of a list such as `{2,3}`, and one key of a list.
+        // The engine reads one place of a list such as `{2,3}`, and one key of a list. So the places are looked for in the
+        // row or column that the key has.
+        ("VLOOKUP" | "HLOOKUP", [key, table, at, mode @ ..]) if reference(table) && cells.several(at) && !cells.several(key) => {
+            let index = |row: &Expr, column: &Expr| call("INDEX", &[table.clone(), row.clone(), column.clone()], cells);
+            let (nothing, one) = (Expr::Number(0.0), Expr::Number(1.0));
+            let mode = mode.first().map_or(Some(one.clone()), |mode| if zero(mode) { Some(nothing.clone()) } else { form("IF(MODE,1,0)", &[("MODE", mode)]) })?;
+            let look = [key.clone(), if function == "VLOOKUP" { index(&nothing, &one) } else { index(&one, &nothing) }?, mode];
+            let found = call("MATCH", &look, cells).unwrap_or_else(|| Expr::func_call("MATCH", look.to_vec()));
+            let (line, first, number) = if function == "VLOOKUP" { (index(&found, &nothing)?, index(&one, &nothing)?, "COLUMN") } else { (index(&nothing, &found)?, index(&nothing, &one)?, "ROW") };
+            form(&format!("XLOOKUP(TRUNC(AT),{number}(FIRST)-MIN({number}(FIRST))+1,LINE,#REF!)"), &[("AT", at), ("FIRST", &first), ("LINE", &line)])
+        }
         ("VLOOKUP" | "HLOOKUP", [key, table, at, mode @ ..]) if reference(table) && cells.several(at) => {
-            let last = match (at, cells.shape(table)) {
-                (Expr::ArrayLiteral { values, .. }, _) => values.iter().filter_map(number).fold(0.0, f64::max) as u32,
-                (_, size) => size.map(|(rows, columns)| if function == "VLOOKUP" { columns } else { rows })?,
+            let (at, places) = match at {
+                Expr::ArrayLiteral { cols, values } => (Expr::ArrayLiteral { cols: *cols, values: (1..=values.len()).map(|at| Expr::Number(at as f64)).collect() }, values.clone()),
+                _ => {
+                    // More than 254 are too deep for the engine, and so is a table of unknown size.
+                    let last = cells.shape(table).map_or(255, |(rows, columns)| if function == "VLOOKUP" { columns } else { rows });
+                    (at.clone(), (1..=last.min(255)).map(|at| Expr::Number(at.into())).collect())
+                }
             };
-            let found = (1..=last.min(254)).map(|at| {
-                let look = [&[key.clone(), table.clone(), Expr::Number(at.into())], mode].concat();
+            let found = places.into_iter().map(|at| {
+                let look = [&[key.clone(), table.clone(), at], mode].concat();
                 call(function, &look, cells).unwrap_or_else(|| Expr::func_call(function, look))
             });
-            Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(found).collect()))
+            Some(Expr::func_call("CHOOSE", std::iter::once(at).chain(found).collect()))
         }
-        ("LOOKUP", [key, table, values @ ..]) if cells.several(key) && cells.shape(table).is_some_and(|(rows, columns)| rows == 1 || columns == 1) => {
-            let found = form("XLOOKUP(KEY,CELLS,VALUES,NA(),-1,-1)", &[("KEY", key), ("CELLS", table), ("VALUES", values.first().unwrap_or(table))])?;
+        ("LOOKUP", [key, table, values @ ..]) if cells.several(key) => {
+            let (table, values) = match cells.shape(table) {
+                // The first line along the longer side has the keys, the last one the values.
+                Some((rows, columns)) if rows > 1 && columns > 1 => {
+                    let line = |at: u32| form(if columns > rows { "INDEX(TABLE,AT,0)" } else { "INDEX(TABLE,0,AT)" }, &[("TABLE", table), ("AT", &Expr::Number(at.into()))]);
+                    (line(1)?, line(rows.min(columns))?)
+                }
+                _ => (table.clone(), values.first().unwrap_or(table).clone()),
+            };
+            let found = form("XLOOKUP(KEY,CELLS,VALUES,NA(),-1,-1)", &[("KEY", key), ("CELLS", &table), ("VALUES", &values)])?;
             if let Expr::FuncCall { args, .. } = &found { call("XLOOKUP", args, cells).or(Some(found)) } else { None }
         }
         ("VLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
