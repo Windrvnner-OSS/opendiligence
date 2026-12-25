@@ -560,7 +560,10 @@ it.live("reads a PDF again that was replaced by one of the same size and time, a
     const time = new Date("2026-01-05T10:00:00Z")
     const replace = (price: string) =>
       Effect.promise(async () => {
-        await Bun.write(file + ".new", pdfOf(1, () => `Price: EUR ${price}`))
+        await Bun.write(
+          file + ".new",
+          pdfOf(1, () => `Price: EUR ${price}`),
+        )
         await fs.utimes(file + ".new", time, time)
         await fs.rename(file + ".new", file)
       })
@@ -719,6 +722,41 @@ const keepsMarker = (data: string) =>
     ).some((bytes) => Buffer.from(bytes).includes(marker.subarray(50_000, 50_100))),
   )
 const savedFile = (data: string) => path.join(data, [...new Bun.Glob("**/*.db").scanSync(data)][0]!)
+
+it.live("deletes the text of removed files and nothing else, also between other text", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    // Short texts share a page of the database, so deleting one frees no page.
+    const values = Buffer.from(crypto.getRandomValues(new Uint8Array(300)))
+    const text = { labels: Buffer.from(""), values, warnings: [], visual: [], dated: false }
+    const late = yield* launch(data, ({ store }) =>
+      Effect.gen(function* () {
+        const save = (deal: string, file: string, removals: number) =>
+          store.set({
+            deal,
+            file,
+            stamp: "1",
+            text: file === "/gone.pdf" ? text : { ...text, values: Buffer.from("kept") },
+            removals,
+          })
+        yield* save("atlas", "/gone.pdf", 0)
+        yield* save("atlas", "/kept.pdf", 0)
+        yield* save("beacon", "/other.pdf", 0)
+        const before = store.removals("atlas")
+        yield* store.removeFiles("atlas", (files) => {
+          expect(files.toSorted()).toEqual(["/gone.pdf", "/kept.pdf"])
+          return Effect.succeed(["/gone.pdf", "/other.pdf"])
+        })
+        // A read that started before the file was removed ends now.
+        yield* save("atlas", "/gone.pdf", before)
+        return yield* Effect.forEach(["/gone.pdf", "/kept.pdf", "/other.pdf"], (file) => store.has(file, ["1"]))
+      }),
+    )
+    expect(late).toEqual([false, true, true])
+    const bytes = yield* Effect.promise(() => Bun.file(savedFile(data)).bytes())
+    expect(Buffer.from(bytes).includes(values.subarray(200, 250))).toBe(false)
+  }),
+)
 
 it.live("deletes a removed deal's text and saves text again when the file is damaged inside", () =>
   Effect.gen(function* () {
