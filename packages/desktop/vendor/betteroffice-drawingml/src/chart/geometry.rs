@@ -1037,6 +1037,26 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
                 primary_category_axis.is_some_and(|primary| std::ptr::eq(axis, primary))
             });
     }
+    // Families on the same value axis share its scale, and the first of them draws it.
+    for index in 0..families.len() {
+        let family = families[index];
+        let shares = |other: &&PlotFamily<'_>| {
+            (family.stacking() == Stacking::Percent) == (other.stacking() == Stacking::Percent)
+                && match (family.axis, other.axis) {
+                    (Some(axis), Some(other)) => std::ptr::eq(axis, other),
+                    (axis, other) => axis.is_none() && other.is_none(),
+                }
+        };
+        let axis_drawn = families[..index].iter().any(|other| shares(&other));
+        let range = families
+            .iter()
+            .filter(shares)
+            .map(|family| data_range(*family))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        families[index].range = range;
+        families[index].axis_drawn = axis_drawn;
+        families[index].suppress_category_labels |= axis_drawn;
+    }
     // Every family on the primary axes hangs its labels off the one plot, so
     // each side takes the widest band any of them needs.
     let bands = families
@@ -1223,6 +1243,8 @@ fn plot_families<'a>(
                     .find(|axis| axis.kind != PlotAxisKind::Value),
                 secondary: false,
                 suppress_category_labels: false,
+                range: None,
+                axis_drawn: false,
             })
             .into_iter()
             .collect();
@@ -1259,6 +1281,8 @@ fn plot_families<'a>(
                     _ => false,
                 },
                 suppress_category_labels: false,
+                range: None,
+                axis_drawn: false,
             }
         })
         .collect()
@@ -1803,6 +1827,10 @@ struct PlotFamily<'a> {
     secondary: bool,
     /// The primary category axis governs labels for this secondary family.
     suppress_category_labels: bool,
+    /// The lowest and highest value on the family's value axis, also those of other families.
+    range: Option<(f64, f64)>,
+    /// Another family draws the value axis.
+    axis_drawn: bool,
 }
 
 impl<'a> PlotFamily<'a> {
@@ -2881,8 +2909,7 @@ fn percent_range(family: PlotFamily<'_>) -> (f64, f64) {
 }
 
 fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
-    let mut min = 0.0;
-    let mut max = 0.0;
+    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut remaining = MAX_PLOT_DATA_SCAN;
     for series in family.series {
         let samples = series
@@ -2893,14 +2920,43 @@ fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
             .min(remaining);
         remaining -= samples;
         for index in 0..samples {
-            let value = series.value(index);
-            if value.is_finite() {
-                min = f64::min(min, value);
-                max = f64::max(max, value);
+            // An area falls to 0 at an empty cell.
+            let blank = (family.chart_type == "area").then_some(0.0);
+            if let Some(value) = series.data_value(index).or(blank) {
+                min = min.min(value);
+                max = max.max(value);
             }
         }
     }
     (min, max)
+}
+
+fn data_range(family: PlotFamily<'_>) -> (f64, f64) {
+    match family.stacking() {
+        Stacking::Percent => percent_range(family),
+        Stacking::Stacked => stacked_totals(family),
+        Stacking::None => plain_range(family),
+    }
+}
+
+/// Where the value axis has to start and end.
+fn automatic_range(family: PlotFamily<'_>) -> (f64, f64) {
+    let (min, max) = family.range.unwrap_or_else(|| data_range(family));
+    let log = family.axis.is_some_and(|axis| axis.log_base.is_some());
+    if family.chart_type == "radar" || log {
+        return (min.min(0.0), max.max(0.0));
+    }
+    from_zero(min, max)
+}
+
+/// Excel begins an axis at 0, unless the smallest value is at least five sixths of the largest, and the same the other
+/// way round for negative values.
+fn from_zero(min: f64, max: f64) -> (f64, f64) {
+    let (near, far) = if min > 0.0 { (min, max) } else { (max, min) };
+    if min < max && near / far >= 5.0 / 6.0 {
+        return (min, max);
+    }
+    (min.min(0.0), max.max(0.0))
 }
 
 /// The smallest `{1, 2, 5} x 10^k` at or above `rough`.
@@ -3093,11 +3149,7 @@ fn normalize_value_range(
 
 fn value_scale(family: PlotFamily<'_>) -> ValueScale {
     let stacking = family.stacking();
-    let (mut min, mut max) = match stacking {
-        Stacking::Percent => percent_range(family),
-        Stacking::Stacked => stacked_totals(family),
-        Stacking::None => plain_range(family),
-    };
+    let (mut min, mut max) = automatic_range(family);
     let bounds = family
         .axis
         .map(|axis| axis.range)
@@ -3146,11 +3198,11 @@ fn value_scale(family: PlotFamily<'_>) -> ValueScale {
     // before rounding it out, which is what lifts a chart whose tallest bar
     // lands exactly on a gridline clear of the plot's top edge.
     let padding = (max - min) * 0.05;
-    if log_base.is_none() {
-        if pinned_max.is_none() && max > 0.0 {
+    if log_base.is_none() && stacking != Stacking::Percent {
+        if pinned_max.is_none() && max != 0.0 {
             max += padding;
         }
-        if pinned_min.is_none() && min < 0.0 {
+        if pinned_min.is_none() && min != 0.0 {
             min -= padding;
         }
     }
@@ -3340,6 +3392,9 @@ fn emit_axes<S: PlotSink + ?Sized>(
     family: PlotFamily<'_>,
     plot: PlotArea,
 ) {
+    if family.axis_drawn {
+        return;
+    }
     let transposed = family.transposed();
     let scale = value_scale(family);
     let axis = family.axis;
@@ -4528,6 +4583,13 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
         max = 1.0;
     }
     let axis = family.x_axis;
+    let log = axis.is_some_and(|axis| axis.log_base.is_some());
+    if seen && !constant && !log && (max - min).is_finite() {
+        (min, max) = from_zero(min, max);
+        let padding = (max - min) * 0.05;
+        min -= if min == 0.0 { 0.0 } else { padding };
+        max += if max == 0.0 { 0.0 } else { padding };
+    }
     if let Some(value) = axis
         .and_then(|axis| axis.range.min)
         .filter(|value| value.is_finite())
