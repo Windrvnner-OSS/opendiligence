@@ -22,7 +22,11 @@ type Pair = readonly [Asked, Entry]
 
 // "TBC" or "n/a" says nothing.
 const known = (text: string) => Workbook.normalize(text).replace(/^(n\/?a|tb[acd]|none|[^\p{L}\p{N}]+)$/u, "")
-const words = Workbook.words
+// Punctuation doesn't make another question.
+const words = (text: string) =>
+  Workbook.normalize(text)
+    .match(/[\p{L}\p{M}\p{N}]+/gu)
+    ?.join(" ") ?? ""
 const squeeze = (name: string) => words(known(name)).replaceAll(" ", "")
 // Only spaces look blank in Excel.
 const content = ({ sheet }: Log, cell = "") => `${sheet.cells[cell] ?? sheet.hidden[cell] ?? ""}`.replace(/^\s+$/, "")

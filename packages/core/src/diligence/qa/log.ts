@@ -364,11 +364,6 @@ export function marked(sheet: Sheet, cell = "") {
   const place = hiddenAt(sheet, cell)
   return text && place ? `[${place}] ${text}` : text
 }
-/** Punctuation doesn't make another text. */
-export const words = (text: string) =>
-  normalize(text)
-    .match(/[\p{L}\p{M}\p{N}]+/gu)
-    ?.join(" ") ?? ""
 export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
   const [first, second] = rows.filter(recognized)
