@@ -5,7 +5,9 @@ import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { AppProcess } from "@opencode/util/process"
 import { Effect, Schema } from "effect"
+import { PlatformError } from "effect/PlatformError"
 import { ChildProcess } from "effect/process"
+import { Ole } from "../ole.js"
 import { Workbook } from "./log.js"
 
 // Set when the installed backend is packaged with the workbook helper.
@@ -19,6 +21,12 @@ const refusal = (reason: string) =>
   })
 const large =
   "This workbook is too large for the app. In Excel, delete the rows and columns that aren't used, or move the log to a separate workbook"
+const stopped = () => new ToolFailure({ message: "The workbook component stopped unexpectedly. Try again." })
+const slow = () =>
+  new ToolFailure({
+    message:
+      "Reading the workbook took too long. Try again. If this keeps happening, the workbook may be too large for the app.",
+  })
 async function resolve() {
   const file = path.join(
     path.dirname(await realpath(process.execPath)),
@@ -38,6 +46,15 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   batch?: Batch,
 ) {
   const file = yield* Effect.tryPromise({ try: resolve, catch: unavailable })
+  // The helper gives one error for everything it can't open.
+  if (Ole.locked(bytes))
+    return yield* new ToolFailure({
+      message: "The workbook is password protected. Remove the password in Excel, then try again.",
+    })
+  if (Ole.is(bytes))
+    return yield* new ToolFailure({
+      message: "The workbook is in the old .xls format. In Excel, save it as an .xlsx file, then choose that file.",
+    })
   const result = yield* proc
     .run(ChildProcess.make(file, [], { cwd: path.dirname(file), extendEnv: false }), {
       stdin: Buffer.concat([Buffer.from(encode(batch) + "\n"), bytes]),
@@ -45,16 +62,23 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
       maxErrorBytes: 512,
     })
     .pipe(
-      Effect.mapError(unavailable),
-      Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(refusal(large)) }),
+      Effect.mapError((error) =>
+        error.cause instanceof PlatformError &&
+        (error.cause.reason._tag === "NotFound" || error.cause.reason._tag === "PermissionDenied")
+          ? unavailable()
+          : stopped(),
+      ),
+      Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(slow()) }),
     )
   if (result.exitCode || result.stdoutTruncated || !result.stdout.length) {
     const refused = result.stdoutTruncated ? large : reason(result.stderr.toString())
     if (refused) return yield* refusal(refused)
+    // The helper exits with 1 when it refuses a file. A crash gives 101, or a much larger code on Windows.
+    if (result.exitCode > 100) return yield* stopped()
     return yield* new ToolFailure({
       message: batch
         ? "The app couldn't make this change. The workbook is unchanged. Inspect it again, or make the change in Excel."
-        : "The workbook component could not complete the inspection. Close the workbook in Excel and confirm the selected file opens before inspecting again.",
+        : "The workbook couldn't be read. It may be damaged. Open it in Excel, save a new copy and try again.",
     })
   }
   return result.stdout

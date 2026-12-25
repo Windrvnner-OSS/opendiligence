@@ -8,6 +8,7 @@ import { installation, runInstalled } from "../fixture/installed"
 const engine = (bun: string) => `#!${bun}
 const input = Buffer.from(await Bun.stdin.arrayBuffer())
 const end = input.indexOf(10)
+if (input.includes("crash the helper")) process.kill(process.pid, "SIGABRT")
 const batch = JSON.parse(input.subarray(0, end).toString())
 const sheets = JSON.parse(input.subarray(end + 1).toString())
 for (const change of batch?.changes ?? [])

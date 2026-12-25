@@ -319,6 +319,13 @@ it.live("a workbook with too much content is refused with what to do about it", 
   }),
 )
 
+it.live("a crash of the workbook component isn't reported as a missing component", () =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(dealWith(requests.replace("{", '{"note":"crash the helper",')))
+    expect(error).toMatchObject({ message: "The workbook component stopped unexpectedly. Try again." })
+  }),
+)
+
 // Stops the save at one of its file operations until the test continues it, the way a slow share would.
 const holdAt = (matches: (file: string, flags: unknown) => boolean) =>
   Effect.acquireRelease(

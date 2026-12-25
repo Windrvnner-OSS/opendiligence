@@ -266,6 +266,32 @@ if (Diligence.desktop) {
     }),
   )
 
+  it.live(`${checked} is refused with what is wrong with the file`, () =>
+    Effect.gen(function* () {
+      const { projects, project, file } = yield* setup
+      const fixture = (name: string) => fs.copyFile(path.join(import.meta.dir, "../fixtures/office", name), file)
+      const faults: [() => Promise<unknown>, string][] = [
+        [
+          () => fixture("locked.xlsx"),
+          "The workbook is password protected. Remove the password in Excel, then try again.",
+        ],
+        [
+          () => fixture("model.xls"),
+          "The workbook is in the old .xls format. In Excel, save it as an .xlsx file, then choose that file.",
+        ],
+        [() => fs.truncate(file, 0), "The workbook file is empty. Choose another workbook."],
+        [() => fs.truncate(file, (20 << 20) + 1), "The workbook is over 20 MB. Use a smaller workbook."],
+        [() => fs.link(file, file + ".link"), "The workbook is a link to another file. Choose the original file."],
+        [() => fs.unlink(file), "The workbook is no longer there. Choose another workbook."],
+      ]
+      for (const [change, message] of faults) {
+        yield* Effect.promise(() => fs.rm(file + ".link", { force: true }))
+        yield* Effect.promise(change)
+        expect(yield* projects.workbookSheets(project.id, log.file).pipe(Effect.flip)).toMatchObject({ message })
+      }
+    }),
+  )
+
   it.live(`${checked} cannot replace a newer choice`, () =>
     Effect.gen(function* () {
       const { projects, project, save } = yield* setup
@@ -302,7 +328,7 @@ if (Diligence.desktop) {
       yield* save({ ...log, columns })
       // Access that no longer includes the log.
       expect(yield* save(next, ["Notes"]).pipe(Effect.flip)).toMatchObject({
-        message: "Choose a local XLSX workbook in the current file selection.",
+        message: "Choose an .xlsx workbook from the files the agent can use. Links to other files can't be used.",
       })
       for (const [change, message] of [
         [save(null), "The selected files or the Q&A log changed. Choose the workbook again."],

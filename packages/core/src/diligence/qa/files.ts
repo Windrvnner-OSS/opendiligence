@@ -124,14 +124,10 @@ async function locate(scope: Diligence.Scope, file: string, create: boolean) {
 async function regularFile(absolute: string) {
   if (process.platform === "darwin") await refresh(absolute)
   const stat = await fs.promises.lstat(absolute, { bigint: true })
-  if (
-    !stat.isFile() ||
-    stat.nlink !== 1n ||
-    stat.size > 20n * 1024n * 1024n ||
-    stat.size === 0n ||
-    !(await canonical(absolute))
-  )
-    throw new Error("Use a local XLSX file up to 20 MiB. Linked files are excluded.")
+  if (!stat.isFile() || stat.nlink !== 1n || !(await canonical(absolute)))
+    throw new Error("The workbook is a link to another file. Choose the original file.")
+  if (stat.size > 20n * 1024n * 1024n) throw new Error("The workbook is over 20 MB. Use a smaller workbook.")
+  if (stat.size === 0n) throw new Error("The workbook file is empty. Choose another workbook.")
   return stat
 }
 

@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
+import { deniedMessage, isDenied, isUnavailable, unavailableMessage } from "./environment/files.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -71,13 +72,19 @@ const selectedWorkbook = (project: Info, file: string, create = false, proposed?
       await Diligence.resolveRead(scope, resource, kind)
       return await WorkbookFiles.read(scope, file, create)
     },
-    catch: () =>
-      new WorkbookError({
-        message: create
-          ? "Choose a new XLSX filename inside a selected folder."
-          : "Choose a local XLSX workbook in the current file selection.",
-      }),
+    catch: (error) => new WorkbookError({ message: workbookReason(error, create) }),
   })
+function workbookReason(error: unknown, create: boolean) {
+  if (create) return "Choose a new XLSX filename inside a selected folder."
+  if (isDenied(error)) return deniedMessage
+  if (isUnavailable(error)) return unavailableMessage
+  if (!(error instanceof Error) || error.message === Diligence.outsideSelection)
+    return "Choose an .xlsx workbook from the files the agent can use. Links to other files can't be used."
+  if (!("code" in error)) return error.message
+  return error.code === "ENOENT"
+    ? "The workbook is no longer there. Choose another workbook."
+    : "The workbook couldn't be opened. Try again."
+}
 // Whether the workbook read earlier is still selected and unchanged, without reading it again.
 const sameWorkbook = (project: Info, pin: WorkbookFiles.Pin) =>
   Effect.tryPromise({
