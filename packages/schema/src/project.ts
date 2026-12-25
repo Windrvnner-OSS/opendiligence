@@ -126,5 +126,15 @@ export const UpdateInput = Schema.Struct({
 }).annotate({ identifier: "Project.UpdateInput" })
 export interface UpdateInput extends Schema.Schema.Type<typeof UpdateInput> {}
 
+export const UpdateResult = Schema.Struct({
+  ...Info.fields,
+  experimental: optional(
+    Schema.Struct({
+      notice: Schema.String.annotate({ description: "What the user must know about an update that was saved." }),
+    }),
+  ),
+}).annotate({ identifier: "Project.UpdateResult" })
+export interface UpdateResult extends Schema.Schema.Type<typeof UpdateResult> {}
+
 const Updated = ephemeral({ type: "project.updated", schema: Info.fields })
 export const Event = { Updated, Definitions: inventory(Updated) }

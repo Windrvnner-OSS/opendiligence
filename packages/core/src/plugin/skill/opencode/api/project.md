@@ -20,7 +20,7 @@ Body:
 - `icon?: Project.Icon`
 - `commands?: Project.Commands`
 
-Returns: `Project`
+Returns: `Project.UpdateResult`
 
 ## Types
 
@@ -29,3 +29,4 @@ Returns: `Project`
 - `Project.Icon`: `{ url?: string; override?: string; color?: string }`
 - `Project.SavedSelection`: `{ folders: string[]; files: string[]; experimental?: { qa, web }; revision: string }`
 - `Project.Time`: `{ created: number; updated: number; active: number; archived?: number }`
+- `Project.UpdateResult`: `{ id: string; canonical: string; vcs?: string; name?: string; icon?: Project.Icon; commands?: Project.Commands; selection?: Project.SavedSelection; time: Project.Time; sandboxes: string[]; experimental?: { notice } }`

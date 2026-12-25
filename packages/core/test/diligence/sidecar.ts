@@ -535,6 +535,23 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const current = yield* read("Evidence/Terms/Archive Policy/notice.txt")
     expect(JSON.stringify(current.content)).not.toContain("older versions")
     expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
+
+    // What was left out is reported, also when the list itself is cut off. Lock files are no documents.
+    yield* write("Evidence/Terms/Archive Policy/second.txt", "Unrelated")
+    yield* write("Archive/2016/Archive/terms.txt", "Lease expires 2015")
+    yield* write("Archive/~$terms.txt", "Lock")
+    const text = (name: string, input: unknown) =>
+      call(name, input).pipe(Effect.map((result) => JSON.stringify(result.content)))
+    const skipped = (folders: string) => `Files left out because they are in Archive folders: ${folders}.`
+    const all = skipped("Archive (2), Evidence/Terms/00 - Archives (2), Evidence/Terms/99_ARCHIVE (1)")
+    expect(yield* text("grep", { pattern: "Lease" })).toContain(all)
+    expect(yield* text("glob", { pattern: "**/*", limit: 1 })).toContain(all)
+    expect(yield* text("deal_changes", {})).toContain(all)
+    const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
+    expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
+    expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
+    expect(yield* text("grep", { pattern: "Lease", path: past })).toContain(skipped("Evidence/Terms/00 - Archives (1)"))
+    expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain("left out")
   }),
 )
 
