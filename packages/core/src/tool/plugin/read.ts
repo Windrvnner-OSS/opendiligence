@@ -68,6 +68,7 @@ export const Plugin = {
     const sessions = scoped && Option.getOrThrow(yield* Effect.serviceOption(SessionStore.Service))
     const generate = scoped && Option.getOrThrow(yield* Effect.serviceOption(Generate.Service))
     const access = yield* FileAccess.Service
+    const fs = yield* FSUtil.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
     const sessionInstructions = yield* SessionInstructions.Service
@@ -75,6 +76,18 @@ export const Plugin = {
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
+
+    // A deal chat may also read the files that belong to one of the user's skills. A link there may lead anywhere but
+    // into the open deal folder, where only the selection counts.
+    const ownSkill = Effect.fnUntraced(function* (file: string, root: string) {
+      if (Skill.isUri(file)) return true
+      if (!isAbsolute(file)) return false
+      const listed = (yield* skills.list()).some((skill) => {
+        const location = Skill.locate(skill)
+        return location._tag === "disk" && FSUtil.contains(location.directory, path.resolve(file))
+      })
+      return listed && !FSUtil.contains(yield* fs.resolve(root), yield* fs.resolve(file))
+    })
 
     yield* ctx.tool
       .transform((editor) =>
@@ -92,8 +105,8 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
-              if (scoped) {
-                const scope = yield* scoped(context.sessionID)
+              const scope = scoped && (yield* scoped(context.sessionID))
+              if (scope && !(yield* ownSkill(input.path, scope.root))) {
                 const absolute = path.resolve(scope.root, input.path)
                 // The app saves the full text of a long web page. Only the chat that opened the page can read it.
                 if (path.basename(path.dirname(absolute)) === ToolOutput.DIRECTORY && sessions) {
@@ -138,6 +151,7 @@ export const Plugin = {
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
+                const removals = store?.removals(scope.projectId)
                 // The file can be replaced while an approval waits, or by a link while it is read.
                 const latest = yield* validate
                 const info = root ? undefined : yield* target.environment.files.stat(target.absolute)
@@ -153,7 +167,7 @@ export const Plugin = {
                     target.absolute,
                     resource,
                     input,
-                    store && { store, deal: scope.projectId },
+                    store && { store, deal: scope.projectId, removals },
                     generate && model?.providerID === "cohere-north" ? PageReader.make(generate, model) : undefined,
                   )
                   yield* validate
@@ -170,6 +184,9 @@ export const Plugin = {
                         input,
                       ),
                       notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
+                      warning: missing.length
+                        ? { summary: "Some files not listed", details: missing.map(ToolSearch.unavailable) }
+                        : undefined,
                     }
                   : yield* Documents.readPlain(target.environment.files, target.absolute, target.resource, input)
                 yield* validate
@@ -288,6 +305,7 @@ export const Plugin = {
                 const content = toModelContent(result.path, input.offset, result.output)
                 const metadata = "metadata" in result ? result.metadata : undefined
                 const notice = "notice" in result ? result.notice : undefined
+                const warning = "warning" in result ? result.warning : undefined
                 const attachment = "attachment" in result && result.attachment
                 const old = scoped && inArchive(result.path + (result.output.type === "directory" ? "/" : ""))
                 const body = (text: string, attached?: string) =>
@@ -308,6 +326,7 @@ export const Plugin = {
                         : body(content),
                   metadata: {
                     ...(notice && { extractionNotice: notice }),
+                    ...(warning && { warning }),
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
                   },

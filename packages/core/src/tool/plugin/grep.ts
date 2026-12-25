@@ -344,9 +344,9 @@ export const Plugin = {
         yield* Effect.forEach(
           documents,
           Effect.fnUntraced(function* (file) {
+            const from = { store: saved, deal: scope.projectId, removals: saved.removals(scope.projectId) }
             const source = yield* check(file)
             if (!source) return yield* advance(1)
-            const from = { store: saved, deal: scope.projectId }
             const doc = yield* Effect.gen(function* () {
               if (Documents.supports(file))
                 return yield* Documents.text(proc, source.environment.files, source.absolute, file, from)
@@ -431,13 +431,17 @@ export const Plugin = {
                   general,
                   skipped.exclude,
                 )
-                return DealSearch.render(
-                  found,
-                  maximum,
-                  [...general, ...DealSearch.notes(notes), ...leftOut(skipped.folders)],
-                  maxBytes ?? ToolOutput.MAX_BYTES,
-                  (match) => show({ ...match, text: match.text.trimEnd() }),
-                )
+                const archives = leftOut(skipped.folders)
+                return {
+                  ...DealSearch.render(
+                    found,
+                    maximum,
+                    [...general, ...DealSearch.notes(notes), ...archives],
+                    maxBytes ?? ToolOutput.MAX_BYTES,
+                    (match) => show({ ...match, text: match.text.trimEnd() }),
+                  ),
+                  warning: DealSearch.warning(notes, [...general], archives),
+                }
               }
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
@@ -477,7 +481,11 @@ export const Plugin = {
               Effect.map((result) => ({
                 output: result.matches,
                 content: result.content,
-                metadata: { matches: result.matches.length, truncated: result.truncated },
+                metadata: {
+                  matches: result.matches.length,
+                  truncated: result.truncated,
+                  ...("warning" in result && result.warning && { warning: result.warning }),
+                },
               })),
               Effect.mapError((error) => {
                 if (error instanceof ToolFailure) return error

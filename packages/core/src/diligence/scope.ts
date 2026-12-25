@@ -157,12 +157,18 @@ export const removed = "This file was removed from the deal, or was never added 
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
 
+/** Whether a path is in the selection. Doesn't look at the disk. */
+export function includes(scope: Pick<Scope, "root" | "folders" | "files">, absolute: string) {
+  const relative = path.relative(scope.root, absolute)
+  return scope.folders.includes(relative.split(path.sep)[0]!) || scope.files.includes(relative)
+}
+
 export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const absolute = path.resolve(scope.root, input)
   const relative = path.relative(scope.root, absolute)
   const [first] = relative.split(path.sep)
   const folder = scope.folders.includes(first!)
-  if (!folder && !scope.files.includes(relative)) throw new Error("Outside selection")
+  if (!includes(scope, absolute)) throw new Error("Outside selection")
   if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
   const stat = await fs.lstat(absolute)
   if (
@@ -261,12 +267,15 @@ export const toolNames = [
   "financial_model",
   "recalculate_workbook",
   "webfetch",
+  "skill",
 ] as const
 
 export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(
     toolNames.filter((name) => {
+      // Without a selection, `read` opens only the files beside the user's skills.
+      if (name === "skill" || name === "read") return true
       if (name === "question" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
       if (name === "subagent") return selected && !reviewer

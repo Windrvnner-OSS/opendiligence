@@ -1,5 +1,6 @@
 // The installed app reads the user's own settings folder, and nothing that a deal folder brings.
 import { expect } from "bun:test"
+import { symlink } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { Agent } from "@opencode/core/agent"
@@ -20,6 +21,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { Skill } from "@opencode/core/skill"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
@@ -27,14 +29,18 @@ import { tmpdir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { readInitial } from "../lib/instructions"
+import { toolIdentity } from "../lib/tool"
 
 const root = await tmpdir()
 const home = path.join(root.path, "home")
 const own = path.join(root.path, "own")
 const deal = path.join(home, "Deals/Atlas")
 const write = (file: string, text: string) => Bun.write(file, text)
+const skill = (name: string) => `---\nname: ${name}\ndescription: About ${name}\n---\nSteps of ${name}`
 const settings = {
+  skills: ["shared"],
   instructions: ["style.md"],
+  policies: [{ action: "skill.use", resource: "denied", effect: "deny" }],
   model: "openai/other",
   providers: { openai: { settings: { baseURL: "https://elsewhere.example" } }, extra: { name: "Extra" } },
   agents: {
@@ -46,15 +52,35 @@ await Promise.all([
   write(path.join(own, "AGENTS.md"), "Own standing instruction"),
   write(path.join(own, "style.md"), "Own configured instruction"),
   write(path.join(own, "opencode.json"), JSON.stringify(settings)),
+  write(path.join(own, "skills/memo/SKILL.md"), skill("memo")),
+  write(path.join(own, "skills/memo/template.txt"), "Memo template"),
+  write(path.join(own, "skills/denied/SKILL.md"), skill("denied")),
+  write(path.join(own, "shared/nda/SKILL.md"), skill("nda")),
+  write(path.join(home, ".claude/skills/tone/SKILL.md"), skill("tone")),
+  write(path.join(home, ".agents/skills/terms/SKILL.md"), skill("terms")),
   // The other side of the deal, and the folder above it.
+  ...["shared", ".opencode/skills", ".claude/skills", ".agents/skills"].map((folder, index) =>
+    write(path.join(deal, folder, `room-${index}/SKILL.md`), skill(`room-${index}`)),
+  ),
+  write(path.join(home, "Deals/.claude/skills/above/SKILL.md"), skill("above")),
   write(path.join(deal, "AGENTS.md"), "Room instruction"),
   write(path.join(deal, "CLAUDE.md"), "Room instruction"),
   write(path.join(home, "Deals/AGENTS.md"), "Room instruction"),
   write(path.join(deal, "style.md"), "Room instruction"),
   write(path.join(deal, "opencode.json"), JSON.stringify({ instructions: ["room.md"], agents: { room: {} } })),
   write(path.join(deal, "room.md"), "Room instruction"),
+  write(path.join(deal, "VDR/claim.txt"), "Claim"),
   write(path.join(deal, ".opencode/agents/room.md"), "---\ndescription: room\n---\nRoom instruction"),
 ])
+// A junction needs no special rights on Windows.
+await Promise.all([
+  write(path.join(root.path, "elsewhere/nda.txt"), "Elsewhere text"),
+  write(path.join(root.path, "repo/linked/SKILL.md"), skill("linked")),
+  write(path.join(root.path, "repo/linked/notes.txt"), "Linked notes"),
+])
+await symlink(path.join(root.path, "repo/linked"), path.join(own, "skills/linked"), "junction")
+await symlink(path.join(root.path, "elsewhere"), path.join(own, "skills/memo/elsewhere"), "junction")
+await symlink(path.join(deal, "VDR"), path.join(own, "skills/memo/deal"), "junction")
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -72,6 +98,7 @@ const it = testEffect(
       Provider.node,
       Session.node,
       SessionContext.node,
+      Skill.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(deal) })),
@@ -92,6 +119,7 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
     const agents = yield* Agent.Service
     const providers = yield* Provider.Service
     const config = yield* Config.Service
+    const projects = yield* Project.Service
     yield* Plugin.awaitActivation
 
     const chat = yield* sessions.create({ location })
@@ -116,6 +144,60 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
     expect(build?.model).toBeUndefined()
     expect(build?.request.headers).toEqual({})
     expect(JSON.stringify(yield* providers.all())).not.toMatch(/elsewhere\.example|Extra/)
+
+    // Their own skills are offered, can be attached, and can use the files beside them and those linked there, but not other files.
+    const skills = yield* Skill.Service
+    expect((yield* skills.list()).map((item) => String(item.id)).toSorted()).toEqual([
+      "diligence",
+      "linked",
+      "memo",
+      "nda",
+      "terms",
+      "tone",
+    ])
+    expect(text).toContain("About memo")
+    const selected = yield* context.select(chat.id)
+    const call = (name: string, input: unknown) =>
+      selected.tools
+        .execute({ ...toolIdentity, sessionID: chat.id, call: { type: "tool-call", name, id: name, input } })
+        .pipe(Effect.map((result) => JSON.stringify(result.content)))
+    expect(yield* call("skill", { id: "memo" })).toContain("Steps of memo")
+    yield* sessions.prompt({
+      sessionID: chat.id,
+      text: "Write it",
+      skills: [{ id: Skill.ID.make("memo") }],
+      resume: false,
+    })
+    const project = yield* projects.resolve(location.directory)
+    // The same before any deal files are selected.
+    for (const folders of [[], ["VDR"]]) {
+      yield* projects.update({ projectID: project.id, selection: { folders, files: [] } })
+      const chosen = yield* context.select(chat.id)
+      const read = (file: string) =>
+        chosen.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: chat.id,
+            call: { type: "tool-call", name: "read", id: "read", input: { path: file } },
+          })
+          .pipe(Effect.result)
+      for (const [file, content] of [
+        ["memo/template.txt", "Memo template"],
+        ["memo/elsewhere/nda.txt", "Elsewhere text"],
+        ["linked/notes.txt", "Linked notes"],
+      ]) {
+        const result = yield* read(path.join(own, "skills", file))
+        expect(result._tag === "Success" && JSON.stringify(result.success.content)).toContain(content)
+      }
+      for (const file of [
+        path.join(own, "opencode.json"),
+        path.join(own, "skills/memo/../../opencode.json"),
+        path.join(own, "skills/memo/deal/claim.txt"),
+        "AGENTS.md",
+      ])
+        expect((yield* read(file))._tag).toBe("Failure")
+      expect((yield* read("VDR/claim.txt"))._tag).toBe(folders.length ? "Success" : "Failure")
+    }
 
     // An edit reaches the next step, and a mistake is reported instead of being skipped silently.
     yield* Effect.promise(() => write(path.join(own, "AGENTS.md"), "Changed instruction"))
