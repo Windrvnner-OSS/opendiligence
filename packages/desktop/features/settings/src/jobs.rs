@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::host::SettingsHost;
 use crate::pages::extensions;
 use crate::pages::plugin_update;
-use crate::pages::project::{access, qa_dialog};
+use crate::pages::project::{access, allowed, qa_dialog};
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
@@ -65,6 +65,7 @@ pub enum SettingsRequest {
         dir: String,
     },
     LoadWorkbookSheets { id: String, file: String, attempt: u64 },
+    SyncAllowed { dir: String, remove: Option<String> },
     PatchProject {
         id: String,
         field: ProjectField,
@@ -229,6 +230,7 @@ pub enum SettingsReply {
         attempt: u64,
         result: Result<Vec<SheetCandidate>, String>,
     },
+    AllowedSynced { dir: String, result: Result<Vec<allowed::Rule>, WireError> },
     ProjectPatched {
         id: String,
         field: ProjectField,
@@ -434,6 +436,9 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         SettingsRequest::LoadWorkbookSheets { id, file, attempt } => {
             SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
         }
+        SettingsRequest::SyncAllowed { dir, remove } => {
+            SettingsReply::AllowedSynced { result: allowed::sync(srv, &dir, remove.as_deref()), dir }
+        }
         SettingsRequest::PatchProject { id, field, body } => {
             SettingsReply::ProjectPatched { field, result: patch_project(srv, &id, body), id }
         }
@@ -637,6 +642,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 host.settings_pages_mut().project.missing = missing;
             }
         }
+        SettingsReply::AllowedSynced { dir, result } => allowed::synced(host, &dir, result, tx),
         SettingsReply::WorkbookSheetsLoaded { id, attempt, result } => {
             qa_dialog::sheets_loaded(host, &id, attempt, result, tx);
         }
