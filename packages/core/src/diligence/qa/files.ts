@@ -82,7 +82,7 @@ const maxNameBytes = 255
 
 // The model can't replace a log that is set.
 export const advice = (scope: Diligence.Scope, file: string, otherwise: string) =>
-  scope.qa?.file === file ? "The banker can change the Q&A log in Project Settings." : otherwise
+  scope.logs.some((log) => log.file === file) ? "The banker can change the Q&A log in Project Settings." : otherwise
 
 async function checkNew(scope: Diligence.Scope, pin: { file: string; absolute: string }) {
   if (await exists(pin.absolute))
@@ -368,7 +368,7 @@ function archiveName(absolute: string, backup: string) {
 // Confirming the log authorizes this one sibling file. No destination comes from the model.
 export async function archive(scope: Diligence.Scope, target: Pin, saved: Prepared, original: Buffer) {
   try {
-    if (!saved.archive || scope.qa?.file !== target.file || scope.qa.create) throw new Error(changed)
+    if (!saved.archive || !scope.logs.some((log) => log.file === target.file && !log.create)) throw new Error(changed)
     const { dir } = await archiveFolder(target)
     await exclusive(path.join(dir, saved.archive), original, target.absolute, true)
   } catch (cause) {
@@ -398,8 +398,9 @@ async function readBackup(data: string, saved: { backup: string; hash: string })
   return { file, bytes: copy.bytes }
 }
 
-export const backupKey = (scope: Pick<Diligence.Scope, "projectId" | "root">) =>
-  JSON.stringify(["qa.lastSave", scope.projectId, scope.root])
+// Restore puts back a whole workbook, so its logs share one record.
+export const backupKey = (scope: Pick<Diligence.Scope, "projectId" | "root">, file: string) =>
+  JSON.stringify(["qa.lastSave", scope.projectId, scope.root, file])
 
 // Removes the private copy of a save from before Restore used the Archive copy.
 export async function discard(data: string, saved: unknown): Promise<boolean> {
@@ -614,11 +615,9 @@ async function previousVersion(absolute: string, saved: Saved, data: string) {
 
 // Reads the current workbook and its previous version, stages the copy and settles it, outside any
 // database transaction. finishRestore then runs only the stat checks and the rename.
-export async function stageRestore(scope: Diligence.Scope, saved: Saved, data: string) {
-  const log = scope.qa
-  if (!log || log.create) return { status: "unavailable" as const }
+export async function stageRestore(scope: Diligence.Scope, saved: Saved & { file: string }, data: string) {
   try {
-    const current = (await read(scope, log.file)).pin
+    const current = (await read(scope, saved.file)).pin
     // A network share that was reconnected, or opened at another address, can have another device number. The numbers of
     // the folder and the file, its size and its content still tell whether this is the saved workbook.
     const device = current.parent.split("/", 1)[0]!
