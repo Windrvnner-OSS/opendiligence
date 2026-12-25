@@ -70,6 +70,7 @@ const withoutFiles = [
   "automation_resume",
   "automation_update",
   "question",
+  "read",
   "skill",
 ]
 
@@ -221,7 +222,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         .pipe(Effect.result)
     expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
-    expect(yield* names(lead.id)).toContain("read")
+    expect(yield* names(lead.id)).toContain("glob")
     // Rune file_source stores the viewer path in source.subject, not the display label.
     const quote = (sessionID: Session.ID, subject: string, icon = "file") =>
       sessions
@@ -443,8 +444,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       "Atlas unique phrase",
     )
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
-    expect(yield* names(current.id)).toContain("read")
-    expect(yield* names(lead.id)).toContain("read")
+    expect(yield* names(current.id)).toContain("glob")
+    expect(yield* names(lead.id)).toContain("glob")
     // "Always" settles matching requests in the deal's other chats too.
     const matching = yield* permissions.ask({ sessionID: current.id, ...claim })
     const grant = yield* permissions.ask({ sessionID: current.id, ...claim, save: claim.resources })

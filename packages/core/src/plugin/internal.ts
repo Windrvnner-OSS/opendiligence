@@ -364,11 +364,11 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
         ? [
             ConfigInstructionPlugin.Plugin,
             ConfigAgentPlugin.Plugin,
+            ConfigSkillPlugin.CompatibilityPlugin,
+            ConfigSkillPlugin.Plugin,
             // A project cannot redefine the installation’s providers, model URLs or SDK packages.
             ConfigPolicyPlugin.Plugin,
             ConfigObservers.toolOutput,
-            ConfigSkillPlugin.CompatibilityPlugin,
-            ConfigSkillPlugin.Plugin,
           ]
         : post,
     ),

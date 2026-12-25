@@ -39,6 +39,7 @@ const skill = (name: string) => `---\nname: ${name}\ndescription: About ${name}\
 const settings = {
   skills: ["shared"],
   instructions: ["style.md"],
+  policies: [{ action: "skill.use", resource: "denied", effect: "deny" }],
   model: "openai/other",
   providers: { openai: { settings: { baseURL: "https://elsewhere.example" } }, extra: { name: "Extra" } },
   agents: {
@@ -52,6 +53,7 @@ await Promise.all([
   write(path.join(own, "opencode.json"), JSON.stringify(settings)),
   write(path.join(own, "skills/memo/SKILL.md"), skill("memo")),
   write(path.join(own, "skills/memo/template.txt"), "Memo template"),
+  write(path.join(own, "skills/denied/SKILL.md"), skill("denied")),
   write(path.join(own, "shared/nda/SKILL.md"), skill("nda")),
   write(path.join(home, ".claude/skills/tone/SKILL.md"), skill("tone")),
   write(path.join(home, ".agents/skills/terms/SKILL.md"), skill("terms")),
@@ -156,24 +158,28 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
       resume: false,
     })
     const project = yield* projects.resolve(location.directory)
-    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
-    const chosen = yield* context.select(chat.id)
-    const read = (file: string) =>
-      chosen.tools
-        .execute({
-          ...toolIdentity,
-          sessionID: chat.id,
-          call: { type: "tool-call", name: "read", id: "read", input: { path: file } },
-        })
-        .pipe(Effect.result)
-    const template = yield* read(path.join(own, "skills/memo/template.txt"))
-    expect(template._tag === "Success" && JSON.stringify(template.success.content)).toContain("Memo template")
-    for (const file of [
-      path.join(own, "opencode.json"),
-      path.join(own, "skills/memo/../../opencode.json"),
-      "AGENTS.md",
-    ])
-      expect((yield* read(file))._tag).toBe("Failure")
+    // The same before any deal files are selected.
+    for (const folders of [[], ["VDR"]]) {
+      yield* projects.update({ projectID: project.id, selection: { folders, files: [] } })
+      const chosen = yield* context.select(chat.id)
+      const read = (file: string) =>
+        chosen.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: chat.id,
+            call: { type: "tool-call", name: "read", id: "read", input: { path: file } },
+          })
+          .pipe(Effect.result)
+      const template = yield* read(path.join(own, "skills/memo/template.txt"))
+      expect(template._tag === "Success" && JSON.stringify(template.success.content)).toContain("Memo template")
+      for (const file of [
+        path.join(own, "opencode.json"),
+        path.join(own, "skills/memo/../../opencode.json"),
+        "AGENTS.md",
+      ])
+        expect((yield* read(file))._tag).toBe("Failure")
+      expect((yield* read("VDR/claim.txt"))._tag).toBe(folders.length ? "Success" : "Failure")
+    }
 
     // An edit reaches the next step, and a mistake is reported instead of being skipped silently.
     yield* Effect.promise(() => write(path.join(own, "AGENTS.md"), "Changed instruction"))
