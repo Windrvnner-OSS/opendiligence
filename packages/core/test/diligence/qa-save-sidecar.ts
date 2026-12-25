@@ -325,6 +325,28 @@ it.live("each log of a project is read, saved and restored on its own", () =>
   }),
 )
 
+it.live("each list of questions in a sheet is read and saved on its own", () =>
+  Effect.gen(function* () {
+    const [sheet] = JSON.parse(requests)
+    const lower = Object.entries(sheet.cells).map(([cell, value]) => [
+      cell.replace(/\d+/, (row) => `${+row + 20}`),
+      value,
+    ])
+    const cells = { ...sheet.cells, ...Object.fromEntries(lower), A20: "Tax" }
+    const room = yield* dealWith(JSON.stringify([{ ...sheet, cells }]))
+    expect(yield* room.inspect({}).pipe(Effect.flip)).toMatchObject({
+      message: expect.stringContaining("headings in row 1 and “Tax” with headings in row 21"),
+    })
+    expect(yield* room.inspect({ list: 21 })).toMatchObject({
+      working: { header: 21, title: "Tax", otherLists: [{ header: 1 }] },
+    })
+    const { prompt } = yield* room.propose({ edits: [{ cell: "C22", value: "First" }] }, { list: 21 })
+    expect(prompt.join("\n")).toContain("List: “Tax” with headings in row 21")
+    const saved = JSON.parse(fs.readFileSync(room.workbook, "utf8"))[0].cells
+    expect([saved.C2, saved.C22]).toEqual([undefined, "First"])
+  }),
+)
+
 it.live("a log and its last save from an earlier version of the app still work", () =>
   Effect.gen(function* () {
     const kv = yield* KV.Service

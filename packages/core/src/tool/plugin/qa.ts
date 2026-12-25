@@ -33,9 +33,14 @@ import { QuestionTool } from "./question.js"
 import { SubagentTool } from "./subagent.js"
 
 const field = Schema.optional(Schema.NonEmptyString)
+const row = Schema.optional(Schema.Int)
 const Inspect = Schema.Struct({
   file: field.annotate({ description: "The Q&A log, if the project has several. Without it they are listed." }),
   sheet: field.annotate({ description: "Its sheet, if several logs are in that file." }),
+  list: row.annotate({
+    description:
+      "The heading row of the list, if the sheet has several lists of questions. Without it they are listed.",
+  }),
   candidate: field,
   continuation: field,
   create: field.annotate({
@@ -51,8 +56,10 @@ const Inspect = Schema.Struct({
   }),
   returned: field,
   returnedSheet: field,
+  returnedList: row,
   sent: field,
   sentSheet: field,
+  sentList: row,
   start: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 })
 type Log = ReturnType<typeof Workbook.log>
@@ -116,6 +123,9 @@ export function page(log: Log, file: string, start: number | undefined) {
     deal: log.cover,
     internal: log.sheet.internal,
     header: log.header,
+    title: (log.others.length && log.title) || undefined,
+    otherLists: log.others.length ? log.others : undefined,
+    missing: log.others.length && log.missing.length ? log.missing : undefined,
     headings: Object.fromEntries([...log.headings.map((cell) => [cell.col, cell.value]), ...hidden]),
     columns: log.all.columns,
     repeated: Workbook.capital(Workbook.repeated(log)) || undefined,
@@ -370,9 +380,13 @@ export const Plugin = {
         pins,
         logs: {
           create: qa.create,
-          working: qa.create ? Workbook.blank() : Workbook.log(source.sheets, qa.sheet, qa.columns),
-          returned: returned && Workbook.copy(returned.pin.file, returned.sheets, roles.returnedSheet, qa.columns),
-          sent: sent && Workbook.copy(sent.pin.file, sent.sheets, roles.sentSheet, qa.columns),
+          working: qa.create
+            ? Workbook.blank()
+            : Workbook.log(source.sheets, qa.sheet, qa.columns, undefined, undefined, undefined, roles.list),
+          returned:
+            returned &&
+            Workbook.copy(returned.pin.file, returned.sheets, roles.returnedSheet, qa.columns, roles.returnedList),
+          sent: sent && Workbook.copy(sent.pin.file, sent.sheets, roles.sentSheet, qa.columns, roles.sentList),
         },
       }))
     })
@@ -413,7 +427,7 @@ export const Plugin = {
           input: Inspect,
           description:
             descriptions +
-            " Read only. Use candidate for discovery, or omit it to inspect a log of the project. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date, status and, if the row is unusual, a note. Text from a hidden row or column has a mark in front, such as [hidden row 3]. repeated names the question numbers that are used more than once. Tell the banker, and name such a question by its row and text too. separate names the rows of other tables below the headings, which are not read as part of the log. Tell the banker about them. Tell the banker about hidden rows and columns, cells that can't be read and rows without a text question, and count them separately. To continue, send the latest inspection as continuation and repeat the same file, sheet, workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
+            " Read only. Use candidate for discovery, or omit it to inspect a log of the project. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date, status and, if the row is unusual, a note. Text from a hidden row or column has a mark in front, such as [hidden row 3]. repeated names the question numbers that are used more than once. Tell the banker, and name such a question by its row and text too. separate names the rows of other tables below the headings, which are not read as part of the log. Tell the banker about them. Tell the banker about hidden rows and columns, cells that can't be read and rows without a text question, and count them separately. A sheet can have several lists of questions, each below its own headings. Inspect and save one at a time, and tell the banker which. otherLists names the others and missing the columns this one lacks. For a returned or sent copy with several lists, name the matching one with returnedList or sentList, and compare every list that has replies. To continue, send the latest inspection as continuation and repeat the same file, sheet, list, workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)
@@ -595,7 +609,8 @@ export const Plugin = {
                 sheet: batch.sheet,
                 changes: batch.changes,
                 notes: batch.notes,
-                headings: input.headings,
+                // Another list of the sheet can have this heading under the name that the banker chose.
+                headings: input.headings?.filter((key) => !state.log?.columns?.[key]),
                 staged,
               })
               const { sheet, changes, notes } = batch

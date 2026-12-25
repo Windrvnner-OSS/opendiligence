@@ -643,6 +643,11 @@ export function prepare(
     const rows = Workbook.leftOut(log)
     return rows ? [`Left out of the ${name}, as a separate table: ${rows}`] : []
   })
+  const unread = returned.others.length
+    ? [
+        `Not compared: the returned copy also has the list ${returned.others.map(Workbook.listName).join(", and the list ")}`,
+      ]
+    : []
   const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
   return {
     ...own,
@@ -653,7 +658,9 @@ export function prepare(
       ...checked.map(({ note }) => note),
       ...firmless,
       ...twice,
+      ...(working.others.length ? [`List: ${Workbook.listName(working)}`] : []),
       ...separate,
+      ...unread,
       ...others,
       ...compared,
       ...outcomes.flatMap(({ note }) => note ?? []),
