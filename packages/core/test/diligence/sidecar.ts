@@ -1478,7 +1478,10 @@ it.live("financial models receive only selected data and no host tools or bindin
     yield* write("Inputs/denied.txt", "Private")
     yield* write("Inputs/revenue.csv", "10,20,30")
     yield* write("Inputs/malformed.json", "{")
-    yield* write("Inputs/partial.json", "[1]" + " ".repeat(60_000))
+    // Past both limits of a read page: 2,000 lines and 50 KB. The JSON is a single line.
+    yield* write("Inputs/ledger.csv", "account,amount\r\n" + "Trade receivables,1.5\r\n".repeat(20_000))
+    yield* write("Inputs/ledger.json", JSON.stringify(Array(20_000).fill({ amount: 1.5 })))
+    yield* write("Inputs/huge.csv", "1\n".repeat(8 * 1024 * 1024 + 1))
     yield* write("Private.json", '{"debt":50}')
     const other = yield* tmpdirScoped()
     yield* Effect.promise(() => Bun.write(path.join(other.path, "terms.json"), '{"debt":500}'))
@@ -1517,6 +1520,15 @@ it.live("financial models receive only selected data and no host tools or bindin
       "Inputs/revenue.csv",
     )
     expect(total.content).toEqual([{ type: "text", text: "60" }])
+    // A text file larger than one read page reaches the program whole, like a workbook.
+    const ledger = yield* run(
+      "const rows = input.trim().split('\\r\\n').slice(1); return [rows.length, rows.reduce((sum, row) => sum + Number(row.split(',')[1]), 0)]",
+      "Inputs/ledger.csv",
+    )
+    expect(ledger.content).toEqual([{ type: "text", text: "[20000,30000]" }])
+    const parsed = yield* run("return input.reduce((sum, row) => sum + row.amount, 0)", "Inputs/ledger.json")
+    expect(parsed.content).toEqual([{ type: "text", text: "30000" }])
+    expect((yield* run("return input.length", "Inputs/huge.csv").pipe(Effect.flip)).message).toContain("16 MiB")
     const globals = yield* run(
       "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
     )
@@ -1535,7 +1547,6 @@ it.live("financial models receive only selected data and no host tools or bindin
     for (const file of [
       "Private.json",
       "Inputs/denied.txt",
-      "Inputs/partial.json",
       "Inputs/malformed.json",
       "Inputs/other/terms.json",
       path.join(other.path, "terms.json"),

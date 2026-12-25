@@ -32,12 +32,11 @@ const text = Schema.decodeUnknownEffect(ReadToolFileSystem.TextContent)
 const json = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
 const incomplete = () =>
   new ToolFailure({
-    message:
-      "Choose a complete input: a document with up to 16 MiB of extracted text, or a text file that fits one read page.",
+    message: "Choose a complete input: a document or text file with up to 16 MiB of text.",
   })
 
 // Only the host performs a read. Use this session's real tool snapshot, including its read permissions and limits.
-// A document arrives whole; a plain text file must still fit one read page.
+// A document or text file arrives whole.
 const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, source: string) {
   const file = yield* call.tool
     .call("read", { path: source })
@@ -94,10 +93,10 @@ export const Plugin = {
           input: Input,
           description: [
             "Run a read-only financial calculation in OpenCode Code Mode. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
-            "Optional source is a selected relative file. A workbook, PDF, Word or PowerPoint file arrives whole, up to 16 MiB of extracted text with one cell, page, paragraph or slide per line. A CSV, JSON or other text file must fit one read page (2,000 lines or 50 KB). The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
+            "Optional source is a selected relative file. It arrives whole, up to 16 MiB of text. A workbook, PDF, Word or PowerPoint file has one cell, page, paragraph or slide per line. A CSV, JSON or other text file arrives as it is. The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
             "For workbooks (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlsb), numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
             "Estimates are returned as {source, approximate, partial, notice, result}. Label derived figures approximate and report any coverage notice.",
-            "To total, compare or check figures across a large workbook, pass it as source here instead of paging through it with read.",
+            "To total, compare or check figures across a large workbook or CSV, pass it as source here instead of paging through it with read.",
             "For larger inputs, use a smaller selected input or verified figures. Cite inputs and label assumptions.",
             "Each run starts fresh with no files, imports, tools, shell, credentials or network.",
           ].join(" "),
