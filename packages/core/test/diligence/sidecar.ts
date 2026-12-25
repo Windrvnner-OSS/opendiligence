@@ -1698,13 +1698,50 @@ it.live("financial models receive only selected data and no host tools or bindin
         .execute({
           ...toolIdentity,
           sessionID: lead.id,
-          call: { type: "tool-call", id: "grep", name: "grep", input: { pattern: "Müller|Größe" } },
+          call: {
+            type: "tool-call",
+            id: "grep",
+            name: "grep",
+            input: { pattern: "Müller|Größe", include: "{unicode,windows}*" },
+          },
         })
         .pipe(Effect.provideService(Documents.SlowStart, slow))
       const text = JSON.stringify(found.content)
       for (const line of ["unicode.txt", "windows.csv", "Line 2: Forderung für Müller", "Line 3: Größe"])
         expect(text).toContain(line)
       expect(text).toContain("Found 3 matches")
+      // Another old encoding, such as DOS, looks the same, so the search says that it guessed.
+      expect(text).toContain("Some letters in Inputs/windows.csv were guessed")
+      expect(found.metadata?.warning).toEqual({
+        summary: "Some letters were guessed",
+        details: [expect.stringContaining("Inputs/windows.csv")],
+      })
+    }
+    // ripgrep can't read UTF-16 without a byte order mark, or UTF-32. A stray zero byte or padding hides no words.
+    yield* Effect.promise(async () => {
+      const file = (name: string) => path.join(location.directory, "Inputs", name)
+      const utf32 = Uint32Array.from("\ufeffMeier", (letter) => letter.codePointAt(0)!)
+      await Bun.write(file("wide-unmarked.csv"), Buffer.from("Meier\t1\r\n", "utf16le"))
+      await Bun.write(file("wide-32.txt"), Buffer.from(utf32.buffer))
+      await Bun.write(file("wide-large.txt"), Buffer.from("Meier ".repeat(3 * 1024 * 1024), "utf16le"))
+      await Bun.write(file("wide-stray.txt"), "Page 1\0\nMeier\n\0\0\0\0")
+    })
+    for (const slow of [Number.POSITIVE_INFINITY, 0]) {
+      const found = yield* selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: "grep", name: "grep", input: { pattern: "Meier", include: "wide*" } },
+        })
+        .pipe(Effect.provideService(Documents.SlowStart, slow))
+      const missed = "Unreviewed Inputs/wide-32.txt, Inputs/wide-large.txt, Inputs/wide-unmarked.csv: Its text encoding"
+      const text = JSON.stringify(found.content)
+      expect(text).toContain(missed)
+      expect(text).toContain("Found 1 matches\\n\\nInputs/wide-stray.txt")
+      expect(found.metadata?.warning).toEqual({
+        summary: "3 files not searched",
+        details: [expect.stringContaining(missed)],
+      })
     }
     // One that is too large to convert is searched as it is, and named if letters can be missed in it.
     const row = "Trade receivables;1.5\n"
@@ -1737,6 +1774,9 @@ it.live("financial models receive only selected data and no host tools or bindin
     expect(JSON.parse(JSON.stringify((yield* run("return 1", "Inputs/windows.csv")).content))[0].text).toMatch(
       /"approximate":false,"partial":false,"notice":".*Windows-1252/,
     )
+    expect((yield* run("return 1", "Inputs/windows.csv")).metadata?.warning).toMatchObject({
+      summary: "Some letters were guessed",
+    })
     const globals = yield* run(
       "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
     )

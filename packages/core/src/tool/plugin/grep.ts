@@ -201,12 +201,8 @@ export const Plugin = {
           batch,
           Effect.fnUntraced(function* (file) {
             const source = yield* check(file)
-            if (source && (yield* Documents.unconverted(options.environment.files, source.absolute)))
-              notes.push({
-                kind: "part",
-                file,
-                text: "It is too large to convert to UTF-8, so words with umlauts or accents can be missed.",
-              })
+            const reason = source && (yield* Documents.unconverted(options.environment.files, source.absolute))
+            notes.push(...DealSearch.coverage(file, reason ? [reason] : []))
             return !!source
           }),
           { concurrency: 16 },
@@ -305,9 +301,10 @@ export const Plugin = {
           batch,
           Effect.fnUntraced(function* (file) {
             const source = yield* check(file)
-            const values = source && (yield* Documents.converted(options.environment.files, source.absolute))
-            if (!values) return true
-            if (yield* unchanged(file)) pending.push({ file, values })
+            const text = source && (yield* Documents.converted(options.environment.files, source.absolute))
+            notes.push(...DealSearch.coverage(file, text?.warnings ?? []))
+            if (!text?.values) return true
+            if (yield* unchanged(file)) pending.push({ file, values: text.values })
             if (full(pending)) yield* extracted(pending.splice(0))
             return false
           }),
@@ -353,7 +350,8 @@ export const Plugin = {
             const doc = yield* Effect.gen(function* () {
               if (Documents.supports(file))
                 return yield* Documents.text(proc, source.environment.files, source.absolute, file, from)
-              return yield* Documents.copy(source.environment.files, source.absolute, from)
+              const text = yield* Documents.copy(source.environment.files, source.absolute, from)
+              return text && { ...text, labels: undefined }
             }).pipe(Effect.result)
             const current = yield* unchanged(file)
             yield* advance(1)
@@ -362,13 +360,17 @@ export const Plugin = {
               notes.push({ kind: "unread", file, text: doc.failure.message.replace(`Unreviewed ${file}: `, "") })
               return
             }
-            if (!doc.success) return void rest.push(file)
+            const { labels, values, warnings = [] } = doc.success ?? {}
+            if (!values) {
+              notes.push(...DealSearch.coverage(file, warnings))
+              rest.push(file)
+              return
+            }
             // Such as a scan. The copy of an empty text file has no labels.
-            if (!doc.success.values.length && "labels" in doc.success)
-              notes.push({ kind: "unread", file, text: "No readable text." })
-            if (!doc.success.values.length) return
-            notes.push(...DealSearch.coverage(file, doc.success.warnings))
-            pending.push({ file, ...doc.success })
+            if (!values.length && labels) notes.push({ kind: "unread", file, text: "No readable text." })
+            if (!values.length) return
+            notes.push(...DealSearch.coverage(file, warnings))
+            pending.push({ file, labels, values })
             if (full(pending)) yield* flush(pending.splice(0))
           }),
           { concurrency: 16, discard: true },
@@ -443,7 +445,7 @@ export const Plugin = {
                     maxBytes ?? ToolOutput.MAX_BYTES,
                     (match) => show({ ...match, text: match.text.trimEnd() }),
                   ),
-                  warning: DealSearch.warning(notes, [...general], archives),
+                  warning: DealSearch.warning(notes, [...general], archives, input.pattern),
                 }
               }
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")

@@ -20,7 +20,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 14
+const VERSION = 15
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -562,6 +562,8 @@ export const slow = Effect.fn("Documents.slow")(function* (files: Environment.Fi
 
 // A byte order mark says that a text file is UTF-16, which has zero bytes in ordinary text.
 const utf16 = (bytes: Buffer) => {
+  // The mark of UTF-32 starts with the one of UTF-16.
+  if (bytes.toString("hex", 0, 4) === "fffe0000") return
   const mark = bytes.toString("hex", 0, 2)
   return mark === "fffe" ? "utf-16le" : mark === "feff" ? "utf-16be" : undefined
 }
@@ -579,7 +581,10 @@ export const searchable = Effect.fn("Documents.searchable")(function* (
 const copyLimit = 32 * 1024 * 1024
 const copies = Semaphore.makeUnsafe(copyLimit)
 
-/** A text file's content, saved so that a slow drive sends each version once. None if ripgrep has to read the file. */
+/**
+ * A text file's content, saved so that a slow drive sends each version once. Without values, ripgrep has to read the
+ * file.
+ */
 export const copy = Effect.fn("Documents.copy")(
   function* (files: Environment.Files, absolute: AbsolutePath, saved: Saved) {
     const removals = saved.removals ?? saved.store.removals(saved.deal)
@@ -588,54 +593,70 @@ export const copy = Effect.fn("Documents.copy")(
     return yield* Effect.gen(function* () {
       const stamp = stamps(info, 0).always
       const found = yield* saved.store.get(absolute, [stamp])
-      if (found) return { values: found.values, warnings: [] }
-      const values = terminated(decoded(yield* contents(files, absolute, info.size)))
-      if (!values) return
+      if (found) return { values: found.values, warnings: found.warnings }
+      const text = plainText(yield* contents(files, absolute, info.size))
+      const { values, warnings } = text
+      if (!values) return text
       yield* saved.store.set({
         deal: saved.deal,
         file: absolute,
         stamp,
-        text: { labels: Buffer.alloc(0), values, warnings: [], visual: [], dated: false },
+        text: { labels: Buffer.alloc(0), values, warnings, visual: [], dated: false },
         removals,
       })
-      return { values, warnings: [] }
+      return text
     }).pipe(copies.withPermits(Math.max(info.size, 1)))
   },
   Effect.orElseSucceed(() => undefined),
 )
 
-/** The lines of a text file in an encoding that ripgrep doesn't know. None if ripgrep can read the file itself. */
+/** The lines of a text file in an encoding that ripgrep doesn't know. Without values, ripgrep has to read the file. */
 export const converted = Effect.fn("Documents.converted")(
   function* (files: Environment.Files, absolute: AbsolutePath) {
     const { size } = yield* files.stat(absolute)
     if (size > copyLimit) return
     return yield* contents(files, absolute, size).pipe(
-      Effect.map((bytes) => (isUtf8(bytes) || utf16(Buffer.from(bytes)) ? undefined : terminated(decoded(bytes)))),
+      Effect.map(plainText),
+      Effect.map((text) => (text.warnings.length ? text : undefined)),
       copies.withPermits(Math.max(size, 1)),
     )
   },
   Effect.orElseSucceed(() => undefined),
 )
 
-/** Whether a search can miss letters in this text file, because it is too large to convert. */
+/** Why a search can miss words in this text file, if it is too large to convert. */
 export const unconverted = Effect.fn("Documents.unconverted")(
   function* (files: Environment.Files, absolute: AbsolutePath) {
     const { size } = yield* files.stat(absolute)
-    if (size <= copyLimit) return false
+    if (size <= copyLimit) return
     const decoder = new TextDecoder("utf-8", { fatal: true })
     const length = 4 * 1024 * 1024
     for (let offset = 0; offset < size; offset += length) {
       const { bytes } = yield* files.read(absolute, { offset, length })
-      if (!offset && utf16(Buffer.from(bytes))) return false
+      if (!offset && utf16(Buffer.from(bytes))) return
+      if (wide(Buffer.from(bytes))) return DealSearch.unknown
       const valid = yield* Effect.try(() => decoder.decode(bytes, { stream: offset + length < size })).pipe(
         Effect.option,
       )
-      if (valid._tag === "None") return true
+      if (valid._tag === "None")
+        return "It is too large to convert to UTF-8, so words with umlauts or accents can be missed."
     }
-    return false
   },
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed(() => undefined),
 )
+
+// Whether the zero bytes come from letters that take two or four bytes each. A stray one or padding hides no words.
+const wide = (bytes: Buffer) =>
+  bytes.includes(0) && /[^\0]\0[^\0]\0|[^\0]\0{3}[^\0]\0{3}/.test(bytes.toString("latin1"))
+
+// The lines of a text file, if it is text, and what a search in it can miss.
+function plainText(input: Uint8Array) {
+  const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
+  const values = terminated(decoded(bytes))
+  if (utf16(bytes)) return { values, warnings: [] }
+  if (wide(bytes)) return { warnings: [DealSearch.unknown] }
+  return { values, warnings: isUtf8(bytes) ? [] : [DealSearch.guessed] }
+}
 
 const terminated = (text?: Buffer) =>
   !text?.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
@@ -681,7 +702,7 @@ export const readPlain = Effect.fn("Documents.readPlain")(function* (
       ? found.failure instanceof ReadToolFileSystem.BinaryFileError
       : found.success.type === "text" && (found.success.oversized?.excerpt ?? found.success.content).includes("\ufffd")
   if (!garbled) return { output: yield* Effect.fromResult(found) }
-  const { bytes: start, info } = yield* files.read(absolute, { offset: 0, length: 2 })
+  const { bytes: start, info } = yield* files.read(absolute, { offset: 0, length: 4 })
   const unicode = utf16(Buffer.from(start))
   if (found._tag === "Failure" && !unicode) return yield* Effect.fail(found.failure)
   const unread = `Some letters in ${resource} could not be read and show as \ufffd.`

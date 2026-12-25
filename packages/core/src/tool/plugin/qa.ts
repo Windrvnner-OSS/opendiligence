@@ -135,7 +135,7 @@ export const review = Effect.fn("WorkbookTools.review")(function* (
 ) {
   const working = page(log, file, start)
   if (!pattern || start !== 1) return { working, evidence: undefined }
-  const { content } = yield* tools.call("grep", {
+  const { content, metadata } = yield* tools.call("grep", {
     pattern,
     ...(include && { include }),
     caseSensitive: false,
@@ -146,7 +146,7 @@ export const review = Effect.fn("WorkbookTools.review")(function* (
       ? content
       : content?.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   if (!evidence) return yield* failure("Search unavailable. Check the selected files before drafting questions.")
-  return { working, evidence }
+  return { working, evidence, warning: metadata?.warning }
 })
 
 export const Plugin = {
@@ -459,7 +459,7 @@ export const Plugin = {
               }
               const { pins, logs } = inspected ?? (yield* books(scope, call, roles))
               const cursors = inspected?.next ?? { working: 1, returned: 1, sent: 1 }
-              const { working, evidence } = yield* review(
+              const { working, evidence, warning } = yield* review(
                 call.tool,
                 logs.working,
                 pins[0]!.file,
@@ -482,14 +482,18 @@ export const Plugin = {
                 next,
                 logs,
               })
-              return response({
-                inspection,
-                new: logs.create,
-                working,
-                returned,
-                sent,
-                evidence,
-              })
+              return {
+                ...response({
+                  inspection,
+                  new: logs.create,
+                  working,
+                  returned,
+                  sent,
+                  evidence,
+                }),
+                // The user sees what the search left out, as on a search of its own.
+                ...(warning !== undefined && { metadata: { warning } }),
+              }
             }).pipe(Effect.mapError(failed)),
         })
         editor.add({
