@@ -454,9 +454,12 @@ pub fn fit(w: f32, h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
 /// What a reply's markdown in `session` (or `s`'s open session when empty) needs to show its pictures.
 pub fn md_media<S: TimelineHost>(s: &S, session: &str) -> markdown::MdMedia {
     let store = s.media_store();
+    let session = (!session.is_empty()).then_some(session).or_else(|| s.active_session_id());
+    let directory = session.and_then(|id| s.session_directory(id));
+    store.markdown.set_web(directory, session.is_some_and(|id| s.session_web_access(id)));
     markdown::MdMedia {
         store: store.markdown.clone(),
-        directory: (!session.is_empty()).then_some(session).or_else(|| s.active_session_id()).and_then(|id| s.session_directory(id)).map(std::rc::Rc::from),
+        directory: directory.map(std::rc::Rc::from),
         viewing: store.viewing.as_ref().map(|v| v.id.clone()),
         flight: viewer::flight(s),
         message: None,

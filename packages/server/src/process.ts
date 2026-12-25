@@ -266,8 +266,8 @@ function dispatch(
 }
 
 // The shipped service exposes only Rune's local operations. In particular,
-// do not forward RPC, browser, pairing, terminal or plugin routes, even to a
-// client that holds a valid service password.
+// do not forward browser, pairing, terminal or plugin routes, or any RPC method not named here,
+// even to a client that holds a valid service password.
 export function localRoute(method: string, path: string, locked: boolean) {
   const get = method === "GET"
   if (get && /^\/api\/(info|event|integration|model|provider|agent|experimental\/flag)$/.test(path)) return true
@@ -283,6 +283,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   }
   if (!locked) return false
   if (method === "POST" && path === "/api/experimental/project/open") return true
+  if (method === "PATCH" && path === "/api/experimental/config") return true
   if (method === "DELETE" && /^\/api\/experimental\/project\/[\w-]+\/text$/.test(path)) return true
   if (get && /^\/api\/experimental\/project\/[\w-]+\/workbook\/sheets$/.test(path)) return true
   if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true
@@ -296,10 +297,13 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (method === "POST" && /^\/api\/session\/[\w-]+\/revert\/(stage|commit)$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/session\/[\w-]+\/revert$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/integration\/[\w-][\w.-]*\/model(\/remove)?$/.test(path)) return true
+  // `/automation` and `/goal`, the only commands installed plugins register, and the one RPC method `/goal` needs.
+  if (get && path === "/api/command") return true
+  if (method === "POST" && /^\/api\/session\/[\w-]+\/command$/.test(path)) return true
+  if (method === "POST" && path === "/api/rpc/opencode.goal/get") return true
   if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
   // Automations are created and edited in a chat; their page lists and controls them.
-  if (get && /^\/api\/(command|experimental\/automation)$/.test(path)) return true
-  if (method === "POST" && /^\/api\/session\/[\w-]+\/command$/.test(path)) return true
+  if (get && path === "/api/experimental/automation") return true
   if ((get || method === "DELETE") && /^\/api\/experimental\/automation\/aut_\w+$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/automation\/aut_\w+\/(pause|resume|run)$/.test(path)) return true
   if (

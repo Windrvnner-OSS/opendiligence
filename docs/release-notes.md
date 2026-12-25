@@ -1,6 +1,6 @@
 OpenDiligence 0.1.3 searches **every file of a large deal**, reads **Word contracts** with their clause numbers and tracked changes, and matches **replies in a returned Q&A log** itself.
 
-OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them.
+OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them. If you turn on web access, websites also see the addresses of the pages and pictures that load.
 
 **Check Excel figures you took from version 0.1.2 or earlier.** Those versions recalculated Excel files themselves, and could show an error or a wrong number where Excel had saved the right one. One cause is an `INDEX` formula with an empty row, such as `INDEX(A1:C1,,2)`. This version shows the results that Excel saved. It calculates a workbook itself only if a formula has no saved result or the file asks to be calculated when it opens, as files from some other programs do. The same goes for a Q&A log with formulas that this app has saved, until you save it again in Excel. The AI is then told that the figures are not Excel's. The preview doesn't show this.
 
@@ -8,6 +8,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 
 - **Recalculate a model.** Ask what happens when inputs of an Excel model change. The app recalculates the model in memory with the model's own formulas, after comparing its results with the ones Excel saved. Your file isn't changed. This is new and has not been tried in a chat with a live AI provider yet.
 - **Automations.** Ask in a deal chat for something to run later or on a schedule, such as a list of changed files every morning. See, run, pause or delete it on the Automations page. It runs while the app is open or in the background, and a run missed while the app was closed happens once, late, at the next start. It can draft Q&A log changes, and a save needs the same approval as in any chat. It can't run scripts, or start from an event yet. This has not been tried with a live AI provider yet.
+- **Web access.** The assistant can open web pages and show web pictures in its replies, if you turn this on for a project in **Project Settings → Web access**. It is off by default. It can't search the web. Each site sees the full address, which can contain details from your documents.
 - **Large deals.** A search covers every selected file and shows how far it is. The app reads documents in the background and keeps their text on your computer, so later searches are faster. Removing the deal deletes that text.
 - **Better matches.** A search ignores capitals and treats straight and curly quotes, dashes and spaces alike. A match in a workbook shows its whole row.
 - **Word files.** Clause numbers, cross-references, table rows, text boxes and tracked changes are now read.

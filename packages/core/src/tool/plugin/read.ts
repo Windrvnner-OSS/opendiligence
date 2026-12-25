@@ -22,6 +22,8 @@ import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 import { ToolSearch } from "../search.js"
+import { ToolOutput } from "../../tool-output.js"
+import { WebFetchTool } from "./webfetch.js"
 import { Environment } from "../../environment/index.js"
 
 export const name = "read"
@@ -93,6 +95,28 @@ export const Plugin = {
               if (scoped) {
                 const scope = yield* scoped(context.sessionID)
                 const absolute = path.resolve(scope.root, input.path)
+                // The app saves the full text of a long web page. Only the chat that opened the page can read it.
+                if (path.basename(path.dirname(absolute)) === ToolOutput.DIRECTORY && sessions) {
+                  const messages = yield* sessions.messages({ sessionID: context.sessionID, type: "assistant" })
+                  const opened = messages.some(
+                    (message) =>
+                      message.type === "assistant" &&
+                      message.content.some(
+                        (part) =>
+                          part.type === "tool" &&
+                          part.name === WebFetchTool.name &&
+                          part.state.status === "completed" &&
+                          part.state.metadata?.outputPath === absolute,
+                      ),
+                  )
+                  if (opened) {
+                    const file = AbsolutePath.make(absolute)
+                    return {
+                      output: yield* ReadToolFileSystem.read(environment.files, file, input.path, input),
+                      path: input.path,
+                    }
+                  }
+                }
                 const root = absolute === scope.root
                 const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
                 // Looked up each time, because the file can be removed from the deal meanwhile.
@@ -136,28 +160,20 @@ export const Plugin = {
                   return { ...doc, path: resource, metadata }
                 }
                 const missing: string[] = []
-                const output = root
-                  ? ReadToolFileSystem.list(
-                      (yield* Effect.promise(() => Diligence.targets(latest, ".", missing))).map((item) => ({
-                        name: path.basename(item.absolute),
-                        type: item.directory ? "directory" : "file",
-                      })),
-                      input,
-                    )
-                  : yield* ReadToolFileSystem.read(
-                      target.environment.files,
-                      target.absolute,
-                      target.resource,
-                      input,
-                      (yield* Documents.WholeText) ? Documents.wholeLimit : undefined,
-                    )
+                const found = root
+                  ? {
+                      output: ReadToolFileSystem.list(
+                        (yield* Effect.promise(() => Diligence.targets(latest, ".", missing))).map((item) => ({
+                          name: path.basename(item.absolute),
+                          type: item.directory ? "directory" : "file",
+                        })),
+                        input,
+                      ),
+                      notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
+                    }
+                  : yield* Documents.readPlain(target.environment.files, target.absolute, target.resource, input)
                 yield* validate
-                return {
-                  output,
-                  path: resource,
-                  metadata,
-                  notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
-                }
+                return { ...found, path: resource, metadata }
               }
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)

@@ -11,11 +11,14 @@ import { Automation } from "@opencode/core/automation"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
+import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
+import { GoalPlugin } from "@opencode/core/plugin/goal"
+import { PluginHost } from "@opencode/core/plugin/host"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -23,10 +26,11 @@ import { Session } from "@opencode/core/session"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { and, eq } from "drizzle-orm"
-import { Context, Deferred, Effect, Exit, Layer, Schedule, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Schedule, Schema, Scope, Stream } from "effect"
 import { languageModel } from "../../../ai/test/lib/model"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
@@ -39,6 +43,7 @@ const refused = "Only an active lead responding to a fresh banker request can ch
 const nodes = LayerNode.group([
   Automation.node,
   Database.node,
+  KV.node,
   Project.node,
   Session.node,
   SessionRestart.node,
@@ -123,13 +128,13 @@ const deal = Effect.gen(function* () {
   const local = yield* Layer.buildWithScope(Context.get(app, LocationServiceMap.Service).get(location), first)
   yield* Context.get(local, Plugin.Service).awaitActivation
   const project = yield* projects.resolve(location.directory)
-  const select = (files: string[]) =>
+  const select = (files: string[], web?: boolean) =>
     projects.update({
       projectID: project.id,
       selection: {
         files,
         folders: ["Deal"],
-        experimental: { qa: { file: "Deal/Log.xlsx", sheet: "Requests", create: false } },
+        experimental: { qa: { file: "Deal/Log.xlsx", sheet: "Requests", create: false }, web },
       },
     })
   yield* projects.update({ projectID: project.id, selection: { files: ["Notes.txt"], folders: ["Deal"] } })
@@ -193,8 +198,11 @@ const deal = Effect.gen(function* () {
     )
   const id = () => crypto.randomUUID()
   const call = (name: string, input: unknown) => TestLLM.toolCall(id(), name, input)
+  const propose = (edit: { cell: string; value: string }) =>
+    last.pipe(Effect.map(({ inspection }) => call("qa_propose", { inspection, edits: [edit] })))
   return {
     db,
+    kv: Context.get(app, KV.Service),
     agents: Context.get(local, Agent.Service),
     requests: Context.get(ai, TestLLM.Test).requests(),
     sessions,
@@ -248,9 +256,8 @@ const deal = Effect.gen(function* () {
     say: (text: string): Step => Effect.succeed(TestLLM.text(text, id())),
     launch: Effect.sync(() => call("subagent", { agent: "general", description: "review", prompt: "Review it." })),
     inspect: Effect.sync(() => call("qa_inspect", {})),
-    propose: last.pipe(
-      Effect.map(({ inspection }) => call("qa_propose", { inspection, edits: [{ cell: "C2", value: "Attached." }] })),
-    ),
+    propose: propose({ cell: "C2", value: "Attached." }),
+    close: propose({ cell: "D2", value: "Closed" }),
     write: last.pipe(Effect.map(({ proposal }) => call("qa_write", { proposal }))),
     answer: Effect.sync(() => JSON.parse(fs.readFileSync(workbook, "utf8"))[0].cells.C2),
   }
@@ -472,6 +479,74 @@ for (const working of [true, false])
     }),
   )
 
+const verdict = (verdict: string, reason: string) => JSON.stringify({ verdict, reason })
+const goalOf = (room: Room) =>
+  PluginHost.storage(room.kv, GoalPlugin.Plugin.id)
+    .get(`session:${room.sessionID}`)
+    .pipe(Effect.map(Schema.decodeUnknownSync(Goal.State)))
+
+it.live("a goal saves to the log in its first and later rounds, and asks the banker each time", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.then(
+      room.inspect,
+      room.propose,
+      room.write,
+      room.say("Saved."),
+      room.say(verdict("continue", "The question is still open.")),
+      room.inspect,
+      room.close,
+      room.write,
+      room.say("Saved."),
+      room.say(verdict("done", "The log has every answer.")),
+    )
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual([
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+    ])
+    expect(room.approved).toEqual(["qa_write", "qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
+    expect(yield* goalOf(room)).toMatchObject({ status: "complete", reason: "The log has every answer." })
+    // The installed app has no shell, tests or credentials to ask for.
+    const notices = JSON.stringify((yield* room.requests).map((request) => request.messages))
+    expect(notices).toContain("Answer the open questions")
+    expect(notices).not.toMatch(/command output|test results|shell|credentials/)
+  }),
+)
+
+it.live("a save declined during a goal changes nothing and is not asked again", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    room.banker.reply = "reject"
+    yield* room.then(room.inspect, room.propose, room.write)
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect(room.approved).toEqual(["qa_write"])
+    expect(yield* room.answer).toBeUndefined()
+    expect(yield* goalOf(room)).toMatchObject({ status: "paused" })
+  }),
+)
+
+it.live("a goal that was paused no longer keeps the request open", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.then(room.say("I need the schedule."), room.say(verdict("blocked", "The schedule is missing.")))
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect(yield* goalOf(room)).toMatchObject({ status: "paused", reason: "The schedule is missing." })
+    yield* room.then(room.inspect)
+    yield* room.sessions.resume(room.sessionID)
+    yield* room.settled(2)
+    expect((yield* room.calls).map((call) => call.error)).toEqual([refused])
+  }),
+)
+
 it.live("a reviewer cannot use the log tools", () =>
   Effect.gen(function* () {
     const room = yield* deal
@@ -602,6 +677,24 @@ it.live("/automation names the tools that the chat has", () =>
     expect(request.tools.map((tool) => tool.name)).toContain("automation_create")
     expect(JSON.stringify(request.messages)).toContain("`automation_create`")
     expect(JSON.stringify(request.messages)).not.toContain("tools.automation")
+  }),
+)
+
+it.live("a scheduled run follows the project's web access", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    const offered: boolean[] = []
+    for (const [index, web] of [undefined, true, false].entries()) {
+      yield* room.select(["Notes.txt"], web)
+      yield* room.automations.runNow(automation.id)
+      yield* room.settled(index + 1)
+      const request = (yield* room.requests).findLast((request) => request.model.id === "build")
+      const tools = request?.tools.map((tool) => tool.name) ?? []
+      expect(tools).toContain("automation_create")
+      offered.push(tools.includes("webfetch"))
+    }
+    expect(offered).toEqual([false, true, false])
   }),
 )
 

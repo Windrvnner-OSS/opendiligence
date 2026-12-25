@@ -608,7 +608,18 @@ export type ExperimentalSessionCitationOperation<E = never> = (
 
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: Session.ID; readonly saveID: string }
 export type ExperimentalSessionRestoreWorkbookOutput = {
-  readonly status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+  readonly status:
+    | "restored"
+    | "changed"
+    | "locked"
+    | "stale"
+    | "readonly"
+    | "full"
+    | "missing"
+    | "backup"
+    | "unchanged"
+    | "unavailable"
+    | "uncertain"
 }
 export type ExperimentalSessionRestoreWorkbookOperation<E = never> = (
   input: ExperimentalSessionRestoreWorkbookInput,
@@ -2108,6 +2119,7 @@ export type ProjectUpdateInput = {
                   }
                 | null
                 | undefined
+              readonly web?: boolean | undefined
             }
           | undefined
       }
@@ -2117,7 +2129,7 @@ export type ProjectUpdateInput = {
   readonly icon?: Project.Icon | undefined
   readonly commands?: Project.Commands | undefined
 }
-export type ProjectUpdateOutput = Project.Info
+export type ProjectUpdateOutput = Project.UpdateResult
 export type ProjectUpdateOperation<E = never> = (input: ProjectUpdateInput) => Effect.Effect<ProjectUpdateOutput, E>
 
 export interface ProjectApi<E = never> {
