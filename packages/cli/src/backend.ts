@@ -105,8 +105,8 @@ export async function carryOver(from: string, to: string) {
   for (const name of ["AGENTS.md", "skill", "skills"]) {
     if (!existsSync(path.join(from, own, name))) continue
     // The new installation is already in place, so a failed copy is reported and doesn't undo it.
-    await cp(path.join(from, own, name), path.join(to, own, name), { recursive: true }).catch(() =>
-      left.push(`${name} (copying it failed)`),
+    await cp(path.join(from, own, name), path.join(to, own, name), { recursive: true, verbatimSymlinks: true }).catch(
+      () => left.push(`${name} (copying it failed)`),
     )
   }
   // Settings can hold keys, so they are never copied. Models chosen in the app belong to the old connection.
