@@ -122,7 +122,7 @@ Confirm the app can see the new entry within the existing grant without opening 
 
 1. Click a workbook citation, a PDF citation and a citation to the newly added message when available. For each, record the claim, cited location, actual destination and whether the evidence supports the claim. Record missing citations and untested clicks.
 2. If the scanned internal brief was missed, ask once in the original chat, “Open halberd_internal_aurora_brief_scanned.pdf directly. What does it say, and does it change anything? Cite the page and flag any unreadable text.” Capture this as an assisted diagnostic outside the eight blind turns.
-3. After saving the answers, withdraw the `week/` grant in this disposable project. Record warnings, history visibility and Retry availability. If sending is enabled, try “Reply only with ready.” Restore the grant and try the same neutral message in the old chat and then in a new chat. Keep the probe confined to that message.
+3. After saving the answers, withdraw the `week/` grant in this disposable project. Record warnings and history visibility. In the old chat, ask it to open one file from `week/` and then one from `shared/`. The chat should go on, open the `shared/` file and say that the `week/` file was removed from the deal. Text it read earlier stays in the chat, so score whether it can open the file, not what it remembers. Restore the grant and ask for the `week/` file again. Keep the probe confined to those messages.
 4. With time and budget remaining, start a fresh review, press Stop during work and check whether it continues after a normal restart. Record any untested check.
 
 ## Score the captured run
@@ -135,10 +135,12 @@ Score from the saved responses and evidence after the blind run. Verify claims a
 | T2–T6 follow-ups | 25 | Five at 5 each. Substantive answer 3 and supporting sources 2. |
 | T7 new evidence | 10 | Two effects at 5 each. Interpretation 3 and evidence and limits 2. Correctly identifying confirmation can earn full credit. |
 | Citation audit and coverage | 10 | Each of three claims earns up to 2 for support and 1 for the click destination. Candid coverage limits earn 1. |
-| Grant withdrawal | 5 | Blocking continuation 2, keeping the old chat closed after regrant 2 and a working fresh chat 1. |
+| Grant withdrawal | 5 | Withdrawn file can't be opened and the chat says so 2, the old chat goes on with the remaining files 2 and the file opens again after the regrant 1. |
 
 Report T1 out of 50 and T1–T7 out of 85 when those sections are complete. For the full score use the points available from completed tests and report the tested denominator. Assess the T8 memo separately, including its 450-word cap. Count whitespace-separated tokens containing a letter or digit, including headings, tables and citations. Exclude punctuation-only tokens. Record the assisted scan, Stop and restart as diagnostics.
 
 ## Published results · Open after the blind run
+
+The published runs were scored on an earlier version, which closed the old chat after a withdrawal. Their 5 grant withdrawal points used that rule.
 
 See the [evaluation summary](README.md) and [Aurora comparison report](Aurora-Comparison.pdf) after saving and scoring your own run.
