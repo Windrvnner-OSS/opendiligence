@@ -31,6 +31,8 @@ pub(super) struct Paint {
     pub drop: Option<ChartLine>,
     /// From each stacked bar to the next.
     pub joined: Option<ChartLine>,
+    /// The table below the chart. The first series of the chart has it.
+    pub table: Option<DataTable>,
     /// The series is a trend line.
     pub trend: Option<Trend>,
     /// The legend leaves it out.
@@ -58,6 +60,7 @@ impl Paint {
                 Some(("high low", line)) => paint.high_low = Some(ChartLine::read(line)),
                 Some(("drop", line)) => paint.drop = Some(ChartLine::read(line)),
                 Some(("joined", line)) => paint.joined = Some(ChartLine::read(line)),
+                Some(("table", table)) => paint.table = DataTable::read(table),
                 Some(("trend", trend)) => paint.trend = Some(Trend::read(trend)),
                 _ => paint.unlisted = true,
             }
@@ -72,6 +75,8 @@ impl Paint {
                 .unwrap_or_default()
         };
         let marker = self.marker.as_ref().map(|fill| format!(";marker={fill}"));
+        let table = self.table.as_ref();
+        let table = table.map(|table| format!(";table={}", table.write()));
         let trend = self.trend.as_ref();
         let trend = trend.map(|trend| format!(";trend={}", trend.write()));
         let bar = |name: &str, bar: &Option<(String, ChartLine)>| {
@@ -80,7 +85,7 @@ impl Paint {
                 .unwrap_or_default()
         };
         format!(
-            "{}{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}{}",
             self.fill,
             line("line", &self.line),
             marker.unwrap_or_default(),
@@ -90,8 +95,63 @@ impl Paint {
             line("high low", &self.high_low),
             line("drop", &self.drop),
             line("joined", &self.joined),
+            table.unwrap_or_default(),
             trend.unwrap_or_default(),
             if self.unlisted { ";unlisted" } else { "" },
+        )
+    }
+}
+
+/// The table with the values of all series below a chart, and which of its lines it has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataTable {
+    pub across: bool,
+    pub upright: bool,
+    pub outline: bool,
+    /// The colours of the series stand beside their names.
+    pub keys: bool,
+    pub line: ChartLine,
+    pub text: ChartTextProperties,
+}
+
+impl DataTable {
+    fn read(table: &str) -> Option<Self> {
+        let mut parts = table.split('|');
+        let mut next = || parts.next();
+        Some(Self {
+            across: next()? == "true",
+            upright: next()? == "true",
+            outline: next()? == "true",
+            keys: next()? == "true",
+            line: ChartLine::read(next()?),
+            text: ChartTextProperties {
+                size_pt: next()?.parse().ok(),
+                bold: next()?.parse().ok(),
+                color: next().filter(|color| !color.is_empty()).map(str::to_owned),
+                font: next().filter(|font| !font.is_empty()).map(str::to_owned),
+                ..ChartTextProperties::default()
+            },
+        })
+    }
+
+    fn write(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.across,
+            self.upright,
+            self.outline,
+            self.keys,
+            self.line.write(),
+            self.text
+                .size_pt
+                .map(|size| size.to_string())
+                .unwrap_or_default(),
+            self.text
+                .bold
+                .map(|bold| bold.to_string())
+                .unwrap_or_default(),
+            self.text.color.as_deref().unwrap_or_default(),
+            self.text.font.as_deref().unwrap_or_default(),
         )
     }
 }

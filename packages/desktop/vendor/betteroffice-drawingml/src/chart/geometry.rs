@@ -1,6 +1,8 @@
 //! Format-neutral chart geometry: a chart plus a rectangle in, an ordered
 //! [`PlotOp`] stream out. Hosts translate the ops into their own primitives.
 
+mod table;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::GeometryPathCommand;
@@ -9,6 +11,7 @@ use crate::fmath;
 use super::model::{
     CLEAR, CONNECTED, ChartLine, ChartSpace, DISPLAY_UNIT, ErrorBars, LEVELS, Paint,
 };
+use table::TableFit;
 use xlsx_model::{CellValue, DateSystem};
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
@@ -1094,9 +1097,14 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         families[index].name_room = width / 2.0 / (outer_levels(family).len() + 1) as f64;
         families[index].suppress_category_labels |= axis_drawn;
     }
+    let table = TableFit::new(ops, &families, width);
+    let table_height = table.as_ref().map_or(0.0, |table| table.height);
+    for family in &mut families {
+        family.below_labels = table_height;
+    }
     // Every family on the primary axes hangs its labels off the one plot, so
     // each side takes the widest band any of them needs.
-    let bands = families
+    let mut bands = families
         .iter()
         .copied()
         .filter(|family| has_axes(family.chart_type))
@@ -1109,6 +1117,10 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             overhang: a.overhang.max(b.overhang),
         })
         .unwrap_or_else(|| axis_bands(ops, None, width, None).unwrap());
+    if let Some(table) = &table {
+        bands.left = bands.left.max(table.names_width + CHART_PAD);
+        bands.bottom += table.height;
+    }
     // The titles of upright value axes that are not turned lie side by side above the plot.
     let turned = ops.sink.turns_text();
     let flat_titles = families
@@ -1293,12 +1305,15 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             },
         );
     }
-    for family in families {
+    for &family in &families {
         if ops.exhausted() {
             break;
         }
         emit_family(ops, family, plot, region_x, region_y, region_w, region_h);
         emit_trends(ops, family, plot, (width, height));
+    }
+    if let Some(table) = table {
+        table.emit(ops, &families, plot);
     }
 
     if let Some(band) = legend {
@@ -1350,6 +1365,7 @@ fn plot_families<'a>(
                 name_room: f64::INFINITY,
                 trends: &[],
                 count: 0,
+                below_labels: 0.0,
             })
             .into_iter()
             .collect();
@@ -1391,6 +1407,7 @@ fn plot_families<'a>(
                 name_room: f64::INFINITY,
                 trends: &[],
                 count: 0,
+                below_labels: 0.0,
             }
         })
         .collect()
@@ -1539,6 +1556,10 @@ impl LabelFit {
             );
         }
         fit.every = labels_apart(&widths, slot, sampled);
+        // In a table, each has a cell.
+        if family.below_labels > 0.0 && widths.iter().all(|width| *width <= slot) {
+            fit.every = 1;
+        }
         fit.broken_height = added as f64 * style.font.size_px * LABEL_LINE_EM;
         fit
     }
@@ -2003,6 +2024,8 @@ struct PlotFamily<'a> {
     name_room: f64,
     /// The trend lines of its series.
     trends: &'a [SeriesView<'a>],
+    /// The height of the table below the names of the categories.
+    below_labels: f64,
     /// How many categories its axis has, also for other families.
     count: usize,
 }
@@ -4243,7 +4266,8 @@ fn emit_axes<S: PlotSink + ?Sized>(
     } else {
         LabelFit::new(ops, family, plot.w).lines + outer_levels(family).len()
     };
-    let below = below_plot(plot, below_labels, lines, tick_style);
+    let mut below = below_plot(plot, below_labels, lines, tick_style);
+    below.1 += family.below_labels;
     emit_outer_levels(ops, family, plot, &category_style);
     let (value_title, category_title) = if transposed {
         (below, left_of_plot(plot))

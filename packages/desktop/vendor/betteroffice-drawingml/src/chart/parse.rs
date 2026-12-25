@@ -6,11 +6,11 @@ use std::collections::HashSet;
 
 use xlsx_model::DateSystem;
 
-use super::geometry::{format_as_cell, plot_fill_color, plot_fill_from_model};
+use super::geometry::{CHART_AXIS_COLOR, format_as_cell, plot_fill_color, plot_fill_from_model};
 use super::model::{
     CLEAR, CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
     ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel,
-    ChartSeries, ChartSpace, ChartTextProperties, DISPLAY_UNIT, LEVELS, Paint,
+    ChartSeries, ChartSpace, ChartTextProperties, DISPLAY_UNIT, DataTable, LEVELS, Paint,
 };
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
@@ -172,7 +172,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
             line: None,
         })
         .collect::<Vec<_>>();
-    let axis_list = plot_area
+    let mut axis_list = plot_area
         .child_elements()
         .filter(|child| matches!(child.local_name(), "catAx" | "dateAx" | "valAx" | "serAx"))
         .take(MAX_AXES)
@@ -196,6 +196,22 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         errors.push(bars);
     }
     unlist(chart_space, &chart_elements, &mut plot_groups);
+    let table = child(plot_area, "dTable").map(parse_data_table);
+    if let Some(first) = plot_groups[0]
+        .series
+        .first_mut()
+        .filter(|_| table.is_some())
+    {
+        first.color = Paint {
+            table,
+            ..Paint::read(&first.color)
+        }
+        .write();
+        // The points stand over their cells, not on the lines between them.
+        for axis in &mut axis_list {
+            axis.cross_between = None;
+        }
+    }
     for (group, bars) in plot_groups.iter_mut().zip(&errors) {
         for (series, bars) in group.series.iter_mut().zip(bars) {
             series.color += bars;
@@ -1310,6 +1326,24 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
         up_down_bars: child(chart, "upDownBars").is_some(),
         marker: flag(chart, "marker"),
         data_labels: parse_data_labels(child(chart, "dLbls"), budget),
+    }
+}
+
+fn parse_data_table<E: ChartXml>(table: &E) -> DataTable {
+    let shown = |name: &str| {
+        child(table, name).is_some_and(|set| !matches!(val_attr(Some(set)), Some("0" | "false")))
+    };
+    let line = parse_line(child(table, "spPr")).unwrap_or_default();
+    DataTable {
+        across: shown("showHorzBorder"),
+        upright: shown("showVertBorder"),
+        outline: shown("showOutline"),
+        keys: shown("showKeys"),
+        line: ChartLine {
+            color: line.color.or_else(|| Some(CHART_AXIS_COLOR.to_owned())),
+            ..line
+        },
+        text: parse_text_properties(child(table, "txPr")).unwrap_or_default(),
     }
 }
 
