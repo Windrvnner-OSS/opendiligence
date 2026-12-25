@@ -114,7 +114,6 @@ impl Feature<App> for McpFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&MCP);
-        if crate::dirs::installed() { return; }
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "mcp.toggle",

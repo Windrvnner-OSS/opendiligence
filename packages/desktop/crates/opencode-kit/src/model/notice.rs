@@ -82,7 +82,8 @@ pub enum NoticeKind {
     /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
     Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
     Text(String),
-    /// An automation asked for what follows. It starts work of its own, as the user's message does.
+    /// An automation asked for what follows. It starts work of its own, as the user's message does. Also says which MCP
+    /// servers aren't connected (`packages/core/src/plugin/mcp-notice.ts`), which must not fold away with the work.
     Automation(String),
     /// The run ended (an `idle` message): never shown, it closes the turn whose changed files
     /// Changed files lists.
@@ -244,6 +245,9 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
             let source = m["metadata"]["source"].as_str();
             if source == Some("automation") {
                 return Some(NoticeKind::Automation(description.unwrap_or("Automation").to_owned()));
+            }
+            if m["metadata"]["mcp"].is_object() {
+                return description.map(|d| NoticeKind::Automation(d.to_owned()));
             }
             let is_subagent = source == Some("subagent")
                 || (source.is_none() && matches!(&bg, Some(b) if b.kind == super::BackgroundResultKind::Subagent));

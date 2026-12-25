@@ -156,8 +156,8 @@ pub enum ExtensionsTab {
 }
 
 impl ExtensionsTab {
-    /// The installed app has the user's own skills, but no plugins or MCP servers.
+    /// The installed app has the user's own MCP servers and skills, but no plugins.
     pub(crate) fn available(self) -> bool {
-        cfg!(target_arch = "wasm32") || self == Self::Skills
+        cfg!(target_arch = "wasm32") || self != Self::Plugins
     }
 }

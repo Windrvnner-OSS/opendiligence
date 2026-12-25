@@ -24,6 +24,7 @@ impl App {
                 | "shell-select.updated"
                 | "instruction-discovery.updated"
                 | "env_secret.updated"
+                | "mcp.status.changed"
         ) {
             return false;
         }
@@ -104,6 +105,14 @@ impl App {
         }
         if matches!(ty, "config.updated" | "instruction-discovery.updated") {
             crate::settings::pages::own_files::load(self);
+        }
+        if ty == "mcp.status.changed" {
+            // `packages/client/src/solid/data.ts:1686`: only lists that were read. `""` is the server's own
+            // folder, which the installed app doesn't keep (`start_location`).
+            let own = server_dir.is_none() || loc == server_dir.as_deref();
+            for dir in loc.into_iter().chain(own.then_some("")) {
+                if self.mcp_servers(dir).is_some() { self.sync_mcp(dir); }
+            }
         }
         if ty == "env_secret.updated" {
             crate::settings::pages::secrets::on_updated(self);

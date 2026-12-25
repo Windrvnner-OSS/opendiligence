@@ -69,6 +69,7 @@ pub fn section<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let about = col()
         .gap(8.0)
         .child(line("Put an AGENTS.md file with your standing instructions in this folder. Every chat follows it. Your other OpenCode settings go in opencode.json. They can't change the AI provider."))
+        .child(line("MCP servers go under mcp in opencode.json. A local server starts in this folder, not in the deal folder. The assistant can use every tool of a server without asking you first."))
         .children(own.followed.iter().map(|path| line(&format!("Following {path}")).color(p.text)))
         .children(own.problems.iter().map(|problem| line(problem).color(p.danger)));
     let row = setting_with(p, "settings-own-files", "Your instructions and settings", about, folder_button(s, p)?, false);

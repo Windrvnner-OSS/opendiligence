@@ -67,10 +67,8 @@ pub fn load(s: &mut dyn SettingsHost) {
         let _ = plugin_update::step(&mut st.updates, UpdateEvent::ServerChanged { unsupported });
     }
     st.active_dir = active_dir.clone();
-    if ExtensionsTab::Mcps.available() {
-        s.sync_mcp("");
-    }
-    if let Some(dir) = active_dir.as_deref().filter(|d| !d.is_empty() && ExtensionsTab::Mcps.available()) {
+    s.sync_mcp("");
+    if let Some(dir) = active_dir.as_deref().filter(|d| !d.is_empty()) {
         s.sync_mcp(dir);
     }
     s.sync_catalogs(active_dir.as_deref());
@@ -189,7 +187,10 @@ fn extensions_page_frame(p: &Pal, switcher: Option<El>, tabs_el: El, link: El, c
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let tab = Some(s.settings_pages().tab).filter(|tab| tab.available()).unwrap_or(ExtensionsTab::Skills);
     let (link, content) = match tab {
-        ExtensionsTab::Mcps => (manage(p), mcps::<H>(s, p)),
+        ExtensionsTab::Mcps => (
+            row().gap(12.0).center_y().child(manage(p)).children(super::own_files::folder_button(s, p)),
+            mcps::<H>(s, p),
+        ),
         ExtensionsTab::Plugins => (plugins_header_actions::<H>(s, p), plugins_body::<H>(s, p)),
         ExtensionsTab::Skills => (
             row().gap(12.0).center_y().child(skills_link::<H>(p, LINE)).children(super::own_files::folder_button(s, p)),
@@ -306,7 +307,12 @@ fn mcps<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
         let (dot, name_el, badge, trailing) = mcp_row_parts(s, p, dir, &st.sources, "settings-mcp", m, NAME, true);
         extension_row(p, format!("settings-mcp-{}", m.name), dot, name_el, badge, Some(trailing), k + 1 == n)
     }).collect();
-    finish_with_sources::<H>(p, "settings-mcps", rows, st.sources.failed())
+    let mut out = finish_with_sources::<H>(p, "settings-mcps", rows, st.sources.failed());
+    // `connect` and `disconnect` reach one project's servers and aren't saved.
+    if n > 0 && cfg!(not(target_arch = "wasm32")) {
+        out.push(text("A switch changes only the open project, and only for now. To turn a server off everywhere, set \"disabled\": true for it in opencode.json.").font(BODY).color(p.muted).wrap());
+    }
+    out
 }
 
 #[inline(never)]
