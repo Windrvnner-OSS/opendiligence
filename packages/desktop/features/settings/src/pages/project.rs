@@ -6,6 +6,7 @@
 //! startup script; a save that fails says so under its field with Retry.
 
 pub mod access;
+pub mod allowed;
 mod avatar;
 mod menu;
 pub mod qa_dialog;
@@ -62,7 +63,7 @@ pub enum Field {
     Startup,
     Access,
     Web,
-    /// The Q&A log, with the number of the dialog that saves it.
+    /// The Q&A logs, with the number of the dialog that saves them.
     Workbook(Option<u64>),
 }
 
@@ -88,6 +89,7 @@ pub struct State {
     pub missing: bool,
     pub access: access::Access,
     access_filter: access::Filter,
+    pub allowed: allowed::Allowed,
     workbook: workbook::Draft,
     qa_dialog: qa_dialog::Dialog,
     pub extensions: super::project_extensions::State,
@@ -123,6 +125,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.failed.clear();
         st.missing = false;
         st.access_filter = access::Filter::default();
+        st.allowed = allowed::Allowed::default();
         st.workbook = workbook::Draft::default();
     }
     let access = &mut s.settings_pages_mut().project.access;
@@ -136,7 +139,11 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
             }
         }
         Tab::Extensions => super::project_extensions::load(s, dir),
-        Tab::General => {}
+        Tab::General => {
+            if cfg!(not(target_arch = "wasm32")) && !dir.is_empty() {
+                allowed::load(s);
+            }
+        }
     }
 }
 
@@ -210,6 +217,7 @@ struct ProjectPageSlots {
     color_picker: Option<El>,
     auto_accept: El,
     access: El,
+    allowed: Option<El>,
     startup: Option<El>,
 }
 
@@ -235,6 +243,9 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
         rows.insert(0, access);
     } else {
         rows.push(access);
+    }
+    if let Some(allowed) = slots.allowed {
+        rows.push(("settings-project-allowed", allowed));
     }
     if let Some(startup) = slots.startup {
         rows.push(("settings-project-startup", startup));
@@ -279,6 +290,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
             icon_btn: avatar::icon_button(s, p, x),
             color_picker: x.icon.override_url.is_empty().then(|| avatar::colors::<H>(p, x)),
             access: access::view(s, p, x),
+            allowed: allowed::view(s, p),
             auto_accept: auto_accept(s, p, x),
             startup: Page::Worktrees.available().then(|| startup(s, p)),
         },

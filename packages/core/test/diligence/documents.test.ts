@@ -101,7 +101,7 @@ function workbook(
   return zip([
     [
       "[Content_Types].xml",
-      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${each((i, _, kind) => `<Override PartName="/xl/${kind}s/sheet${i}.xml" ContentType="${type}.${kind}+xml"/>`)}</Types>`,
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/>${each((i, _, kind) => `<Override PartName="/xl/${kind}s/sheet${i}.xml" ContentType="${type}.${kind}+xml"/>`)}</Types>`,
     ],
     [
       "_rels/.rels",
@@ -1762,12 +1762,13 @@ const recalculate = (
   sheets: Parameters<typeof workbook>[0],
   scenarios: ReadonlyArray<ReadonlyArray<readonly [string, string | number | boolean]>>,
   outputs: ReadonlyArray<string>,
+  names?: string,
 ) =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make("/Model.xlsx")
-    const bytes = workbook(sheets)
+    const bytes = workbook(sheets, names)
     yield* files.write(file, bytes)
     const { output } = yield* Documents.read(proc, files, file, "Model.xlsx", {}).pipe(
       Effect.provideService(Documents.Recalculation, [scenarios, outputs]),
@@ -1893,6 +1894,390 @@ office("names what the engine cannot calculate and gives no figures for it", () 
     ])
     expect(result.notCalculated.count).toBe(4)
     expect(result.scenarios[0].results).toEqual({ "Model!D1": 10 })
+  }),
+)
+
+// Formulas that the engine reads differently from Excel. The app writes them out before it calculates.
+const label = (cell: string, text: string) => `<c r="${cell}" t="inlineStr"><is><t>${text}</t></is></c>`
+const names = ["apple", "banana", "cherry", "date", "elder"]
+const columns = ["A", "B", "C", "D", "E"]
+const tables = [
+  row(
+    1,
+    ...columns.map((at, i) => number(`${at}1`, (i + 1) * 10)),
+    number("I1", 10),
+    number("J1", 1.5),
+    label("K1", "apple"),
+    number("L1", 50),
+  ),
+  row(
+    2,
+    ...columns.map((at, i) => number(`${at}2`, i + 1.5)),
+    number("I2", 20),
+    number("J2", 2.5),
+    label("K2", "banana"),
+    number("L2", 40),
+  ),
+  row(
+    3,
+    ...columns.map((at, i) => number(`${at}3`, 50 - i * 10)),
+    number("I3", 30),
+    number("J3", 3.5),
+    label("K3", "cherry"),
+    number("L3", 30),
+  ),
+  row(
+    4,
+    ...columns.map((at, i) => label(`${at}4`, names[i]!)),
+    number("I4", 40),
+    number("J4", 4.5),
+    label("K4", "date"),
+    number("L4", 20),
+  ),
+  row(
+    5,
+    ...columns.map((at, i) => number(`${at}5`, [20, 20, 30, 30, 20][i]!)),
+    number("I5", 50),
+    number("J5", 5.5),
+    label("K5", "elder"),
+    number("L5", 10),
+  ),
+  row(
+    20,
+    number("B20", 20),
+    label("C20", "banana"),
+    number("D20", 3),
+    number("E20", 1),
+    label("F20", "$1,520.50"),
+    label("G20", "one, two"),
+    formula("H20", "B20*1", 20),
+  ),
+  row(21, formula("H21", "B20*1", 20)),
+].join("")
+const definitions =
+  '<definedName name="PICK">INDEX(Data!$A$1:$E$1,0,Data!$D$20)</definedName><definedName name="FIND_B">MATCH("b*",Data!$K$1:$K$5,0)</definedName><definedName name="Odd?">INDEX(Data!$A$1:$E$1,0,2)</definedName>'
+const escaped = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+// Each formula, what Excel saved at B20 = 20 and C20 = "banana", and its results after a change to 25, 5, "c*" and "?a*".
+const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]> = [
+  ["XLOOKUP(B20,A1:E1,A2:E2,)", 2.5, "#N/A", "#N/A", 2.5, 2.5],
+  ["XLOOKUP(B20,A1:E1,A2:E2,,-1)", 2.5, 2.5, "#N/A", 2.5, 2.5],
+  ["XLOOKUP(B20,A1:E1,A2:E2,,1)", 2.5, 3.5, 1.5, 2.5, 2.5],
+  ["B20*_xlfn.XLOOKUP(B20,I1:I9,J1:J9,,-1)", 50, 62.5, "#N/A", 50, 50],
+  ['XLOOKUP(B20,A1:E1,A2:E2,"none",-1,-1)', 2.5, 2.5, "none", 2.5, 2.5],
+  ["XLOOKUP(B20,A1:E1,A2:E2,0,E20)", 2.5, 3.5, 1.5, 2.5, 2.5],
+  ["XLOOKUP(B20,A3:E3,A2:E2,0,1,-2)", 4.5, 3.5, 5.5, 4.5, 4.5],
+  ["XLOOKUP(20,A5:E5,A1:E1,0,0,-1)", 50, 50, 50, 50, 50],
+  ['XLOOKUP(C20,A4:E4,A1:E1,"none",2)', 20, 20, 20, 30, 20],
+  ["MATCH(C20,A4:E4,0)", 2, 2, 2, 3, 2],
+  ['MATCH("*",A1:A9,0)', 4, 4, 4, 4, 4],
+  ["XMATCH(C20,K:K,2)", 2, 2, 2, 3, 2],
+  ["VLOOKUP(C20,K1:L5,2,FALSE)", 40, 40, 40, 30, 40],
+  ["VLOOKUP(C20,CHOOSE({1,2},K1:K5,J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["VLOOKUP(C20,IF({1,0},K1:K5,J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["VLOOKUP(B20,_xlfn.HSTACK(I1:I5,J1:L5),4,FALSE)", 40, "#N/A", "#N/A", 40, 40],
+  ["SUM(IF({1,0},I1:I5,J1:J5))", 167.5, 167.5, 167.5, 167.5, 167.5],
+  ["HLOOKUP(C20,A4:E5,2,0)", 20, 20, 20, 30, 20],
+  ['IF(B20*1.1=27.5,"OK","Error")', "Error", "OK", "Error", "Error", "Error"],
+  ["B20*1.1>27.5", false, false, false, false, false],
+  ["SUMPRODUCT((I1:I5/10*1.1=3.3)*J1:J5)", 3.5, 3.5, 3.5, 3.5, 3.5],
+  ["AVERAGE(B20,,20)", 40 / 3, 15, 25 / 3, 40 / 3, 40 / 3],
+  ["MIN(B20,)", 0, 0, 0, 0, 0],
+  ["INDEX(A1:E1,0,D20)+INDEX(I1:I5,D20,0)", 60, 60, 60, 60, 60],
+  ["SUM(CHOOSE({1,2},A1,B20))", 30, 35, 15, 30, 30],
+  ["SUM(CHOOSE(IF(B20>20,2,1),A1:E1,A2:E2))", 150, 17.5, 150, 150, 150],
+  ["INDEX(SORTBY(A4:E4,A3:E3),1)", "elder", "elder", "elder", "elder", "elder"],
+  ['VALUE("1,520")+B20', 1540, 1545, 1525, 1540, 1540],
+  // Microsoft's example: https://support.microsoft.com/en-us/office/value-function-257d0108-07dc-437d-ae1c-bc2d3953d8c2
+  ['VALUE("$1,000")', 1000, 1000, 1000, 1000, 1000],
+  ['VALUE("1$2")', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  // F20 holds the text $1,520.50, and G20 one, two.
+  ['F20*2+"1,000"', 4041, 4041, 4041, 4041, 4041],
+  ["-F20", -1520.5, -1520.5, -1520.5, -1520.5, -1520.5],
+  ["G20*2", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  ['SEARCH("n*n",A4&B4)', 8, 8, 8, 8, 8],
+  ['IF(ISNUMBER(SEARCH("b*n",B4)),"yes","no")', "yes", "yes", "yes", "yes", "yes"],
+  ['SEARCH("b*x",B4)', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  ['SEARCH("*"&B4&"*","a banana")', 1, 1, 1, 1, 1],
+  ['SEARCH("a*n",B4,3)', 4, 4, 4, 4, 4],
+  ['SEARCH("~*","2*3")', 2, 2, 2, 2, 2],
+  ['SEARCH("*",B4,2)', 2, 2, 2, 2, 2],
+  ['SEARCH("*",1/0)', "#DIV/0!", "#DIV/0!", "#DIV/0!", "#DIV/0!", "#DIV/0!"],
+  ['SEARCH("*",B4,9)', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  ['SEARCH("n?n",B4)', 3, 3, 3, 3, 3],
+  ['SEARCH("a?a",B4,3)', 4, 4, 4, 4, 4],
+  ['SEARCH("?",B4,9)', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  ['SUMPRODUCT(ISNUMBER(SEARCH("a*e",K1:K5))*L1:L5)', 70, 70, 70, 70, 70],
+  // Both the texts to find and those to look in are several cells.
+  ["SUMPRODUCT(ISNUMBER(SEARCH(C20:D20,K1:K5))*L1:L5)", 40, 40, 40, 30, 60],
+  ["ROUND(F20,0)", 1521, 1521, 1521, 1521, 1521],
+  ['TEXT(F20,"0,000.0")', "1,520.5", "1,520.5", "1,520.5", "1,520.5", "1,520.5"],
+  ["VLOOKUP(C20,CHOOSE({1,2},K1:K5,I1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["SUM(IF(B20>20,CHOOSE(B20-23,A1:E1,A2:E2)))", 0, 17.5, 0, 0, 0],
+  // Of a choice among ranges, functions get the whole range, and an error if it fails.
+  ["SUM(IFNA(CHOOSE(IF(B20>20,NA(),2),A1:E1,A2:E2),0))", 17.5, 0, 17.5, 17.5, 17.5],
+  ["SUM(IFERROR(CHOOSE(B20-19,A1:E1,A2:E2),7))", 150, 7, 7, 150, 150],
+  ["SUMPRODUCT(--ISERROR(CHOOSE(B20-19,A1:E1,A2:E2)))", 0, 1, 1, 0, 0],
+  ["COUNT(CHOOSE(B20-19,A1:E1,A2:E2))", 5, 0, 0, 5, 5],
+  ["COUNTA(CHOOSE(B20-19,A1:E1,A2:D2))", 5, 1, 1, 5, 5],
+  ["SUM(CHOOSE(B20-19,A1:E1,A2:E2))", 150, "#VALUE!", "#VALUE!", 150, 150],
+  ["SUMPRODUCT(CHOOSE(IF(B20>20,2,1),A1:E1,A2:E2)*A3:E3)", 3500, 425, 3500, 3500, 3500],
+  ["SUM(CHOOSE(IF(B20>20,2,1),A1:E1*2,A2:B2*2))", 300, 8, 300, 300, 300],
+  ["SUM(CHOOSE(INDEX(A1:E1,2)/10,A1:E1,A2:E2))*B20", 350, 437.5, 87.5, 350, 350],
+  [
+    "_xlfn.LET(_xlpm.n,B20-18,_xlpm.x,CHOOSE(_xlpm.n,A1:E1,A2:E2),SUM(_xlpm.x))",
+    17.5,
+    "#VALUE!",
+    "#VALUE!",
+    17.5,
+    17.5,
+  ],
+  ["IFERROR(INDEX(IF(B20>20,A1:E1,A2:E2),3),0)", 3.5, 30, 3.5, 3.5, 3.5],
+  ["VLOOKUP(C20,IF(SUM(A1:E1)>B20,K1:L5,I1:J5),2,FALSE)", 40, 40, 40, 30, 40],
+  ['SUMIF(IF(B20>20,K1:K5,K2:K6),"b*",IF(B20>20,I1:I5,J1:J5))', 1.5, 20, 1.5, 1.5, 1.5],
+  ["SUM(OFFSET(CHOOSE(IF(B20>20,2,1),A1,A2),0,0,1,D20))", 60, 7.5, 60, 60, 60],
+  ["SUM(A1:IF(B20>20,E1,C1))", 60, 150, 60, 60, 60],
+  // Each value of a list picks its own.
+  ["SUMPRODUCT(CHOOSE((A1:E1>B20)+1,A1:E1,A2:E2))", 43.5, 43.5, 17.5, 43.5, 43.5],
+  ["SUMPRODUCT(CHOOSE(A5:E5/10-1,B20,C1))", 120, 135, 75, 120, 120],
+  ['SUM(IF(K1:K5="cherry",I1:J5))+B20', 53.5, 58.5, 38.5, 53.5, 53.5],
+  ["SUM(IF(A1:E1>B20,A1:E3,0))", 193.5, 193.5, 317.5, 193.5, 193.5],
+  ['SUM(IF(K1:K5="cherry",I1:J5/(K1:K5="cherry"),0))', 33.5, 33.5, 33.5, 33.5, 33.5],
+  // The range is wider than the tests, but shorter.
+  ['COUNT(IF(K1:K3<>"cherry",I1:J2,0))', 6, 6, 6, 6, 6],
+  ['SUM(IFERROR(IF(K1:K3<>"cherry",I1:J2,B20),0))', 74, 84, 44, 74, 74],
+  ['SUM(IFERROR(IF(K1:K3<>"cherry",OFFSET(I1,0,0,2,2),B20),0))', 74, 84, 44, 74, 74],
+  ["SUMPRODUCT(--(H20:H21>=A1:B2*1))", 4, 4, 2, 4, 4],
+  // A list of places or keys gives a result for each.
+  ["SUM(VLOOKUP(C20,K1:L5,{1,2,2},FALSE))", 80, 80, 80, 60, 80],
+  ["SUM(HLOOKUP(C20,A4:E5,{2;2},FALSE))", 40, 40, 40, 60, 40],
+  ["SUM(VLOOKUP(I1:I2,I1:L5,{1,2},FALSE))+B20", 54, 59, 39, 54, 54],
+  ["SUM(IFERROR(VLOOKUP(10,I1:J5,{1,3},FALSE),0))+B20", 30, 35, 15, 30, 30],
+  ["SUM(VLOOKUP(C20,CHOOSE({1,2,3},K1:K5,J1:J5,I1:I5),{2,3},FALSE))", 22.5, 22.5, 22.5, 33.5, 22.5],
+  ["SUM(VLOOKUP(K1:K2,CHOOSE({1,2},K1:K5,L1:L5),2,FALSE))+B20", 110, 115, 95, 110, 110],
+  ["SUM(LOOKUP({10,30},A1:E1,A2:E2))*B20", 100, 125, 25, 100, 100],
+  ["SUM(LOOKUP({10,30},A1:E2))*B20", 100, 125, 25, 100, 100],
+  ['SUM(MATCH({"a*",20},A1:A5,0))+B20', 29, 34, 14, 29, 29],
+  ['SUM(MATCH({"?ate","b*"},K1:K5,0))+B20', 26, 31, 11, 26, 26],
+  ['SUM(_xlfn.SWITCH(C20,"banana",A1:E1,"c*",A2:E2))', 150, 150, 150, 17.5, "#N/A"],
+  // A list picks cell by cell, whatever its shape, and one cell counts for the whole column.
+  ["SUM(CHOOSE({1;2},I1:I2,J1:J2))*B20", 250, 312.5, 62.5, 250, 250],
+  ["SUM(IF({1;0},I1:I2,J1:J2))*B20", 250, 312.5, 62.5, 250, 250],
+  ["SUM(CHOOSE({1;2},A1:C1,A2:C2))", 67.5, 67.5, 67.5, 67.5, 67.5],
+  ["SUM(CHOOSE({1,2;2,1},A1:B2,A2:B3))", 65, 65, 65, 65, 65],
+  ["SUM(IF({1,0;0,1},A1:B2,A2:B3))", 65, 65, 65, 65, 65],
+  ["SUM(CHOOSE({1,2;2,2},A1,B20))", 70, 85, 25, 70, 70],
+  ["SUM(CHOOSE({1,2},B20,J1:J5))", 117.5, 142.5, 42.5, 117.5, 117.5],
+  ["SUM(CHOOSE({1,2},I1:I5*2,J1:J5))", 317.5, 317.5, 317.5, 317.5, 317.5],
+  ["SUM(CHOOSE({1,2},ROUND(A1:B2,0),A2:B3))", 54.5, 54.5, 54.5, 54.5, 54.5],
+  ["SUM(CHOOSE({1,2},{1,2;3,4},A2:B3))*B20", 930, 1162.5, 232.5, 930, 930],
+  ["SUM(IF({1,0},I1:I5,))+B20", 170, 175, 155, 170, 170],
+  ['VLOOKUP("x"&C20,CHOOSE({1,2},"x"&K1:K5,J1:J5),2,FALSE)', 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["VLOOKUP(C20,CHOOSE({1,2},TRIM(K1:K5),J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["VLOOKUP(C20,CHOOSE({1,2},INDEX(K1:L5,0,1),J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ['MATCH(C20&"?0",K1:K5&L1:L5,0)', 2, 2, 2, 3, 2],
+  // PICK is INDEX(Data!$A$1:$E$1,0,Data!$D$20) and FIND_B is MATCH("b*",Data!$K$1:$K$5,0).
+  ["PICK+B20", 50, 55, 35, 50, 50],
+  ["FIND_B", 2, 2, 2, 2, 2],
+  // A name in LET hides the one of the workbook.
+  ["_xlfn.LET(_xlpm.PICK,B20,_xlpm.PICK+1)", 21, 26, 6, 21, 21],
+  ['TEXT(B20*1000000,"$#,##0.0,,")&"m"', "$20.0m", "$25.0m", "$5.0m", "$20.0m", "$20.0m"],
+  // Two formulas that read their own column of a row, here B.
+  ["IF(XLOOKUP(B20,A1:E1,A2:E2,,1)>3,A1:E1,0)", 0, 20, 0, 0, 0],
+  ["IF(ISNUMBER(SEARCH(C20,B4)),A1:E1,0)", 20, 20, 20, 0, 20],
+]
+const value = (cell: string, text: string, saved: number | string | boolean) =>
+  typeof saved === "string" && saved.startsWith("#")
+    ? `<c r="${cell}" t="e"><f>${escaped(text)}</f><v>${saved}</v></c>`
+    : typeof saved === "boolean"
+      ? `<c r="${cell}" t="b"><f>${escaped(text)}</f><v>${Number(saved)}</v></c>`
+      : formula(cell, escaped(text), saved)
+const misreadAt = (index: number) => `B${index + 30}`
+
+office("calculates scenarios of formulas that the engine reads differently from Excel", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      [["Data", tables + misread.map(([text, saved], i) => row(i + 30, value(misreadAt(i), text, saved!))).join("")]],
+      [[["Data!B20", 25]], [["Data!B20", 5]], [["Data!C20", "c*"]], [["Data!C20", "?a*"]]],
+      misread.map((_, i) => `Data!${misreadAt(i)}`),
+      definitions,
+    )
+    expect(result.different.cells).toEqual([])
+    expect(result.notCalculated.count).toBe(0)
+    result.scenarios.forEach((scenario: { results: Record<string, unknown> }, index: number) =>
+      misread.forEach(([text, ...expected], i) => {
+        const want = expected[index + 1]!
+        const got = scenario.results[`Data!${misreadAt(i)}`]
+        expect([
+          text,
+          index,
+          typeof got === "number" && typeof want === "number" ? Math.abs(got - want) < 1e-9 || got : got,
+        ]).toEqual([text, index, typeof want === "number" ? true : want])
+      }),
+    )
+  }),
+)
+
+office("gives 0 for a formula that ends by subtracting nearly the same amount, as Excel does", () =>
+  Effect.gen(function* () {
+    // The third is Microsoft's example, and brackets turn this off: https://learn.microsoft.com/en-us/troubleshoot/microsoft-365-apps/excel/floating-point-arithmetic-inaccurate-result
+    const formulas = [
+      ["B1*1.1-27.5", -5.5, 0],
+      ['IF(B2=0,"OK","Error")', "Error", "OK"],
+      ["1.333+1.225-1.333-1.225", 0, 0],
+      ["(1.333+1.225-1.333-1.225)", -2.220446049250313e-16, -2.220446049250313e-16],
+      // Not near enough.
+      ["(28.552-27.399)-(27.399-26.246)", -3.552713678800501e-15, -3.552713678800501e-15],
+    ] as const
+    const result = yield* recalculate(
+      [
+        [
+          "Data",
+          row(1, number("B1", 20)) +
+            formulas.map(([text, saved], i) => row(i + 2, value(`B${i + 2}`, text, saved))).join(""),
+        ],
+      ],
+      [[["Data!B1", 25]]],
+      ["Data!B2:B6"],
+    )
+    expect(Object.values(result.scenarios[0].results)).toEqual(formulas.map(([, , expected]) => expected))
+  }),
+)
+
+office("shows what Excel would calculate, with the formula from the file, in a workbook without results", () =>
+  Effect.gen(function* () {
+    // As openpyxl writes it: no formula has a result.
+    const rows = misread.map(([text], i) => row(i + 30, `<c r="${misreadAt(i)}"><f>${escaped(text)}</f></c>`))
+    const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]], definitions).pipe(
+      Effect.provideService(Documents.WorkbookNumbers, "full"),
+    )
+    expect(doc.notice).toContain(calculated)
+    misread.forEach(([text, saved], i) => {
+      const result = shown(doc, `Data!${misreadAt(i)}`)!
+      expect(result).toEndWith(` [formula =${text.replaceAll(/_xl(fn|pm)\./g, "")}; verify result]`)
+      const got = result.slice(0, result.indexOf(" ["))
+      if (typeof saved === "number") return expect(Number(got)).toBeCloseTo(saved, 9)
+      expect(got).toBe(String(saved).replace(/^(true|false)$/, (value) => value.toUpperCase()))
+    })
+  }),
+)
+
+office("reads a name inside another one from the sheet or workbook that it belongs to", () =>
+  Effect.gen(function* () {
+    // Two sheets have their own CASE and PICK. The workbook has a CASE too, and PLUS, which adds 1 to that one.
+    const own = (sheet: string, index: number) =>
+      `<definedName name="CASE" localSheetId="${index}">${sheet}!$D$2</definedName><definedName name="PICK" localSheetId="${index}">INDEX(${sheet}!$A$1:$C$1,0,CASE)</definedName>`
+    const names = `<definedName name="CASE">Other!$D$2</definedName><definedName name="PLUS">CASE+1</definedName>${own("One", 0)}${own("Two", 1)}`
+    const formulas = ["One!PICK", "Two!PICK", "PLUS"]
+    const rows = (first: number, chosen: number) =>
+      row(1, number("A1", first) + number("B1", first + 1) + number("C1", first + 2)) +
+      row(2, number("D2", chosen)) +
+      row(3, formulas.map((text, i) => `<c r="${"ABC"[i]}3"><f>${text}</f></c>`).join(""))
+    const doc = yield* extractWorkbook(
+      "model.xlsx",
+      [
+        ["One", rows(10, 3)],
+        ["Two", rows(20, 2)],
+        ["Other", rows(30, 1)],
+      ],
+      names,
+    )
+    ;["One", "Two", "Other"].forEach((sheet) =>
+      expect(["A3", "B3", "C3"].map((cell) => shown(doc, `${sheet}!${cell}`)?.split(" ")[0])).toEqual([
+        "12",
+        "21",
+        "2",
+      ]),
+    )
+  }),
+)
+
+office("reads a whole row as the cell in the formula's own column, but not in an array formula", () =>
+  Effect.gen(function* () {
+    const cases = [
+      ["SEARCH(C20,A4:E4)", 1],
+      ["IF(ISNUMBER(SEARCH(C20,A4:E4)),A1:E1,0)", 20],
+      ['IF(ISNUMBER(SEARCH("b*",A4:E4)),A1:E1,0)', 20],
+      ['IF(ISNUMBER(SEARCH("ap*",A4:E4)),A1:E1,0)', 0],
+      ['IF(SUM(--ISNUMBER(SEARCH("*an*",K1:K5)))=1,VLOOKUP(A4:E4,K1:L5,2,FALSE),0)', 40],
+      ['SUM(IF(ISNUMBER(SEARCH("*a*",A4:E4)),A1:E1,0))', 70, 't="array" ref="B35"'],
+    ] as const
+    const rows = cases.map(([text, , kind = ""], i) => row(i + 30, `<c r="B${i + 30}"><f ${kind}>${text}</f></c>`))
+    const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]])
+    expect(cases.map(([text], i) => [text, shown(doc, `Data!B${i + 30}`)?.split(" ")[0]])).toEqual(
+      cases.map(([text, value]) => [text, String(value)]),
+    )
+  }),
+)
+
+office("leaves out the prefixes that Excel saves with a formula, but not those in its texts", () =>
+  Effect.gen(function* () {
+    const text = 'IF(B1=1,"_xlfn.a",_xlfn.XLOOKUP(B1,B1:B2,C1:C2,,-1))'
+    const doc = yield* extractWorkbook("model.xlsx", [
+      ["Data", row(1, `<c r="A1"><f>${text}</f></c>`, number("B1", 1), number("C1", 2))],
+    ])
+    expect(shown(doc, "Data!A1")).toBe(`_xlfn.a [formula =${text.replace("_xlfn.X", "X")}; verify result]`)
+  }),
+)
+
+office("reads a workbook whose formula chains many comparisons", () =>
+  Effect.gen(function* () {
+    const cells = Array.from({ length: 40 }, (_, i) => `A${i + 1}`)
+    const rows = cells.map((cell, i) => row(i + 1, `<c r="${cell}"><f>${i}*1</f></c>`))
+    const chain = cells.join("=")
+    const doc = yield* extractWorkbook("model.xlsx", [
+      ["Data", `${rows.join("")}<row r="41"><c r="A41"><f>${chain}</f></c></row>`],
+    ])
+    // Written out for the engine it gets too long, which has to show.
+    expect(shown(doc, "Data!A41")).toBe(`#VALUE! [formula =${chain}; verify result]`)
+  }),
+)
+
+office("looks up a list of places in tables as large as those of a model", () =>
+  Effect.gen(function* () {
+    // Each cell of the data holds its row times 1000 and its column: 40 rows of 60 columns, the first 3 of 256, and column 1 to 3
+    // down to row 256.
+    const letters = (column: number): string =>
+      column > 26
+        ? letters(Math.floor((column - 1) / 26)) + letters(((column - 1) % 26) + 1)
+        : String.fromCharCode(64 + column)
+    const data = Array.from({ length: 256 }, (_, i) => {
+      const width = i < 3 ? 256 : i < 40 ? 60 : 3
+      return row(
+        i + 1,
+        ...Array.from({ length: width }, (_, j) => number(`${letters(j + 1)}${i + 1}`, (i + 1) * 1000 + j + 1)),
+      )
+    })
+    const table = "Data!$A$1:$BH$40"
+    const cases = [
+      [`SUM(VLOOKUP(3001,${table},{2,12},FALSE))`, 6014],
+      [`SUM(VLOOKUP(B1,${table},{2,12},FALSE))`, 6014],
+      [`SUM(VLOOKUP(3001,${table},{2,40},FALSE))`, 6042],
+      [`SUM(VLOOKUP(B1,${table},{2;40},FALSE))`, 6042],
+      [`SUM(VLOOKUP(3500,${table},{2,40}))`, 6042],
+      ["SUM(VLOOKUP(B1,Data!$A$1:$IV$3,{2,255},FALSE))", 6257],
+      ["VLOOKUP(B1,Data!$A$1:$IV$3,{255},FALSE)", 3255],
+      [`SUMPRODUCT(VLOOKUP(B1,${table},E1:F1,FALSE))`, 6042],
+      [`SUMPRODUCT(VLOOKUP(B1,${table},COLUMN(B1:M1),FALSE))`, 36090],
+      [`SUMPRODUCT(VLOOKUP(B1:B2,${table},{2,40},FALSE))`, 14084],
+      [`SUM(HLOOKUP(1002,${table},{2,12},FALSE))`, 14004],
+      [`SUM(HLOOKUP(C1,${table},{2,40},FALSE))`, 42004],
+      ["SUM(HLOOKUP(C1,Data!$A$1:$C$256,{2,255},FALSE))", 257004],
+      [`SUMPRODUCT(HLOOKUP(C1,${table},E1:F1,FALSE))`, 42004],
+      // A list of keys with places that the formula calculates gets too long here, which has to show.
+      [`SUMPRODUCT(VLOOKUP(B1:B2,${table},COLUMN(B1:M1),FALSE))`, "#VALUE!"],
+    ] as const
+    const given = [
+      row(1, number("B1", 3001), number("C1", 1002), number("E1", 2), number("F1", 40)),
+      row(2, number("B2", 4001)),
+      ...cases.map(([text], i) => row(i + 3, `<c r="A${i + 3}"><f>${text}</f></c>`)),
+    ]
+    const doc = yield* extractWorkbook("model.xlsx", [
+      ["Data", data.join("")],
+      ["Model", given.join("")],
+    ])
+    expect(cases.map(([text], i) => [text, shown(doc, `Model!A${i + 3}`)?.split(" ")[0]])).toEqual(
+      cases.map(([text, value]) => [text, String(value)]),
+    )
   }),
 )
 

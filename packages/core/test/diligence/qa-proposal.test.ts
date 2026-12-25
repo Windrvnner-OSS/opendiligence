@@ -176,9 +176,9 @@ test("the banker is told which formulas miss a new question", () => {
   // So does one without a heading of its own, as below a merged one.
   expect(add({ H3: 10 }, {}, reading).notes).toEqual([missed])
   // But not the column of another table beside the log.
-  const own = { columns: ["A", "F"], rows: [2, 4], totals: false } as const
+  const own = { columns: ["A", "F"], rows: [2, 4], totals: false, headings: true } as const
   expect(add({ H2: "Amount" }, {}, { ...reading, tables: [own] }).notes).toEqual([missed])
-  const firms = { columns: ["H", "I"], rows: [2, 4], totals: false } as const
+  const firms = { columns: ["H", "I"], rows: [2, 4], totals: false, headings: true } as const
   expect(add({ H2: "Firm" }, {}, { ...reading, tables: [own, firms] }).notes).toEqual([])
   // One above or below the log doesn't matter.
   for (const rows of [
@@ -376,6 +376,19 @@ test("a filled cell can be cleared", () => {
   expect(clear("C3")).toEqual([])
 })
 
+test("questions in a later table without headings are part of the log", () => {
+  const cells = { ...sheet.cells, A5: 8, B5: "Provide the leases.", A6: 9, B6: "Provide the permits." }
+  const later = (totals: boolean) =>
+    [{ columns: ["A", "F"], rows: [5, totals ? 7 : 6], totals, headings: false }] as const
+  for (const totals of [false, true]) {
+    const working = Workbook.log([{ ...sheet, cells, tables: later(totals) }])
+    expect(working.questions).toEqual([3, 4, 5, 6])
+    const { changes, notes } = prepare({ working }, { append: [{ question }] })
+    expect(changes.map(({ cell }) => cell)).toContain("B7")
+    expect(notes).toEqual(totals ? [expect.stringContaining("The totals row moves down to row 8")] : [])
+  }
+})
+
 test("a row whose question was cleared can still be corrected", () => {
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B4: "" } }])
   const edit = (cell: string, value: string) => prepare({ working }, { edits: [{ cell, value }] }).changes
@@ -492,19 +505,24 @@ test("new questions follow the last one, whatever is between the others, and onl
     [{}, { B9: "2026-12-18" }, "B9"],
     [{ formulas: [["A8"]] }, { A8: 2 }, "A8"],
     // The text in another table isn't a question.
-    [{ tables: [{ columns: ["A", "C"], rows: [9, 11], totals: true }] }, { A9: "Firm", B9: "Contact", B10: "X" }, "A9"],
+    [
+      { tables: [{ columns: ["A", "C"], rows: [9, 11], totals: true, headings: true }] },
+      { A9: "Firm", B9: "Contact", B10: "X" },
+      "A9",
+    ],
   ] as const)
     expect(() => row(change, more)).toThrow(
       `Requests!${cell} has content below the last question. Move or delete it in Excel first.`,
     )
   // Another table can be between the questions.
-  const between = { tables: [{ columns: ["A", "C"], rows: [5, 6], totals: false }] }
+  const between = { tables: [{ columns: ["A", "C"], rows: [5, 6], totals: false, headings: true }] }
   expect(row(between, { A5: "Firm", B5: "Contact", B6: "X" }).changes[0]).toMatchObject({ cell: "A8", value: 3 })
   // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
   const table = (last: number, totals = true, [from, to] = ["A", "F"]): Sheet["tables"][number] => ({
     columns: [from!, to!],
     rows: [2, last],
     totals,
+    headings: true,
   })
   const totals = (
     own: ReturnType<typeof table>,
