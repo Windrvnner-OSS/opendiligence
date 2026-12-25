@@ -85,8 +85,14 @@ pub enum NoticeKind {
     /// An automation asked for what follows. It starts work of its own, as the user's message does.
     Automation(String),
     /// The run ended (an `idle` message): never shown, it closes the turn whose changed files
-    /// Changed files lists.
-    Idle,
+    /// Changed files lists. A failed run says why, because it can fail before any step took the error.
+    Idle(Option<Box<str>>),
+}
+
+impl NoticeKind {
+    pub fn is_idle(&self) -> bool {
+        matches!(self, NoticeKind::Idle(_))
+    }
 }
 
 /// A synthetic message a background shell or subagent sends back when it ends, as Desktop's
@@ -94,7 +100,7 @@ pub enum NoticeKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
     /// The subagent's agent (`explore`); `None` for a shell.
-    pub agent: Option<String>,
+    pub agent: Option<Box<str>>,
     pub subagent: bool,
     pub outcome: Outcome,
     /// Its `description`: the subagent's task, or the command that failed to start.
@@ -104,6 +110,8 @@ pub struct Finished {
     /// The shell (`metadata.shellID`) or child session (`metadata.childID`) it came from.
     pub shell: Option<String>,
     pub child: Option<String>,
+    /// Why a subagent failed.
+    pub error: Option<Box<str>>,
 }
 
 /// Hard ceiling on retained background Code Mode script notice output bytes in memory.
@@ -180,13 +188,14 @@ fn finished(m: &Value, description: Option<&str>, subagent: bool, bg: Option<&su
     let outcome = outcome_of(state);
     let id = |k: &str| meta[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
     Some(NoticeKind::Finished(Finished {
-        agent: subagent.then(|| id("agent")).flatten(),
+        agent: subagent.then(|| id("agent")).flatten().map(Into::into),
         subagent,
         outcome,
         data,
         required,
         shell: (!subagent).then(|| id("shellID").or_else(|| bg.and_then(|b| b.id.clone()))).flatten(),
         child: subagent.then(|| id("childID").or_else(|| bg.and_then(|b| b.session_id.clone()))).flatten(),
+        error: bg.filter(|_| subagent && outcome == Outcome::Error).and_then(|b| cap_job_body(&b.body)),
     }))
 }
 
@@ -216,10 +225,14 @@ pub(super) fn parse(m: &Value) -> Option<Message> {
     Some(Message::Notice(Notice { id, kind }))
 }
 
+fn run_error(v: &Value) -> Option<Box<str>> {
+    v["error"]["message"].as_str().filter(|m| !m.trim().is_empty()).map(Into::into)
+}
+
 fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
     let description = m["description"].as_str().map(str::trim).filter(|d| !d.is_empty());
     Some(match ty {
-        "idle" => NoticeKind::Idle,
+        "idle" => NoticeKind::Idle(run_error(m)),
         "agent-switched" => NoticeKind::Agent { agent: s(&m["agent"]), previous: m["previous"].as_str().map(str::to_owned) },
         "model-switched" => NoticeKind::Model { model: intern_model(ModelRef::parse(&m["model"])), previous: model_ref(&m["previous"]) },
         "location-switched" => NoticeKind::Moved {
@@ -343,7 +356,7 @@ impl Transcript {
         if self.contains_id(&id) {
             return false;
         }
-        self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle }));
+        self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle(run_error(d)) }));
         true
     }
 

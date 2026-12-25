@@ -1,6 +1,7 @@
 export * as Config from "./config.js"
 
 import { Diligence } from "./diligence/scope.js"
+import { SettingsFile } from "./diligence/settings-file.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
@@ -587,12 +588,17 @@ export const layer = (settings?: Options) =>
           const candidates = Diligence.desktop ? [] : ConfigDiscovery.names.map((name) => path.join(directory, name))
           const filepath =
             (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
-          const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
+          const saved = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
+          // The installed app is the only writer of this file, and its settings can all be chosen again.
+          const damaged = Diligence.desktop && !(yield* parseInfo(saved, filepath))
+          if (damaged) yield* fs.writeWithDirs(`${filepath}.damaged`, saved)
+          const text = damaged ? "{}\n" : saved
           const updated = yield* Effect.try({
             try: () => applyPatch(text, patch),
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
-          yield* fs.writeWithDirs(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)
+          const next = updated.endsWith("\n") ? updated : `${updated}\n`
+          yield* Diligence.desktop ? SettingsFile.save(fs, filepath, next) : fs.writeWithDirs(filepath, next)
           yield* reload().pipe(
             Effect.provide(context),
             Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause })),

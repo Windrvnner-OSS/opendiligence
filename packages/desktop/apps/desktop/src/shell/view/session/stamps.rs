@@ -473,7 +473,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             session_view::TimelineHost::is_session_live(s, shown),
             session_view::TimelineHost::is_session_executing(s, shown),
             session_view::TimelineHost::session_waiting(s, shown),
-            session_view::TimelineHost::subagents_awaited(s, shown),
+            (session_view::TimelineHost::subagents_awaited(s, shown), session_view::TimelineHost::subagent_retry(s, shown)),
             pending_stamp,
             secret,
         )

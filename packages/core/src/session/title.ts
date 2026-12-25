@@ -21,6 +21,8 @@ import { SessionStore } from "./store.js"
 const MAX_LENGTH = 100
 const MAX_CONTEXT_LENGTH = 8_000
 const MAX_FIRST_MESSAGE_LENGTH = 2_000
+// A title is one short line, so a model that is still silent by then leaves it to the chat's own model.
+const FALLBACK_AFTER = "1 minute"
 // The title moved on while the model was naming it; the newer title wins.
 class TitleChanged extends Data.TaggedError("SessionTitle.TitleChanged") {}
 
@@ -173,11 +175,15 @@ export const layer = Layer.effect(
         : messagePrompt(firstUser.text)
       const selection = yield* context.selectTitle(session)
       if (!selection) return
-      const title =
-        (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
-        (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
-          ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
-          : undefined)
+      const fallback =
+        selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
+          ? selection.primary
+          : undefined
+      const first = attempt({ session, agent: selection.agent, text, model: selection.selected })
+      const title = fallback
+        ? ((yield* first.pipe(Effect.timeoutOrElse({ duration: FALLBACK_AFTER, orElse: () => Effect.undefined }))) ??
+          (yield* attempt({ session, agent: selection.agent, text, model: fallback })))
+        : yield* first
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)

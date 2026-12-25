@@ -252,7 +252,7 @@ pub fn follow_up(s: &mut App, tx: &mut Tx) {
 fn report(s: &mut App, k: usize, outcome: Outcome) {
     let parent = sid(s);
     let (agent, title, _) = AGENTS[k % AGENTS.len()];
-    let finished = Finished { agent: Some(agent.into()), subagent: true, outcome, data: Some(title.into()), required: outcome == Outcome::Error, shell: None, child: Some(child(k)) };
+    let finished = Finished { agent: Some(agent.into()), subagent: true, outcome, data: Some(title.into()), required: outcome == Outcome::Error, shell: None, child: Some(child(k)), error: (outcome == Outcome::Error).then(|| "The provider refused the key.".into()) };
     let notice = Notice { id: format!("msg_story_report_{k:02}"), kind: NoticeKind::Finished(finished) };
     if let Some(t) = s.transcripts.get_mut(&parent) {
         t.messages.push(Message::Notice(notice));

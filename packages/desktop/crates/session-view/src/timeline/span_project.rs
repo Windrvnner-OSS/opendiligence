@@ -150,34 +150,44 @@ pub(super) fn project_inner(
                 }
             }
             // A run ends: with Changed files on, the files it changed list after its work.
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => {
-                match run.take().filter(|r| turn_diffs && !r.1.is_empty()) {
-                    Some((from, files)) => {
-                        turn_build.flush(
-                            &host.cache,
-                            t,
-                            &mut out,
-                            mi,
-                            false,
-                            detail,
-                            script_diffs,
-                            flatten_cm,
-                            turn_diffs,
-                        );
-                        out.push(RowSpec {
-                            key: format!("td-{}", n.id),
-                            content: RowContent::TurnDiff {
-                                from: from.into_boxed_str(),
-                                detail: Box::new(TurnDiffDetail {
-                                    idle: mi as u32,
-                                    pt: 16.0,
-                                    files: files.into_iter().collect(),
-                                }),
-                            },
-                            streaming: false,
-                        });
-                    }
-                    None => turn_build.push_if_open(Entry::Idle),
+            Message::Notice(n) if n.kind.is_idle() => {
+                let files = run.take().filter(|r| turn_diffs && !r.1.is_empty());
+                let failed = crate::turn_errors::failed_run(messages, mi).is_some();
+                if files.is_none() && !failed {
+                    turn_build.push_if_open(Entry::Idle);
+                    continue;
+                }
+                turn_build.flush(
+                    &host.cache,
+                    t,
+                    &mut out,
+                    mi,
+                    false,
+                    detail,
+                    script_diffs,
+                    flatten_cm,
+                    turn_diffs,
+                );
+                if failed {
+                    out.push(RowSpec {
+                        key: format!("e-{}", n.id),
+                        content: RowContent::Error { message: mi, pt: 24.0 },
+                        streaming: false,
+                    });
+                }
+                if let Some((from, files)) = files {
+                    out.push(RowSpec {
+                        key: format!("td-{}", n.id),
+                        content: RowContent::TurnDiff {
+                            from: from.into_boxed_str(),
+                            detail: Box::new(TurnDiffDetail {
+                                idle: mi as u32,
+                                pt: 16.0,
+                                files: files.into_iter().collect(),
+                            }),
+                        },
+                        streaming: false,
+                    });
                 }
             }
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => {
@@ -418,7 +428,7 @@ pub(super) fn project_inner(
                 || host.has_host_waiting;
             let assistant_settled = !has_pending_work
                 && matches!(&messages[last], Message::Assistant(a) if {
-                    let idle_after = messages[last + 1..].iter().any(|m| matches!(m, Message::Notice(n) if n.kind == model::NoticeKind::Idle));
+                    let idle_after = messages[last + 1..].iter().any(|m| matches!(m, Message::Notice(n) if n.kind.is_idle()));
                     idle_after || !assistant_step_live(a, inp.executing())
                 });
             let tail_busy = inp.busy() && inp.revert.is_none() && !assistant_settled;

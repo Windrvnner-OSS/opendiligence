@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
+use opencode_kit::model::{self, Message, Part, Transcript};
 
 use super::super::{
     GroupLocs, RowContent, RowSpec, TurnRow, TurnRowKind, attachments, interrupted, part_gap,
@@ -155,7 +155,7 @@ pub(super) fn project_chunk(
                 aborted = a.failure().is_some_and(|f| interrupted(&f.kind));
                 changed_set.extend(a.changed().iter().cloned());
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => has_idle = true,
+            Message::Notice(n) if n.kind.is_idle() => has_idle = true,
             _ => {}
         }
     }

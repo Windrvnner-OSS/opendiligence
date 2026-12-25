@@ -5,7 +5,7 @@
 //! stays monochrome; only a subagent that needs you (`p.warning`) or whose latest step failed or
 //! is retrying (`p.danger`) carries a corner status dot.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use opencode_kit::model::{Message, Transcript};
 use rune::{Color, El, Transition, el, icon};
@@ -24,15 +24,20 @@ const MAX_FAILED_SESSIONS: usize = 256;
 
 /// Per-server set of sessions whose latest live step failed or is waiting to retry, kept in its
 /// own host slot so steady-state SSE traffic and closed activity popovers incur zero [`crate::Shells`]
-/// or timeline invalidations.
+/// or timeline invalidations. A session that waits to retry has what failed beside it.
 #[derive(Default)]
 pub struct SubagentFailures {
-    by_server: BTreeMap<String, HashSet<String>>,
+    by_server: BTreeMap<String, HashMap<String, Option<Box<str>>>>,
 }
 
 impl SubagentFailures {
     pub fn contains(&self, scope: &str, id: &str) -> bool {
-        self.by_server.get(scope).is_some_and(|set| set.contains(id))
+        self.by_server.get(scope).is_some_and(|set| set.contains_key(id))
+    }
+
+    /// What failed in `id`'s last request, while it waits to try again.
+    pub fn retrying(&self, scope: &str, id: &str) -> Option<&str> {
+        self.by_server.get(scope)?.get(id)?.as_deref()
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {
@@ -43,29 +48,30 @@ impl SubagentFailures {
         self.by_server.get(scope).is_some_and(|set| set.len() >= MAX_FAILED_SESSIONS)
     }
 
-    fn insert(&mut self, scope: &str, id: &str, running: Option<&HashSet<String>>) -> bool {
+    fn insert(&mut self, scope: &str, id: &str, retry: Option<Box<str>>, running: Option<&HashSet<String>>) -> bool {
         let set = self.by_server.entry(scope.to_owned()).or_default();
-        if set.contains(id) {
-            return false;
+        if let Some(last) = set.get_mut(id) {
+            return std::mem::replace(last, retry.clone()) != retry;
         }
         if set.len() >= MAX_FAILED_SESSIONS {
             if let Some(live) = running {
-                set.retain(|s| live.contains(s));
+                set.retain(|s, _| live.contains(s));
             }
             if set.len() >= MAX_FAILED_SESSIONS
-                && let Some(evict) = set.iter().next().cloned()
+                && let Some(evict) = set.keys().next().cloned()
             {
                 set.remove(&evict);
             }
         }
-        set.insert(id.to_owned())
+        set.insert(id.to_owned(), retry);
+        true
     }
 
     fn remove(&mut self, scope: &str, id: &str) -> bool {
         let Some(set) = self.by_server.get_mut(scope) else {
             return false;
         };
-        let removed = set.remove(id);
+        let removed = set.remove(id).is_some();
         if set.is_empty() {
             self.by_server.remove(scope);
         } else if set.capacity() > set.len().saturating_mul(4).max(16) {
@@ -83,18 +89,18 @@ impl SubagentFailures {
         let mut total = self
             .by_server
             .len()
-            .saturating_mul(size_of::<(String, HashSet<String>)>().saturating_mul(2));
+            .saturating_mul(size_of::<(String, HashMap<String, Option<Box<str>>>)>().saturating_mul(2));
         for (scope, set) in &self.by_server {
             total = total.saturating_add(scope.capacity());
             if set.capacity() > 0 {
                 let raw = set.capacity().saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
                 let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
                 total = total.saturating_add(
-                    buckets.saturating_mul(size_of::<String>().saturating_add(1)).saturating_add(16),
+                    buckets.saturating_mul(size_of::<(String, Option<Box<str>>)>().saturating_add(1)).saturating_add(16),
                 );
             }
-            for sid in set {
-                total = total.saturating_add(sid.capacity());
+            for (sid, retry) in set {
+                total = total.saturating_add(sid.capacity()).saturating_add(retry.as_deref().map_or(0, str::len));
             }
         }
         total
@@ -159,9 +165,10 @@ pub fn event(
     let Some(current) = host.subagent_failures_untracked() else {
         return false;
     };
+    let retry = (ty == "session.retry.scheduled").then(|| data["error"]["message"].as_str()).flatten();
     let needs_write = match op {
         FailureOp::Ignore => false,
-        FailureOp::Set => !sid.is_empty() && !current.contains(scope, sid),
+        FailureOp::Set => !sid.is_empty() && (!current.contains(scope, sid) || current.retrying(scope, sid) != retry),
         FailureOp::Clear => !sid.is_empty() && current.contains(scope, sid),
         FailureOp::Delete => {
             (!sid.is_empty() && current.contains(scope, sid))
@@ -177,7 +184,7 @@ pub fn event(
         FailureOp::Set => {
             let keep = current.at_cap(&scope).then(|| host.running_sessions().clone());
             host.subagent_failures_mut()
-                .is_some_and(|f| f.insert(&scope, sid, keep.as_ref()))
+                .is_some_and(|f| f.insert(&scope, sid, retry.map(Into::into), keep.as_ref()))
         }
         FailureOp::Clear => host.subagent_failures_mut().is_some_and(|f| f.remove(&scope, sid)),
         FailureOp::Delete => host.subagent_failures_mut().is_some_and(|f| {
@@ -228,7 +235,7 @@ fn note_failed(
     let scope = scope.to_owned();
     let keep = current.at_cap(&scope).then(|| host.running_sessions().clone());
     host.subagent_failures_mut()
-        .is_some_and(|f| f.insert(&scope, id, keep.as_ref()))
+        .is_some_and(|f| f.insert(&scope, id, None, keep.as_ref()))
 }
 
 /// Records `id` in [`SubagentFailures`] when a freshly fetched newest message page shows its

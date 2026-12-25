@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use opencode_i18n::t;
+use opencode_i18n::{Key, key, t};
 use opencode_kit::json::__serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use opencode_kit::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientBool, StrictLenientStr, StrictLenientString, lenient_arms,
@@ -41,6 +41,20 @@ pub enum BuiltinSubagent {
     Explore,
 }
 
+/// `key`'s words on this page and in settings search. The installed app calls subagents helpers.
+pub(crate) fn words(key: Key) -> &'static str {
+    let own = [
+        (key!("settings.roles.description"), "Choose models for helpers and background tasks"),
+        (key!("settings.roles.section.subagents"), "Helpers"),
+        (key!("settings.roles.subagent.explore.title"), "Research"),
+        (key!("settings.roles.subagent.general.description"), "Model used by helpers that investigate a deal question"),
+        (key!("settings.roles.subagent.explore.description"), "Model used by helpers that locate documents and trace sources"),
+    ];
+    own.into_iter()
+        .find(|(theirs, _)| cfg!(not(target_arch = "wasm32")) && *theirs == key)
+        .map_or_else(|| opencode_i18n::I18N.text(key), |(_, words)| words)
+}
+
 impl BuiltinSubagent {
     pub const ALL: [Self; 2] = [Self::General, Self::Explore];
 
@@ -54,18 +68,14 @@ impl BuiltinSubagent {
     pub fn title(self) -> &'static str {
         match self {
             Self::General => t!("settings.roles.subagent.general.title"),
-            // The installed app's name for this agent.
-            Self::Explore if cfg!(not(target_arch = "wasm32")) => "Research",
-            Self::Explore => t!("settings.roles.subagent.explore.title"),
+            Self::Explore => words(key!("settings.roles.subagent.explore.title")),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::General if cfg!(not(target_arch = "wasm32")) => "Model used by helpers that investigate a deal question",
-            Self::Explore if cfg!(not(target_arch = "wasm32")) => "Model used by helpers that locate documents and trace sources",
-            Self::General => t!("settings.roles.subagent.general.description"),
-            Self::Explore => t!("settings.roles.subagent.explore.description"),
+            Self::General => words(key!("settings.roles.subagent.general.description")),
+            Self::Explore => words(key!("settings.roles.subagent.explore.description")),
         }
     }
 }
@@ -83,11 +93,13 @@ pub struct SubagentEntry {
 pub struct Snapshot {
     pub models: HashMap<String, String>,
     pub subagents: Vec<SubagentEntry>,
+    /// The file that keeps the choices can't be read, so none of them count. The next one repairs it.
+    pub damaged: bool,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Self { models: HashMap::new(), subagents: default_subagents() }
+        Self { models: HashMap::new(), subagents: default_subagents(), damaged: false }
     }
 }
 
@@ -122,7 +134,7 @@ struct RawAgent {
     disabled: bool,
 }
 
-fn build_snapshot(agents: HashMap<String, RawAgent>) -> Snapshot {
+fn build_snapshot(agents: HashMap<String, RawAgent>, damaged: bool) -> Snapshot {
     let models: HashMap<String, String> = agents.iter().filter_map(|(id, a)| Some((id.clone(), non_empty(a.model.as_deref())?))).collect();
     let mut subagents: Vec<SubagentEntry> = BuiltinSubagent::ALL
         .into_iter()
@@ -144,7 +156,7 @@ fn build_snapshot(agents: HashMap<String, RawAgent>) -> Snapshot {
     custom.sort_by(|a, b| rune::text::compare_names(&a.id, &b.id));
     subagents.extend(custom);
 
-    Snapshot { models, subagents }
+    Snapshot { models, subagents, damaged }
 }
 
 struct WireModelValue(String);
@@ -246,8 +258,13 @@ strict_map!('de, WireRolesInfo, WireRolesInfo(HashMap::new()), |map| {
     Ok(WireRolesInfo(agents))
 });
 
+/// `opencode.jsonc` keeps the choices. "This file …" says that none of it is used.
+pub(super) fn unread(problem: &str) -> bool {
+    problem.starts_with("opencode.jsonc: This file")
+}
+
 enum WireRolesConfigEntry {
-    Directory,
+    Directory { damaged: bool },
     Document(HashMap<String, WireAgentPatch>),
     Other,
 }
@@ -255,17 +272,21 @@ enum WireRolesConfigEntry {
 strict_map!('de, WireRolesConfigEntry, WireRolesConfigEntry::Other, |map| {
     let mut ty = None;
     let mut agents = HashMap::new();
+    let mut damaged = false;
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "type" => ty = map.next_value::<StrictLenientStr<'de>>()?.0,
             "info" => agents = map.next_value::<WireRolesInfo>()?.0,
+            "experimental" => damaged = map.next_value::<serde_json::Value>()?["problems"]
+                .as_array()
+                .is_some_and(|all| all.iter().filter_map(|p| p.as_str()).any(unread)),
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
         }
     }
     Ok(match ty.as_deref() {
-        Some("directory") => WireRolesConfigEntry::Directory,
+        Some("directory") => WireRolesConfigEntry::Directory { damaged },
         Some("document") => WireRolesConfigEntry::Document(agents),
         _ => WireRolesConfigEntry::Other,
     })
@@ -284,9 +305,11 @@ impl<'de> Deserialize<'de> for WireGlobalAgentModels {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireGlobalAgentModels, A::Error> {
                 let mut agents: HashMap<String, RawAgent> = HashMap::new();
+                let mut unread = false;
                 while let Some(entry) = seq.next_element::<WireRolesConfigEntry>()? {
                     match entry {
-                        WireRolesConfigEntry::Directory => {
+                        WireRolesConfigEntry::Directory { damaged } => {
+                            unread = damaged;
                             strict_drain_seq(seq)?;
                             break;
                         }
@@ -307,7 +330,7 @@ impl<'de> Deserialize<'de> for WireGlobalAgentModels {
                         WireRolesConfigEntry::Other => {}
                     }
                 }
-                Ok(WireGlobalAgentModels(Some(build_snapshot(agents))))
+                Ok(WireGlobalAgentModels(Some(build_snapshot(agents, unread))))
             }
         }
         d.deserialize_any(V)
@@ -434,6 +457,8 @@ fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: R
         spec.default_label.clone()
     } else if let Some(m) = selected {
         m.name.to_string()
+    } else if let Some(gone) = parsed.as_ref().filter(|_| !s.models().is_empty()) {
+        t!("dialog.model.unavailable", model = gone.model_id)
     } else {
         current.clone()
     };
@@ -584,14 +609,19 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let server = &s.settings_pages().server.key;
     let subagents = s.settings_pages().roles.subagents(server);
     let mut body = col().key("settings-roles").w_full().gap(32.0);
+    if s.settings_pages().roles.by_server.get(server).is_some_and(|snap| snap.damaged) {
+        let note = "Your model choices couldn't be read. Please choose them again.";
+        body = body.child(text(note).key("settings-roles-damaged").role("alert").font(super::BODY).color(p.danger).wrap());
+    }
     if !subagents.is_empty() {
         let rows: Vec<El> = subagents
             .iter()
             .map(|entry| {
                 let name = subagent_title(entry);
                 let description = subagent_description(entry);
-                let select_label = t!("settings.roles.subagent.selectLabel", agent = name);
-                let reset_label = t!("settings.roles.subagent.resetLabel", agent = name);
+                let installed = cfg!(not(target_arch = "wasm32"));
+                let select_label = if installed { format!("Model for {name} helpers") } else { t!("settings.roles.subagent.selectLabel", agent = name) };
+                let reset_label = if installed { format!("Reset the model for {name} helpers") } else { t!("settings.roles.subagent.resetLabel", agent = name) };
                 role_model_row(
                     s,
                     p,
@@ -611,7 +641,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         body = body.child(section(
             p,
             "settings-roles-subagents",
-            Some(t!("settings.roles.section.subagents")),
+            Some(words(key!("settings.roles.section.subagents"))),
             crate::list(p, "settings-roles-subagents-list", rows),
         ));
     }
@@ -624,7 +654,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let header = header_with(
         p,
         t!("settings.roles.title"),
-        t!("settings.roles.description"),
+        words(key!("settings.roles.description")),
         super::servers::switcher(s, p),
     );
     page_with(p, "settings-roles-page", header, body, true)

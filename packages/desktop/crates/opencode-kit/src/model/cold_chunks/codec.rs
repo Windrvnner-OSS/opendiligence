@@ -278,13 +278,15 @@ pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notic
         NoticeKind::Moved { directory, previous: Some(prev) } => { w.push(11); w.s(directory); w.s(prev); }
         NoticeKind::Instructions { sources } => { w.push(3); w.n(sources.len()); for s in sources { w.s(s); } }
         NoticeKind::Restart => w.push(4),
-        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
-            w.push(5); w.os(agent.as_deref()); w.b(*subagent); w.push(outcome_byte(*outcome));
+        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child, error }) => {
+            w.push(if error.is_some() { 15 } else { 5 }); w.os(agent.as_deref()); w.b(*subagent); w.push(outcome_byte(*outcome));
             w.os(data.as_deref()); w.b(*required); w.os(shell.as_deref()); w.os(child.as_deref());
+            if let Some(error) = error { w.s(error); }
         }
         NoticeKind::Text(t) => { w.push(6); w.s(t); }
         NoticeKind::Automation(t) => { w.push(13); w.s(t); }
-        NoticeKind::Idle => w.push(7),
+        NoticeKind::Idle(None) => w.push(7),
+        NoticeKind::Idle(Some(error)) => { w.push(14); w.s(error); }
         NoticeKind::Job { id, description, script, required, body } if lossless_cold => {
             w.push(8); w.s(id); w.s(description);
             w.push(match script {
@@ -317,13 +319,15 @@ pub(in crate::model) fn read_notice_core(r: &mut R<'_>, lossless_cold: bool) -> 
         11 if !lossless_cold => NoticeKind::Moved { directory: r.s()?, previous: Some(r.s()?) },
         3 => NoticeKind::Instructions { sources: (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()? },
         4 => NoticeKind::Restart,
-        5 => NoticeKind::Finished(Finished {
-            agent: r.os()?, subagent: r.b()?, outcome: read_outcome(r, lossless_cold)?,
+        tag @ (5 | 15) => NoticeKind::Finished(Finished {
+            agent: r.os()?.map(Into::into), subagent: r.b()?, outcome: read_outcome(r, lossless_cold)?,
             data: r.os()?, required: r.b()?, shell: r.os()?, child: r.os()?,
+            error: if tag == 15 { Some(r.s()?.into()) } else { None },
         }),
         6 => NoticeKind::Text(r.s()?),
         13 => NoticeKind::Automation(r.s()?),
-        7 => NoticeKind::Idle,
+        7 => NoticeKind::Idle(None),
+        14 => NoticeKind::Idle(Some(r.s()?.into())),
         8 if lossless_cold => {
             let (id, description) = (r.s()?, r.s()?);
             let script = match r.u8()? {

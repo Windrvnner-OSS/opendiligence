@@ -232,9 +232,11 @@ pub(super) fn lane_state<S: TimelineHost>(
         }
         _ => None,
     };
-    let retry = (state.status() == Some(LiveActivity::Retrying))
-        .then(|| crate::run_state::open_retry(t, s.session_revert(session)).map(|r| crate::turn_errors::retry_copy_for(s, r)))
-        .flatten();
+    let retry = match state.status() {
+        Some(LiveActivity::Retrying) => crate::run_state::open_retry(t, s.session_revert(session)).map(|r| crate::turn_errors::retry_copy_for(s, r)),
+        Some(LiveActivity::WaitingSubagents { .. }) => s.subagent_retry(session).map(|why| (crate::turn_errors::unwrap_error(&why), "trying again".to_owned())),
+        _ => None,
+    };
     let words = crate::working::status(s, run);
     let mask = (s.active_session_id() == Some(session)).then(|| {
         let w = s.working_state();

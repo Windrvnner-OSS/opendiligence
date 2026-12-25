@@ -134,5 +134,14 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
     ])
     yield* Effect.promise(() => write(path.join(own, "opencode.json"), "{ instructions"))
     yield* eventually(problems, (value) => value.some((problem) => problem.includes("isn't valid JSON")))
+
+    // A choice in Settings → Roles repairs the damaged file that holds them, and keeps a copy of it.
+    const roles = path.join(own, "opencode.jsonc")
+    yield* Effect.promise(() => write(roles, '{ "agents": { "general": '))
+    yield* config.update!({ agents: { [Agent.ID.make("general")]: { model: "openai/helper-b" } } })
+    expect(yield* Effect.promise(() => Bun.file(roles).json())).toEqual({
+      agents: { general: { model: "openai/helper-b" } },
+    })
+    expect(yield* Effect.promise(() => Bun.file(`${roles}.damaged`).text())).toBe('{ "agents": { "general": ')
   }),
 )

@@ -725,7 +725,7 @@ fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static 
     Some(match page {
         Page::Providers => ("settings-providers-page", t!("settings.providers.title"), t!("settings.providers.description")),
         Page::Models => ("settings-models-page", t!("settings.models.title"), t!("settings.models.description")),
-        Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
+        Page::Roles => ("settings-roles-page", t!("settings.roles.title"), roles::words(opencode_i18n::key!("settings.roles.description"))),
         Page::Secrets => ("settings-secrets-page", t!("settings.secrets.title"), t!("settings.secrets.description")),
         Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
         Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),

@@ -311,6 +311,12 @@ impl session_view::TimelineHost for App {
     fn subagents_awaited(&self, session: &str) -> usize {
         state::subagents_awaited(self, session)
     }
+    fn subagent_retry(&self, session: &str) -> Option<String> {
+        let _paused = rune::tracked::Paused::new();
+        let failures = self.kernel.slots.untracked(&crate::subagents::SUBAGENT_FAILURES);
+        let scope = opencode_feature_subagents::SubagentsHost::server_scope(self);
+        self.running_subagents(session).iter().find_map(|r| failures.retrying(scope, &r.session)).map(str::to_owned)
+    }
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
     }

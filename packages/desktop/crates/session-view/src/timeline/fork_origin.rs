@@ -1,6 +1,6 @@
 //! Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence point.
 
-use opencode_kit::model::{self, Message, NoticeKind};
+use opencode_kit::model::{self, Message};
 use rune::{El, Tx, col, icon, row, text};
 
 use crate::TimelineHost;
@@ -52,7 +52,7 @@ pub(super) fn divergence(messages: &[Message], forked_created_ms: i64, more_abov
             match model::message_created(m) {
                 Some(ts) if ts < forked_created_ms => { k = i + 1; last_inherited_end = k; }
                 Some(_) => break,
-                None if matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle) && last_inherited_end > 0 && last_inherited_end == i => {
+                None if matches!(m, Message::Notice(n) if n.kind.is_idle()) && last_inherited_end > 0 && last_inherited_end == i => {
                     k = i + 1;
                 }
                 None => {}

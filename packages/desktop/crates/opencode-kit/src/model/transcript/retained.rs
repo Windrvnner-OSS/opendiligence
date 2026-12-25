@@ -183,7 +183,8 @@ fn notice_heap_bytes(n: &Notice) -> usize {
         NoticeKind::Agent { agent, previous } => {
             agent.capacity().saturating_add(opt_cap(previous.as_ref()))
         }
-        NoticeKind::Model { .. } | NoticeKind::Restart | NoticeKind::Idle => 0,
+        NoticeKind::Model { .. } | NoticeKind::Restart => 0,
+        NoticeKind::Idle(error) => error.as_deref().map_or(0, str::len),
         NoticeKind::Moved { directory, previous } => {
             directory.capacity().saturating_add(opt_cap(previous.as_ref()))
         }
@@ -193,10 +194,11 @@ fn notice_heap_bytes(n: &Notice) -> usize {
             .saturating_add(
                 sources.iter().fold(0usize, |acc, s| acc.saturating_add(s.capacity())),
             ),
-        NoticeKind::Finished(f) => opt_cap(f.agent.as_ref())
+        NoticeKind::Finished(f) => f.agent.as_deref().map_or(0, str::len)
             .saturating_add(opt_cap(f.data.as_ref()))
             .saturating_add(opt_cap(f.shell.as_ref()))
-            .saturating_add(opt_cap(f.child.as_ref())),
+            .saturating_add(opt_cap(f.child.as_ref()))
+            .saturating_add(f.error.as_deref().map_or(0, str::len)),
         NoticeKind::Job { id, description, body, .. } => id
             .capacity()
             .saturating_add(description.capacity())

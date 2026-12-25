@@ -596,17 +596,19 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
         NoticeKind::Instructions { sources } => vec_bytes(sources).saturating_add(sat_sum(sources.iter().map(String::capacity))),
         NoticeKind::Finished(f) => f
             .agent
-            .as_ref()
-            .map_or(0, String::capacity)
+            .as_deref()
+            .map_or(0, str::len)
             .saturating_add(f.data.as_ref().map_or(0, String::capacity))
             .saturating_add(f.shell.as_ref().map_or(0, String::capacity))
-            .saturating_add(f.child.as_ref().map_or(0, String::capacity)),
+            .saturating_add(f.child.as_ref().map_or(0, String::capacity))
+            .saturating_add(f.error.as_deref().map_or(0, str::len)),
         NoticeKind::Job { id, description, body, .. } => id
             .capacity()
             .saturating_add(description.capacity())
             .saturating_add(body.as_deref().map_or(0, str::len)),
         NoticeKind::Text(s) | NoticeKind::Automation(s) => s.capacity(),
-        NoticeKind::Restart | NoticeKind::Idle => 0,
+        NoticeKind::Idle(error) => error.as_deref().map_or(0, str::len),
+        NoticeKind::Restart => 0,
     };
     n.id.capacity().saturating_add(body)
 }

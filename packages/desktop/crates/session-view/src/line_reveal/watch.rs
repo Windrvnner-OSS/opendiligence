@@ -1,7 +1,7 @@
 //! The watched session's per-frame Adaptive Drip pass: skips unchanged frames, then steps the
 //! pending parts in place or rediscovers them from the transcript.
 
-use opencode_kit::model::{Message, NoticeKind, Part, Transcript};
+use opencode_kit::model::{Message, Part, Transcript};
 use rune::Tx;
 
 use super::drip::{Drip, DripEvent, DripPhase, DripRole, MAX_ARMED_SPAN, Origin, drip_step};
@@ -211,7 +211,7 @@ fn step_transcript(
                 turn_start = mi + 1;
                 break;
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => {
+            Message::Notice(n) if n.kind.is_idle() => {
                 // A second run can finish before this turn's earlier text has drained.
                 if last_idle.is_some() && !sess_has_drip {
                     break;

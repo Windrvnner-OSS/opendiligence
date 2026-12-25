@@ -225,7 +225,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
             Page::Worktrees => "workspaces disk usage cleanup delete",
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
-            Page::Roles => "subagents agents general explore title model",
+            Page::Roles => "subagents agents helpers general explore research chat title model",
             Page::Secrets => "env environment api key secret token",
             _ => "",
         };
@@ -233,7 +233,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         out.push(entry(id, &page, &label, &label, None, keywords, "", true));
     }
     let mut add = |page: Page, target: &str, title: opencode_i18n::Key, section: Option<opencode_i18n::Key>, description: Option<opencode_i18n::Key>, keywords: &str| {
-        let text = |key: opencode_i18n::Key| opencode_i18n::I18N.text(key);
+        let text = pages::roles::words;
         let where_ = match (&page, section) {
             (Page::General, s) => format!("{} / {}", Page::General.label(), s.map_or(t!("settings.general.section.general"), text)),
             (_, Some(s)) => text(s).to_owned(),
@@ -272,7 +272,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
                 key!("settings.roles.subagent.general.title"),
                 Some(key!("settings.roles.section.subagents")),
                 Some(key!("settings.roles.subagent.general.description")),
-                "subagent general agent model override default session",
+                "subagent helper general agent model override default session",
             );
             add(
                 Page::Roles,
@@ -280,7 +280,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
                 key!("settings.roles.subagent.explore.title"),
                 Some(key!("settings.roles.section.subagents")),
                 Some(key!("settings.roles.subagent.explore.description")),
-                "subagent explore research search agent model override default session",
+                "subagent helper explore research search agent model override default session",
             );
         }
         let (title_page, title_section) = if s.settings().model_roles() {
@@ -294,7 +294,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
             key!("settings.models.titleModel.title"),
             title_section,
             Some(key!("settings.models.titleModel.description")),
-            "title name thread regenerate ai model automatic small",
+            "chat title name thread regenerate ai model automatic small",
         );
     }
     if new_nav {

@@ -27,10 +27,14 @@ export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedEr
 
 export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableError>()(
   "SessionRunnerModel.ModelUnavailableError",
-  { providerID: Provider.ID, modelID: Model.ID },
+  // `helper` names the helper whose own model this is, because that one is chosen in Settings.
+  { providerID: Provider.ID, modelID: Model.ID, helper: Schema.optional(Schema.String) },
 ) {
   override get message() {
-    if (Installation.desktop) return "Select an available model on the saved connection. " + Installation.restore
+    if (Installation.desktop && this.helper)
+      return `The model chosen for ${this.helper} helpers (${this.modelID}) is no longer available. Choose another in Settings → Roles.`
+    if (Installation.desktop)
+      return `The model ${this.modelID} is no longer available. Choose another model for this chat.`
     if (this.providerID === "azure-cognitive-services")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")
@@ -111,7 +115,16 @@ const layer = Layer.effect(
         const named = (yield* providers.get(session.model.providerID))?.experimental?.identity
         if (named !== undefined)
           yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
-        return yield* new ModelUnavailableError({ providerID: session.model.providerID, modelID: session.model.id })
+        const helper = session.parentID && (yield* agents.select(session.agent)).info
+        const chosen =
+          helper?.model?.providerID === session.model.providerID && helper.model.id === session.model.id
+            ? helper.name
+            : undefined
+        return yield* new ModelUnavailableError({
+          providerID: session.model.providerID,
+          modelID: session.model.id,
+          ...(chosen && { helper: chosen }),
+        })
       }
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
