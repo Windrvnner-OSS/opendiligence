@@ -358,6 +358,15 @@ test("a filled cell can be cleared", () => {
   expect(clear("C3")).toEqual([])
 })
 
+test("a row whose question was cleared can still be corrected", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B4: "" } }])
+  const edit = (cell: string, value: string) => prepare({ working }, { edits: [{ cell, value }] }).changes
+  expect(edit("B4", question)).toMatchObject([{ cell: "B4", value: question, before: "" }])
+  expect(edit("C4", "")).toMatchObject([{ cell: "C4", value: "", before: "Already replied" }])
+  // Rows without a question or an answer aren't part of the log.
+  expect(() => edit("B9", question)).toThrow("B9 is outside an existing request")
+})
+
 test("an answer beside a merged Response Date needs the banker to leave the date blank", () => {
   // The helper reads a merged cell without a value as null.
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F3: null } }])

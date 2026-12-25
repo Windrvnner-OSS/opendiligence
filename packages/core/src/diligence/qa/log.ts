@@ -549,10 +549,11 @@ export function prepare(
     add("E3", `Project ${project}`)
   }
   const edits = input.edits ?? []
+  const rows = new Set([...w.all.filled("question", header), ...w.all.filled("answer", header)].map(({ row }) => row))
   for (const edit of edits) {
     const { col, row } = split(edit.cell)
     const field = fields.find((k) => w.columns[k] === col)
-    if (!field || !["question", "answer", "date", "status"].includes(field) || !w.all.asked(header).includes(row))
+    if (!field || !["question", "answer", "date", "status"].includes(field) || !rows.has(row))
       throw new Error(
         `${edit.cell} is outside an existing request or supported heading. Confirm the sheet row and column.`,
       )
