@@ -608,6 +608,9 @@ test("a reply is written with its date, and its line shows what the copy says di
   expect(left({ ...row, Answer: "Uploaded.", Replied: "2026-12-17" })).toBe(place + "row 3 has another date")
   expect(left(row, { formulas: [["H3"]] })).toBe(place + "H3 is merged or a formula")
   expect(left(row, { merged: [["H3", "H4"]] })).toBe(place + "H3 is merged or a formula")
+  expect(left(row, { merged: [["G3", "H3"]] })).toBe(place + "H3 is merged or a formula")
+  // An area in one row is like a single cell.
+  expect(prepare({}, { merged: [["H3", "K3"]] }).changes.map(({ cell }) => cell)).toEqual(["H3"])
   expect(left(row, { cells: { ...sheet([row]).cells, H3: null } })).toBe(place + "H3 is merged or a formula")
   const headings = Object.values(chosen).filter((name) => name !== "Answer")
   const plain = Workbook.log([sheet([row], { headings })], "Q&A", { ...chosen, answer: null })
@@ -667,10 +670,8 @@ test("every reply is counted, and those that aren't copied are listed", () => {
     "2 replies in the returned copy: 1 matched, 1 not copied",
     "Not copied: Return!H3 · No. 1 · Provide the articles. · the answer can't be read",
   ])
-  const joined = copy(unread, { cells: { ...sheet(unread).cells, H3: null }, merged: [["H3", "I3"]] })
-  expect(Replies.prepare({ working: log(others), returned: joined }).notes).toEqual([
-    "1 reply in the returned copy: 1 matched",
-  ])
+  const joined = copy(unread, { cells: { ...sheet(unread).cells, H3: null }, merged: [["H3", "I4"]] })
+  expect(Replies.prepare({ working: log(others), returned: joined }).notes).toEqual(["0 replies in the returned copy"])
   // Whichever row the banker picked, it has another answer.
   const taken = twins.map((row) => answer(row, "Earlier."))
   expect(compare(taken, twins)).toMatchObject({ asked: [], left: Array(2).fill("row 3 has another answer") })
