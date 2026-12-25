@@ -8,6 +8,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-
 import { Context, Effect, Option, Schema, Semaphore } from "effect"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
+import { Environment } from "../environment/index.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
 import { Project } from "../project.js"
@@ -88,7 +89,7 @@ async function sameFiles(inventory: Inventory, log: string | undefined, read: (f
   const judge = async (file: (typeof files)[number]) => {
     const stat = await read(file.path).catch(() => undefined)
     if (stat && stat.nlink > 1n) return []
-    const same = !!stat && sameStamp(DealChanges.stampOf(stat), file.stamp)
+    const same = !!stat && sameStamp(Environment.stampOf(stat), file.stamp)
     // The app saves the Q&A log itself.
     return !same && file.path === log ? [] : [same]
   }
@@ -192,7 +193,6 @@ export const make = Effect.gen(function* () {
             const [kept, other] = changed(from) > changed(to) ? [from, to] : [to, from]
             const scope = yield* Diligence.current(db, kept.id, kept.worktree)
             const replaced = yield* Diligence.current(db, other.id, other.worktree)
-            yield* Diligence.pause(db, current(other), replaced.revision, scope.revision)
             // Restore can undo one save. If both deals saved the kept log, only the later can still match it.
             const [own, theirs] = [row(keys.save(kept)), row(keys.save(other))]
             const log = scope.qa

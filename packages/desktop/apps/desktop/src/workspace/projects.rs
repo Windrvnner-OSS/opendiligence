@@ -380,9 +380,13 @@ impl App {
         is_project_closed(self, id)
     }
 
+    pub(crate) fn has_removed_projects(&self) -> bool {
+        !self.project_state.closed.is_empty() && crate::connect::installation::applies(self)
+    }
+
     /// Keep history in storage while the project is absent from the installed app's lists.
     pub(crate) fn session_in_removed_project(&self, session: &SessionInfo) -> bool {
-        if self.project_state.closed.is_empty() || !crate::connect::installation::applies(self) {
+        if !self.has_removed_projects() {
             return false;
         }
         // A moved repository can retain its old ID on existing chats.
@@ -472,11 +476,14 @@ impl App {
                 tx.blur();
             }
             s.forget_history(App::session_id_in_removed_project);
-            // Only frees disk space, so a failure is not worth a message.
             let removed = id.to_owned();
             s.job(move |server| {
-                server.remove_project_text(&removed).ok();
-                Box::new(|_: &mut App, _: &mut Tx| {}) as crate::jobs::Apply
+                let deleted = server.remove_project_text(&removed);
+                Box::new(move |s: &mut App, _: &mut Tx| {
+                    if deleted.is_err() {
+                        crate::status_toast::fail(s, "Saved text not deleted", "Text saved from this project’s documents may still be on this computer. To delete it, add the project and remove it again.");
+                    }
+                }) as crate::jobs::Apply
             });
         });
         if installed {

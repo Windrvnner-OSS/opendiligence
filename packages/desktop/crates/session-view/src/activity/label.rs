@@ -286,6 +286,50 @@ impl<'s> Counts<'s> {
     }
 }
 
+/// How the last save of the Q&A log in a group failed.
+#[derive(Clone, Copy)]
+enum Unsaved {
+    Refused,
+    /// The app could not tell whether the file was written (`qa.ts`).
+    Unconfirmed,
+}
+
+/// What failed in a group's work on the Q&A log. A later save replaces the result of an earlier one.
+#[derive(Default)]
+struct LogFailures {
+    save: Option<Unsaved>,
+    steps: usize,
+}
+
+impl LogFailures {
+    fn record(&mut self, tool: &crate::turns::ToolRef<'_>, summary: &opencode_kit::model::ToolSummary) {
+        let failed = rules::failed_summary(tool.name, tool.status, summary);
+        if tool.name != "qa_write" {
+            self.steps += usize::from(failed);
+            return;
+        }
+        self.steps += usize::from(self.save.is_some());
+        let unconfirmed = summary.error().is_some_and(|message| message.contains("Could not confirm"));
+        self.save = failed.then_some(if unconfirmed { Unsaved::Unconfirmed } else { Unsaved::Refused });
+    }
+
+    fn clauses(&self) -> Vec<Clause> {
+        let save = self.save.map(|save| match save {
+            Unsaved::Refused => "Q&A log not saved",
+            Unsaved::Unconfirmed => "Q&A log save not confirmed",
+        });
+        let steps = match self.steps {
+            0 => None,
+            1 => Some("1 failed Q&A log step".to_owned()),
+            n => Some(format!("{n} failed Q&A log steps")),
+        };
+        save.map(|text| clause("log-unsaved", None, text.to_owned()))
+            .into_iter()
+            .chain(steps.map(|text| clause("log-failed", Some(self.steps), text)))
+            .collect()
+    }
+}
+
 /// Adds `by` to count `n`, saturating at `u32::MAX`.
 fn bump(n: &mut u32, by: usize) {
     *n = n.saturating_add(u32::try_from(by).unwrap_or(u32::MAX));
@@ -340,7 +384,10 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut fallback_scripts: Vec<&str> = Vec::new();
     let mut non_fallback_calls = false;
     let mut failed_reads = 0;
+    let mut log_failures = LogFailures::default();
     let mut progress = None;
+    // Each is kept once. The same words can be about other files, so the details count too.
+    let mut warnings: Vec<&opencode_kit::model::ToolWarning> = Vec::new();
     for st in steps {
         let Some(t) = st.tool_ref() else { continue };
         let sum = t.summary();
@@ -364,10 +411,17 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
+        if let Some(warning) = sum.warning().filter(|w| !w.minor && !warnings.contains(w)) {
+            warnings.push(warning);
+        }
         progress = crate::tools::progress(t.status, true, sum).or(progress);
         if rule.name == "read" && rules::failed_summary(t.name, t.status, sum) {
             failed_reads += 1;
             counts.set_flag(Counts::FLAG_EXPLORE);
+        } else if t.name.starts_with("qa_") {
+            counts.set_flag(Counts::FLAG_TOOL);
+            counts.use_tool("Q&A log", false);
+            log_failures.record(&t, sum);
         } else {
             counts.record_summary(t.name, sum, rule, script_steps);
         }
@@ -472,7 +526,20 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut main = String::with_capacity(main_clauses.iter().map(|c| c.text.len() + 2).sum());
     push_joined(&mut main, main_clauses.iter().map(|c| c.text.as_str()), ", ");
     let launched_clauses = buckets.iter().zip(&launched).map(|(b, text)| shell_clause(b, text.clone()));
-    let other_clauses: Vec<Clause> = PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of).chain(launched_clauses).collect();
+    let failures = log_failures.clauses();
+    // A shut group must still say that a result is not complete.
+    let warned = match warnings[..] {
+        [] => None,
+        [only] => Some(clause("warning", None, only.summary.to_string())),
+        _ => Some(clause("warning", Some(warnings.len()), format!("{} warnings", warnings.len()))),
+    };
+    let other_clauses: Vec<Clause> = failures
+        .iter()
+        .cloned()
+        .chain(warned.clone())
+        .chain(PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of))
+        .chain(launched_clauses)
+        .collect();
     let others = other_clauses.iter().map(|c| c.text.clone()).collect();
     let direct_namespaces: Vec<String> = counts.direct_namespaces.into_iter().map(str::to_owned).collect();
     let (chips, other_chips) = if mode == Mode::Tool {
@@ -484,7 +551,14 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // Build self-verbed priority-ordered train cars: Edit -> Run -> Tool -> Explore -> Shells.
     // Crucially, Explore keeps "Read 2 files, 1 search" (or "Explored 1 search" when 0 reads)
     // untouched when Ran or Edited promotes in front — zero renames, zero verb swaps!
+    // What failed or was left out comes first, so that a narrow window still shows it.
     let mut cars: Vec<Car> = Vec::new();
+    if !failures.is_empty() {
+        cars.push(car("log-failures", "", Vec::new(), failures));
+    }
+    if let Some(warned) = warned {
+        cars.push(car("warning", "", Vec::new(), vec![warned]));
+    }
     if !files.is_empty() {
         cars.push(car("edit", mode_verb(Mode::Edit), Vec::new(), edit_clauses()));
     }

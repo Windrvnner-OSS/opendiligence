@@ -192,6 +192,18 @@ pub(crate) struct MetaFields {
     /// How many files a running `grep` searches, `meta_count` of them so far. 0 for any other call.
     pub(crate) total: u32,
     pub(crate) sources_hash: u64,
+    pub(crate) warning: Option<Box<ToolWarning>>,
+}
+
+/// What a tool's result leaves out or can't vouch for (`metadata.warning`), such as files that a
+/// search couldn't read: a few words for its row, and a sentence for each part.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ToolWarning {
+    pub summary: Box<str>,
+    pub details: Box<[Box<str>]>,
+    /// Only such as pictures or formatting: shown on the row, and never in its group's label.
+    #[serde(default)]
+    pub minor: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -367,6 +379,7 @@ impl ToolSummary {
         pub fn meta_matches(&self) -> Option<u64> { MetaDetail::Count { value, kind: CountKind::MetaMatches } => Some(*value), MetaDetail::Overflow(o) => o.meta_matches; _ => None }
         /// How many of its files a running `grep` has searched (`metadata.searched`, `metadata.total`).
         pub fn searched(&self) -> Option<(u64, u32)> { MetaDetail::Overflow(o) => o.meta_count.filter(|_| o.total > 0).map(|n| (n, o.total)); _ => None }
+        pub fn warning(&self) -> Option<&ToolWarning> { MetaDetail::Overflow(o) => o.warning.as_deref(); _ => None }
         pub fn exit(&self) -> Option<i64> { MetaDetail::Shell { exit, has_exit: true, .. } => Some(*exit), MetaDetail::Overflow(o) => o.exit; _ => None }
         pub fn diagnostics(&self) -> &[ToolDiagnosticSummary] { MetaDetail::Overflow(o) => &o.diagnostics; _ => &[] }
         pub fn repeat_count(&self) -> Option<u64> { MetaDetail::Synthetic { repeat_count, .. } => repeat_count.map(NonZeroU64::get), MetaDetail::Overflow(o) => o.repeat_count; _ => None }
@@ -471,6 +484,6 @@ const _: () = {
     assert!(std::mem::size_of::<ToolFileSummary>() == 48);
     assert!(std::mem::size_of::<ToolDiagnosticSummary>() == 48);
     assert!(std::mem::size_of::<ExecuteFilesMeta>() <= 56);
-    assert!(std::mem::size_of::<MetaFields>() <= 304);
-    assert!(std::mem::size_of::<MetaSummaryBuilder>() <= 336);
+    assert!(std::mem::size_of::<MetaFields>() <= 312);
+    assert!(std::mem::size_of::<MetaSummaryBuilder>() <= 344);
 };

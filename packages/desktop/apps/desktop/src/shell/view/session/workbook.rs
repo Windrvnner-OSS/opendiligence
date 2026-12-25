@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use opencode_kernel::Slot;
 use opencode_kit::model::{Message, Part, ToolStatus};
 use opencode_ui::focus::FocusExt;
+use opencode_ui::toast::{Entry, ToastHost};
 use rune::{El, TextStyle, Tx, row, text};
 use session_view::timeline::MessageFooterInfo;
 
@@ -34,6 +35,13 @@ enum Failure {
     Busy,
     Spawn,
     Locked,
+    ReadOnly,
+    DiskFull,
+    Missing,
+    ArchiveMissing,
+    ArchiveChanged,
+    NoBackup,
+    Unchanged,
     Unavailable,
     Unconfirmed,
 }
@@ -68,6 +76,8 @@ enum Effect {
 }
 
 static RESULTS: Slot<VecDeque<RestoreResult>> = Slot::new();
+/// The message about the last failed try in each chat, so that the next try can close it.
+static NOTICES: Slot<VecDeque<(Box<str>, u64)>> = Slot::new();
 
 fn step(results: &mut VecDeque<RestoreResult>, event: Event<'_>) -> Effect {
     match event {
@@ -288,10 +298,13 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
         app.kernel.slots.get_or_default(&RESULTS),
         Event::Start { session, save: id },
     ) {
-        Effect::Request => tx.instant(),
+        Effect::Request => {
+            tx.instant();
+            close_notice(app, session);
+        }
         Effect::Notify(failure) => {
             tx.instant();
-            notify(app, failure);
+            notify(app, session, failure);
             return;
         }
         _ => return,
@@ -307,6 +320,13 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
             Some("changed") => Ok(Settled::Changed),
             Some("stale") => Ok(Settled::Stale),
             Some("locked") => Err(Failure::Locked),
+            Some("readonly") => Err(Failure::ReadOnly),
+            Some("full") => Err(Failure::DiskFull),
+            Some("missing") => Err(Failure::Missing),
+            Some("archive-missing") => Err(Failure::ArchiveMissing),
+            Some("archive-changed") => Err(Failure::ArchiveChanged),
+            Some("backup") => Err(Failure::NoBackup),
+            Some("unchanged") => Err(Failure::Unchanged),
             Some("unavailable") => Err(Failure::Unavailable),
             _ => Err(Failure::Unconfirmed),
         };
@@ -340,25 +360,65 @@ fn complete(
     ) {
         tx.instant();
         if let Some(failure) = failure {
-            notify(app, failure);
+            notify(app, session, failure);
         }
         prune_workbook_restores(app);
     }
 }
 
-fn notify(app: &mut App, failure: Failure) {
+fn close_notice(app: &mut App, session: &str) {
+    let Some(notices) = app.kernel.slots.try_get_mut(&NOTICES) else {
+        return;
+    };
+    let Some(index) = notices.iter().position(|(of, _)| of.as_ref() == session) else {
+        return;
+    };
+    let closed = notices.remove(index);
+    if notices.is_empty() {
+        app.kernel.slots.remove(&NOTICES);
+    }
+    if let Some((_, id)) = closed {
+        status_toast::dismiss_id(app, id);
+    }
+}
+
+fn notify(app: &mut App, session: &str, failure: Failure) {
     let message = match failure {
         Failure::Busy => "Wait for a workbook restore to finish and try again.",
         Failure::Spawn => "Could not start the workbook restore. Try again.",
         Failure::Locked => {
             "Nothing was restored. Close the workbook in Excel or LibreOffice and try again. If nobody has it open, delete its lock file (~$ or .~lock) in the same folder."
         }
-        Failure::Unavailable => {
-            "Nothing was restored. The workbook or its private backup could not be verified."
+        Failure::ReadOnly => {
+            "Nothing was restored. The Q&A log or its folder is read-only, or you don't have permission for it."
         }
+        Failure::DiskFull => "Nothing was restored. The disk is full.",
+        Failure::Missing => {
+            "Nothing was restored. The Q&A log or its folder can't be found. It may have been moved or deleted."
+        }
+        Failure::ArchiveMissing => {
+            "Nothing was restored. The copy in the Archive folder is gone. If someone moved or renamed it, put it back and try again."
+        }
+        Failure::ArchiveChanged => {
+            "Nothing was restored. The copy in the Archive folder was changed after the save."
+        }
+        Failure::NoBackup => {
+            "Nothing was restored. The app's copy of the earlier version is gone or damaged. Look for an earlier version in the Archive folder beside the log."
+        }
+        Failure::Unchanged => "Nothing was restored. The Q&A log is unchanged. Try again.",
+        Failure::Unavailable => "Nothing was restored. The workbook could not be verified.",
         Failure::Unconfirmed => {
             "Could not confirm the result. Check the workbook before trying again."
         }
     };
-    status_toast::fail(app, "Restore unavailable", message);
+    let (title, description) =
+        status_toast::noted(app, "Restore unavailable".into(), message.into());
+    let id = status_toast::show(app, Entry::new(title, description, true), None);
+    app.announce_urgent();
+    let notices = app.kernel.slots.get_or_default(&NOTICES);
+    notices.retain(|(of, _)| of.as_ref() != session);
+    if notices.len() == MAX_RESULTS {
+        notices.pop_front();
+    }
+    notices.push_back((session.into(), id));
 }

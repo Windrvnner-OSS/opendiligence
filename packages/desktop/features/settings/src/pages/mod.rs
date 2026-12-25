@@ -12,6 +12,7 @@ pub mod go_usage;
 pub mod model_entry;
 pub mod models;
 pub mod notifications;
+pub mod own_files;
 pub mod plugin_update;
 pub mod project;
 pub mod project_extensions;
@@ -83,6 +84,8 @@ pub struct State {
     pub servers: servers::State,
     /// The server the per-server pages show, and their Retry while it can't be reached.
     pub server: servers::Scope,
+    /// Preferences' folder of the user's own instructions and settings, once read.
+    pub own_files: Option<own_files::OwnFiles>,
     /// Preferences' Timeline section.
     pub timeline: timeline::State,
     /// New navigation Sessions to show custom days input.
@@ -181,6 +184,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         }
         Page::General => {
             sidebar_nav::sync_show_days_field(host);
+            own_files::load(host);
         }
         Page::Appearance => {
             let fields = appearance::Fields::from(host.settings());

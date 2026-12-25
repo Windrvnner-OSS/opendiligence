@@ -3177,7 +3177,15 @@ ExperimentalSessionRestoreWorkbookOutputStatus {
     Changed => "changed",
     Locked => "locked",
     Stale => "stale",
+    Readonly => "readonly",
+    Full => "full",
+    Missing => "missing",
+    ArchiveMissing => "archive-missing",
+    ArchiveChanged => "archive-changed",
+    Backup => "backup",
+    Unchanged => "unchanged",
     Unavailable => "unavailable",
+    Uncertain => "uncertain",
 }
 }
 
@@ -8423,7 +8431,10 @@ pub struct ProjectSavedSelectionExperimentalQa {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelectionExperimental {
-    pub qa: ProjectSavedSelectionExperimentalQa,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa: Option<ProjectSavedSelectionExperimentalQa>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -8478,6 +8489,8 @@ pub struct ProjectUpdateInputSelectionExperimentalQa {
 pub struct ProjectUpdateInputSelectionExperimental {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub qa: Option<Option<ProjectUpdateInputSelectionExperimentalQa>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -8499,8 +8512,33 @@ pub struct ProjectUpdateInput {
     pub commands: Option<ProjectCommands>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateResultExperimental {
+    pub notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateResult {
+    pub id: ProjectID,
+    pub canonical: AbsolutePath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcs: Option<ProjectVcs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ProjectIcon>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<ProjectCommands>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ProjectSavedSelection>,
+    pub time: ProjectTime,
+    pub sandboxes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProjectUpdateResultExperimental>,
+}
+
 /// Output of `Client::project_update`.
-pub type ProjectUpdateOutput = Project;
+pub type ProjectUpdateOutput = ProjectUpdateResult;
 
 /// Input of `Client::experimental_project_workbook_sheets`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -9385,6 +9423,22 @@ pub struct ConfigUpdated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
     pub data: ConfigUpdatedData,
+}
+
+/// Any value but `null`.
+pub type InstructionDiscoveryUpdatedData = crate::de::NotNull;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct InstructionDiscoveryUpdated {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::InstructionDiscoveryUpdated,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: InstructionDiscoveryUpdatedData,
 }
 
 /// Any value but `null`.
@@ -10588,6 +10642,7 @@ pub enum V2Event {
     WorktreeResolved(WorktreeResolved),
     CommandUpdated(CommandUpdated),
     ConfigUpdated(ConfigUpdated),
+    InstructionDiscoveryUpdated(InstructionDiscoveryUpdated),
     SkillUpdated(SkillUpdated),
     PtyCreated(PtyCreated),
     PtyUpdated(PtyUpdated),
@@ -10711,6 +10766,7 @@ impl V2Event {
             Some("worktree.resolved") => raw.variant().map(Self::WorktreeResolved),
             Some("command.updated") => raw.variant().map(Self::CommandUpdated),
             Some("config.updated") => raw.variant().map(Self::ConfigUpdated),
+            Some("instruction-discovery.updated") => raw.variant().map(Self::InstructionDiscoveryUpdated),
             Some("skill.updated") => raw.variant().map(Self::SkillUpdated),
             Some("pty.created") => raw.variant().map(Self::PtyCreated),
             Some("pty.updated") => raw.variant().map(Self::PtyUpdated),
@@ -10830,6 +10886,7 @@ impl V2Event {
             Self::WorktreeResolved(value) => value.r#type.as_str(),
             Self::CommandUpdated(value) => value.r#type.as_str(),
             Self::ConfigUpdated(value) => value.r#type.as_str(),
+            Self::InstructionDiscoveryUpdated(value) => value.r#type.as_str(),
             Self::SkillUpdated(value) => value.r#type.as_str(),
             Self::PtyCreated(value) => value.r#type.as_str(),
             Self::PtyUpdated(value) => value.r#type.as_str(),
@@ -10947,6 +11004,7 @@ impl V2Event {
             Self::WorktreeResolved(value) => value.id.as_str(),
             Self::CommandUpdated(value) => value.id.as_str(),
             Self::ConfigUpdated(value) => value.id.as_str(),
+            Self::InstructionDiscoveryUpdated(value) => value.id.as_str(),
             Self::SkillUpdated(value) => value.id.as_str(),
             Self::PtyCreated(value) => value.id.as_str(),
             Self::PtyUpdated(value) => value.id.as_str(),
@@ -11064,6 +11122,7 @@ impl V2Event {
             Self::WorktreeResolved(value) => Some(value.created),
             Self::CommandUpdated(value) => Some(value.created),
             Self::ConfigUpdated(value) => Some(value.created),
+            Self::InstructionDiscoveryUpdated(value) => Some(value.created),
             Self::SkillUpdated(value) => Some(value.created),
             Self::PtyCreated(value) => Some(value.created),
             Self::PtyUpdated(value) => Some(value.created),
@@ -11180,6 +11239,7 @@ impl V2Event {
             Self::WorktreeResolved(value) => value.metadata.as_ref(),
             Self::CommandUpdated(value) => value.metadata.as_ref(),
             Self::ConfigUpdated(value) => value.metadata.as_ref(),
+            Self::InstructionDiscoveryUpdated(value) => value.metadata.as_ref(),
             Self::SkillUpdated(value) => value.metadata.as_ref(),
             Self::PtyCreated(value) => value.metadata.as_ref(),
             Self::PtyUpdated(value) => value.metadata.as_ref(),
@@ -11297,6 +11357,7 @@ impl V2Event {
             | Self::WorktreeUpdated(_)
             | Self::CommandUpdated(_)
             | Self::ConfigUpdated(_)
+            | Self::InstructionDiscoveryUpdated(_)
             | Self::SkillUpdated(_)
             | Self::PtyCreated(_)
             | Self::PtyUpdated(_)
@@ -11414,6 +11475,7 @@ impl V2Event {
             | Self::WorktreeUpdated(_)
             | Self::CommandUpdated(_)
             | Self::ConfigUpdated(_)
+            | Self::InstructionDiscoveryUpdated(_)
             | Self::SkillUpdated(_)
             | Self::PtyCreated(_)
             | Self::PtyUpdated(_)
@@ -11531,6 +11593,7 @@ impl V2Event {
             | Self::WorktreeUpdated(_)
             | Self::CommandUpdated(_)
             | Self::ConfigUpdated(_)
+            | Self::InstructionDiscoveryUpdated(_)
             | Self::SkillUpdated(_)
             | Self::PtyCreated(_)
             | Self::PtyUpdated(_)
@@ -11650,6 +11713,7 @@ pub enum EventKind {
     WorktreeResolved,
     CommandUpdated,
     ConfigUpdated,
+    InstructionDiscoveryUpdated,
     SkillUpdated,
     PtyCreated,
     PtyUpdated,
@@ -11694,7 +11758,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 111;
+    pub const COUNT: usize = 112;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11770,6 +11834,7 @@ impl EventKind {
             "worktree.resolved" => Self::WorktreeResolved,
             "command.updated" => Self::CommandUpdated,
             "config.updated" => Self::ConfigUpdated,
+            "instruction-discovery.updated" => Self::InstructionDiscoveryUpdated,
             "skill.updated" => Self::SkillUpdated,
             "pty.created" => Self::PtyCreated,
             "pty.updated" => Self::PtyUpdated,
@@ -11894,6 +11959,7 @@ impl V2Event {
             Self::WorktreeResolved(_) => EventKind::WorktreeResolved,
             Self::CommandUpdated(_) => EventKind::CommandUpdated,
             Self::ConfigUpdated(_) => EventKind::ConfigUpdated,
+            Self::InstructionDiscoveryUpdated(_) => EventKind::InstructionDiscoveryUpdated,
             Self::SkillUpdated(_) => EventKind::SkillUpdated,
             Self::PtyCreated(_) => EventKind::PtyCreated,
             Self::PtyUpdated(_) => EventKind::PtyUpdated,
@@ -15345,9 +15411,19 @@ pub struct ConfigEntryDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDirectoryExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problems: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDirectory {
     pub r#type: tag::Directory,
     pub path: AbsolutePath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ConfigEntryDirectoryExperimental>,
 }
 
 /// `Config.Entry`, tagged by `type`.
@@ -16237,9 +16313,10 @@ pub mod tag {
         FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled", FormCreated = "form.created",
         FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image", Incompatible = "incompatible",
         Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
-        InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
-        Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
-        LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
+        InstallationUpdated = "installation.updated", InstructionDiscoveryUpdated = "instruction-discovery.updated",
+        Integer = "integer", IntegrationUpdated = "integration.updated", Iroh = "iroh", Json = "json", Key = "key",
+        Local = "local", LocationShutdown = "location.shutdown", LocationSwitched = "location-switched",
+        LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
         McpStatusChanged = "mcp.status.changed", ModelSwitched = "model-switched", ModelUpdated = "model.updated",
         ModelsDevRefreshed = "models-dev.refreshed", Move = "move", Multiselect = "multiselect", Native = "native",
         NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline", Oidc = "oidc",

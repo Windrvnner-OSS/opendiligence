@@ -1131,7 +1131,10 @@ export type McpResourceContent = { server: string; uri: string; contents: Array<
 export type ProjectSavedSelection = {
   folders: Array<string>
   files: Array<string>
-  experimental?: { qa: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string } }
+  experimental?: {
+    qa?: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }
+    web?: boolean
+  }
   revision: string
 }
 
@@ -2350,6 +2353,15 @@ export type ConfigUpdated = {
   data: {}
 }
 
+export type InstructionDiscoveryUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "instruction-discovery.updated"
+  location?: LocationRef
+  data: {}
+}
+
 export type SkillUpdated = {
   id: EventID
   created: number
@@ -2735,6 +2747,19 @@ export type Project = {
   selection?: ProjectSavedSelection
   time: ProjectTime
   sandboxes: Array<string>
+}
+
+export type ProjectUpdateResult = {
+  id: ProjectID
+  canonical: AbsolutePath
+  vcs?: ProjectVcs
+  name?: string
+  icon?: ProjectIcon
+  commands?: ProjectCommands
+  selection?: ProjectSavedSelection
+  time: ProjectTime
+  sandboxes: Array<string>
+  experimental?: { notice: string }
 }
 
 export type ProjectUpdated = {
@@ -3269,7 +3294,7 @@ export type ConfigEntry =
         }
       }
     }
-  | { type: "directory"; path: AbsolutePath }
+  | { type: "directory"; path: AbsolutePath; experimental?: { problems?: Array<string>; instructions?: Array<string> } }
 
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
@@ -3676,6 +3701,7 @@ export type V2Event =
   | WorktreeResolved
   | CommandUpdated
   | ConfigUpdated
+  | InstructionDiscoveryUpdated
   | SkillUpdated
   | PtyCreated
   | PtyUpdated
@@ -4710,7 +4736,20 @@ export type ExperimentalSessionCitationOutput = {
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
 
 export type ExperimentalSessionRestoreWorkbookOutput = {
-  status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+  status:
+    | "restored"
+    | "changed"
+    | "locked"
+    | "stale"
+    | "readonly"
+    | "full"
+    | "missing"
+    | "archive-missing"
+    | "archive-changed"
+    | "backup"
+    | "unchanged"
+    | "unavailable"
+    | "uncertain"
 }
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
@@ -5194,6 +5233,7 @@ export type ProjectUpdateInput = {
               readonly reference: string | null
             }
           } | null
+          readonly web?: boolean
         }
       }
     | undefined
@@ -5203,7 +5243,7 @@ export type ProjectUpdateInput = {
   readonly commands?: { readonly start?: string } | undefined
 }
 
-export type ProjectUpdateOutput = Project
+export type ProjectUpdateOutput = ProjectUpdateResult
 
 export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
 
@@ -5442,6 +5482,7 @@ export type EventSubscribeInput = {
         | "worktree.resolved"
         | "command.updated"
         | "config.updated"
+        | "instruction-discovery.updated"
         | "skill.updated"
         | "pty.created"
         | "pty.updated"
