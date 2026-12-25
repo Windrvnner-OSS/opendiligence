@@ -10,7 +10,7 @@ pub mod allowed;
 mod avatar;
 mod menu;
 pub mod qa_dialog;
-mod workbook;
+pub mod workbook;
 
 use opencode_i18n::t;
 use opencode_kit::model::{Project, project_meta};
@@ -87,6 +87,8 @@ pub struct State {
     /// Whether the server reported `LocationNotFoundError` for the loaded project's folder
     /// (`workspaces/location.tsx:63-77`, works on both local and remote servers).
     pub missing: bool,
+    /// The saved Q&A logs whose workbook was gone when the folder was last checked.
+    pub missing_logs: Vec<String>,
     pub access: access::Access,
     access_filter: access::Filter,
     pub allowed: allowed::Allowed,
@@ -124,13 +126,15 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.sent = (shown, meta.start.clone());
         st.failed.clear();
         st.missing = false;
+        st.missing_logs.clear();
         st.access_filter = access::Filter::default();
         st.allowed = allowed::Allowed::default();
         st.workbook = workbook::Draft::default();
     }
+    let logs = active_project_id(s).and_then(|id| project_meta(&id).selection).map(|x| workbook::saved(&x)).unwrap_or_default();
     let access = &mut s.settings_pages_mut().project.access;
     if let access::Effect::CheckLocation = access.step(access::Event::Load { dir, reset }) {
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned() }));
+        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned(), logs }));
     }
     match tab {
         Tab::Worktrees => {
