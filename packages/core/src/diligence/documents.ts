@@ -1,5 +1,6 @@
 export * as Documents from "./documents.js"
 
+import { isUtf8 } from "node:buffer"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { ToolFailure } from "@opencode/ai/effect"
@@ -12,13 +13,14 @@ import { Environment } from "../environment/index.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
+import { DealSearch } from "./search.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 import { PageReader } from "./page-reader.js"
 import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 8
+const VERSION = 11
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -51,7 +53,7 @@ export const WorkbookNumbers = Context.Reference<"display" | "full">("@opencode/
 // limit.
 // Ordinary reads page it for the model.
 export const WholeText = Context.Reference<boolean>("@opencode/Documents/WholeText", { defaultValue: () => false })
-export const wholeLimit = 16 * 1024 * 1024
+const wholeLimit = 16 * 1024 * 1024
 
 // Changed inputs for the recalculation tool's nested read, as `[scenarios, outputs]`: the `[cell, value]` pairs of each
 // scenario, and the cells or ranges to report. The read then returns the engine's answer instead of the text.
@@ -340,9 +342,9 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
   }
 }
 
-// A file version is its path, number mode, local day and the size and time from stat. The day is part of it
+// A file version is its path, number mode, local day, stamp and size. The day is part of it
 // because TODAY() and NOW() are evaluated at extraction; NOW() keeps the first read's time until the key changes.
-type Version = readonly [absolute: AbsolutePath, numbers: Numbers, day: number, size: number, mtimeMs: number]
+type Version = readonly [absolute: AbsolutePath, numbers: Numbers, day: number, stamp: string, size: number]
 
 const originalPdf = Effect.fnUntraced(function* (files: Environment.Files, absolute: AbsolutePath) {
   const input = yield* ReadToolFileSystem.read(files, absolute, absolute)
@@ -374,7 +376,7 @@ function blocks(rows: readonly Row[]) {
 
 // Files are read inside the permit, so files waiting for their turn take no memory.
 const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
-  const [absolute, numbers, , size] = version
+  const [absolute, numbers, , , size] = version
   const ext = path.extname(absolute).toLowerCase()
   // Large PDFs wait for their own turn, so they never hold up the other readers.
   if (ext === ".pdf") {
@@ -483,9 +485,9 @@ export interface Saved {
   readonly removals?: number
 }
 
-// The saved text of a file is current while its size and time are, and the day where the workbook uses it.
-const stamps = (info: { readonly size: number; readonly mtimeMs: number }, day: number) => {
-  const always = `${VERSION}:${info.size}:${info.mtimeMs}`
+// The saved text of a file is current while its stamp is, and the day where the workbook uses it.
+const stamps = (info: Environment.FileInfo, day: number) => {
+  const always = `${VERSION}:${Environment.versionOf(info)}`
   return { always, today: `${always}:${day}` }
 }
 
@@ -544,7 +546,7 @@ export const copy = Effect.fn("Documents.copy")(
       const stamp = stamps(info, 0).always
       const found = yield* saved.store.get(absolute, [stamp])
       if (found) return { values: found.values, warnings: [] }
-      const values = decoded(yield* contents(files, absolute, info.size))
+      const values = terminated(decoded(yield* contents(files, absolute, info.size)))
       if (!values) return
       yield* saved.store.set({
         deal: saved.deal,
@@ -559,17 +561,110 @@ export const copy = Effect.fn("Documents.copy")(
   Effect.orElseSucceed(() => undefined),
 )
 
-// Decodes a file as ripgrep does: only by its byte order mark, which is not part of the text. A file with other zero
-// bytes is not text.
+/** The lines of a text file in an encoding that ripgrep doesn't know. None if ripgrep can read the file itself. */
+export const converted = Effect.fn("Documents.converted")(
+  function* (files: Environment.Files, absolute: AbsolutePath) {
+    const { size } = yield* files.stat(absolute)
+    if (size > copyLimit) return
+    return yield* contents(files, absolute, size).pipe(
+      Effect.map((bytes) => (isUtf8(bytes) || utf16(Buffer.from(bytes)) ? undefined : terminated(decoded(bytes)))),
+      copies.withPermits(Math.max(size, 1)),
+    )
+  },
+  Effect.orElseSucceed(() => undefined),
+)
+
+/** Whether a search can miss letters in this text file, because it is too large to convert. */
+export const unconverted = Effect.fn("Documents.unconverted")(
+  function* (files: Environment.Files, absolute: AbsolutePath) {
+    const { size } = yield* files.stat(absolute)
+    if (size <= copyLimit) return false
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    const length = 4 * 1024 * 1024
+    for (let offset = 0; offset < size; offset += length) {
+      const { bytes } = yield* files.read(absolute, { offset, length })
+      if (!offset && utf16(Buffer.from(bytes))) return false
+      const valid = yield* Effect.try(() => decoder.decode(bytes, { stream: offset + length < size })).pipe(
+        Effect.option,
+      )
+      if (valid._tag === "None") return true
+    }
+    return false
+  },
+  Effect.orElseSucceed(() => false),
+)
+
+const terminated = (text?: Buffer) =>
+  !text?.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
+
+// The text in UTF-8, without a byte order mark. A file with zero bytes that are not part of UTF-16 is not text.
 function decoded(input: Uint8Array) {
   const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
   const encoding = utf16(bytes)
   const text = encoding
     ? Buffer.from(new TextDecoder(encoding).decode(bytes))
-    : bytes.subarray(bytes.toString("hex", 0, 3) === "efbbbf" ? 3 : 0)
-  if (text.includes(0)) return
-  return !text.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
+    : western(bytes.subarray(bytes.toString("hex", 0, 3) === "efbbbf" ? 3 : 0))
+  return text.includes(0) ? undefined : text
 }
+
+// Reads each line that isn't UTF-8 as Windows-1252, so that one such line doesn't garble the others.
+function western(bytes: Buffer) {
+  if (isUtf8(bytes)) return bytes
+  const decoder = new TextDecoder("windows-1252")
+  const lines: Buffer[] = []
+  for (let at = 0; at < bytes.length; ) {
+    const end = bytes.indexOf(10, at) + 1 || bytes.length
+    const line = bytes.subarray(at, end)
+    lines.push(isUtf8(line) ? line : Buffer.from(decoder.decode(line)))
+    at = end
+  }
+  return Buffer.concat(lines)
+}
+
+/**
+ * Reads a file that has no extracted text. OpenCode only knows UTF-8, but Excel also writes UTF-16 ("Unicode Text") and
+ * Windows-1252 ("CSV" on Windows). Such a file is converted in memory and read from there.
+ */
+export const readPlain = Effect.fn("Documents.readPlain")(function* (
+  files: Environment.Files,
+  absolute: AbsolutePath,
+  resource: string,
+  input: PageInput,
+) {
+  const whole = (yield* WholeText) ? wholeLimit : undefined
+  const found = yield* ReadToolFileSystem.read(files, absolute, resource, input, whole).pipe(Effect.result)
+  const garbled =
+    found._tag === "Failure"
+      ? found.failure instanceof ReadToolFileSystem.BinaryFileError
+      : found.success.type === "text" && (found.success.oversized?.excerpt ?? found.success.content).includes("\ufffd")
+  if (!garbled) return { output: yield* Effect.fromResult(found) }
+  const { bytes: start, info } = yield* files.read(absolute, { offset: 0, length: 2 })
+  const unicode = utf16(Buffer.from(start))
+  if (found._tag === "Failure" && !unicode) return yield* Effect.fail(found.failure)
+  const unread = `Some letters in ${resource} could not be read and show as \ufffd.`
+  if (info.size > copyLimit)
+    return found._tag === "Success"
+      ? {
+          output: found.success,
+          notice: unread,
+          warning: { summary: "Some letters could not be read", details: [unread] },
+        }
+      : yield* new ToolFailure({ message: `${resource} is too large to convert from UTF-16. Save it as UTF-8 first.` })
+  const bytes = yield* contents(files, absolute, info.size)
+  const text = decoded(bytes)
+  if (!text || isUtf8(bytes)) return { output: yield* Effect.fromResult(found) }
+  const memory = Environment.makeFiles(Environment.makeMemoryDriver())
+  const file = AbsolutePath.make("/text")
+  yield* memory.write(file, text)
+  const output = yield* ReadToolFileSystem.read(memory, file, resource, input, whole)
+  if (unicode) return { output }
+  const guessed = `Some letters in ${resource} are not UTF-8. They were read as Windows-1252.`
+  return {
+    output,
+    notice: `${guessed} If a name looks wrong, tell the user.`,
+    warning: { summary: "Some letters were guessed", details: [guessed], minor: true as const },
+  }
+})
 
 /** The lines of a `Text` block. */
 export const lines = (block: Buffer) => block.toString().split("\n").slice(0, -1)
@@ -603,7 +698,7 @@ export const text = Effect.fn("Documents.text")(function* (
     const existing = caches.get(files)
     const snapshotOf = existing ?? (yield* snapshots(proc, files))
     if (!existing) caches.set(files, snapshotOf)
-    const text = found ?? (yield* snapshotOf([absolute, numbers, day, info.size, info.mtimeMs]))
+    const text = found ?? (yield* snapshotOf([absolute, numbers, day, Environment.versionOf(info), info.size]))
     if (keeping && !found)
       yield* keeping.store.set({
         deal: keeping.deal,
@@ -630,11 +725,12 @@ export const extract = Effect.fn("Documents.extract")(function* (...input: Param
   return pairs(yield* text(...input))
 })
 
-function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "visual"> & { readonly notice?: string }) {
+function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "warnings" | "visual"> & { readonly notice?: string }) {
   const names = lines(doc.labels)
   return {
     lines: lines(doc.values).map((value, index) => [names[index]!, value] as const),
     notice: doc.notice,
+    warnings: doc.warnings,
     visual: doc.visual,
   }
 }
@@ -669,12 +765,12 @@ const look = Effect.fnUntraced(function* (
       .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
     const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
     const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
-    const merged = blocks(rows)
+    const merged = { ...blocks(rows), warnings: visual.length ? doc.warnings : [] }
     yield* saved.store.set({
       deal: saved.deal,
       file,
       stamp,
-      text: { ...merged, warnings: visual.length ? doc.warnings : [], visual, dated: false },
+      text: { ...merged, visual, dated: false },
       removals,
     })
     return pairs({ ...merged, notice: visual.length ? doc.notice : undefined, visual })
@@ -769,6 +865,17 @@ export const read = Effect.fn("Documents.read")(function* (
       Effect.orElseSucceed(() => original.bytes),
     ),
   }
+  // What the user is told as well. The rest of the notice only helps the model read.
+  const warning = DealSearch.partial(
+    doc.warnings,
+    [
+      doc.notice,
+      left.length && `Not reviewed visually: ${pageRanges(left)}.`,
+      missing.length &&
+        `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."}`,
+    ].filter((detail) => typeof detail === "string"),
+    !!attachment && !left.length,
+  )
   const pdfNotice = [
     doc.notice,
     attachment &&
@@ -781,7 +888,7 @@ export const read = Effect.fn("Documents.read")(function* (
     .filter(Boolean)
     .join("\n")
   const selected = doc.lines.some(([label]) => !range || inRange(pageNumber(label)))
-  if (!selected && attachment) return { output: attachment, notice: pdfNotice }
+  if (!selected && attachment) return { output: attachment, notice: pdfNotice, warning }
   if (!selected && range)
     return yield* new ToolFailure({
       message: problem || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
@@ -837,5 +944,5 @@ export const read = Effect.fn("Documents.read")(function* (
           : undefined
       : undefined
   const notice = [pdfNotice, more].filter(Boolean).join("\n") || undefined
-  return { output, notice, attachment }
+  return { output, notice, warning, attachment }
 })

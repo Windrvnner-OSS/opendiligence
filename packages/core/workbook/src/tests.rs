@@ -7,6 +7,7 @@ use xlsx_model::{Color, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
 const TABLES: &[u8] = include_bytes!("fixtures/tables.xlsx");
+const PAIR: &[u8] = include_bytes!("fixtures/pair.xlsx");
 const CONTINUED: &[u8] = include_bytes!("../../test/diligence/continued.xlsx");
 const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
 
@@ -337,9 +338,15 @@ fn lists_the_ranges_that_formulas_and_names_read() {
     let same = ((9..=30).chain([40])).map(|row| (0, format!("A{row}"), summary));
     let own = [
         ("T1", "COUNTIF(E6:K7,\"Open\")+K7+SUM(E6:F6)"),
+        ("T2", "COUNTA(Offset(M5,1,0,2,1))"),
         // Filled down.
         ("T7", "COUNTA(K$6:K7)"),
         ("T8", "COUNTA(K$6:K7)"),
+        // A share of the total isn't a running count, and a total takes in new questions.
+        ("U6", "N6/SUM(N$6:N$7)"),
+        ("U7", "N7/SUM(N$6:N$7)"),
+        ("U8", "SUM(N$6:N$7)"),
+        ("V7", "SUM(O$6:O7)-SUM(O$6:O6)"),
     ];
     for (sheet, cell, formula) in same.chain(own.map(|(cell, text)| (1, cell.into(), text))) {
         let value = Cell {
@@ -363,7 +370,9 @@ fn lists_the_ranges_that_formulas_and_names_read() {
     let reads = json!([
         ["E6", "K7", ["Q&A!T1"]],
         ["K6", "K7", places],
-        ["L6", "L7", ["the name Questions"]]
+        ["L6", "L7", ["the name Questions"]],
+        ["M6", "M7", ["Q&A!T2"]],
+        ["N6", "N7", ["Q&A!U6:U7"]]
     ]);
     assert_eq!(sheets[1]["reads"], reads);
     assert_eq!(sheets[0]["reads"], json!([]));
@@ -515,6 +524,20 @@ fn names_the_cell_it_cannot_write() {
     }
     // This filter is beside the log.
     write("S5:T7", "P5", 0).unwrap();
+}
+
+#[test]
+fn writes_into_a_hidden_row_which_stays_hidden() {
+    let mut model = source().model().clone();
+    model.sheets[0].row_heights.insert(1, 0.0);
+    model.sheets[0].set_calculated_value(CellRef::new(1, 0), literal(&json!(5)).unwrap());
+    let mut batch = batch();
+    (batch.changes[0].cell, batch.changes[0].before) = ("A2".into(), json!(5));
+    let saved = Workbook::open(&edit(&package(model), &mut batch, false).unwrap()).unwrap();
+    let log = &saved.model().sheets[0];
+    assert!(log.row_hidden(1));
+    let value = &log.cell(CellRef::new(1, 0)).unwrap().value;
+    assert_eq!(*value, literal(&json!(2)).unwrap());
 }
 
 // Adds a question in each of the rows.
@@ -831,6 +854,189 @@ fn new_headings_go_into_the_table_or_filter_beside_them() {
     assert_eq!(part(&file, "xl/workbook.xml"), names);
 }
 
+#[test]
+fn addresses_follow_the_totals_row() {
+    let mut parts = BTreeMap::from_iter(unzip_parts(TABLES).unwrap());
+    let mut change = |part: &str, from: &str, to: &str| {
+        let xml = String::from_utf8(parts[part].clone()).unwrap();
+        assert!(xml.contains(from), "{part}: {from}");
+        parts.insert(part.into(), xml.replace(from, to).into_bytes());
+    };
+    let (log, cover) = ("xl/worksheets/sheet1.xml", "xl/worksheets/sheet4.xml");
+    change(
+        log,
+        "SUBTOTAL(103,Requests[Question])",
+        "SUBTOTAL(103,C$4:C$6)&amp;A7",
+    );
+    let table = "xl/tables/table1.xml";
+    change(
+        table,
+        "totalsRowFunction=\"count\"/>",
+        "totalsRowFunction=\"custom\"><totalsRowFormula>SUBTOTAL(103,C$4:C$6)&amp;A7</totalsRowFormula></tableColumn>",
+    );
+    // Only the addresses change, also in a formula with parts that the app can't read.
+    let mixed = "IF('Q&amp;A'!$C$7,Requests[[#Totals],[Question]],)&amp;SUM(ROWS('Q&amp;A'!C4:C7),'Q&amp;A'!C6)";
+    change(cover, "Requests[[#Totals],[Question]]", mixed);
+    // Two cells share a formula, and a table keeps the one of its column.
+    change(
+        cover,
+        "<f>COUNTIF('Q&amp;A'!E:E,\"Open\")</f><v>2</v></c>",
+        r#"<f t="shared" ref="A1:B1" si="0">'Q&amp;A'!C7</f><v>2</v></c><c r="B1"><f t="shared" si="0"/><v>0</v></c>"#,
+    );
+    // Above the log, only one of the two reads the total. In the totals row, neither changes.
+    let shared = |cells: &str, formula: &str| {
+        let [first, last] = [0, 1].map(|i| cells.split(':').nth(i).unwrap());
+        [
+            format!(
+                r#"<c r="{first}"><f t="shared" ref="{cells}" si="1">{formula}</f><v>0</v></c>"#
+            ),
+            format!(r#"<c r="{last}"><f t="shared" si="1"/><v>0</v></c>"#),
+        ]
+    };
+    let [first, last] = shared("M1:M2", "C6");
+    let rows = format!("{first}</row><row r=\"2\">{last}</row><row r=\"3\">");
+    change(log, "</row><row r=\"3\">", &rows);
+    let cells = shared("H7:I7", "COUNTA(Cover!B:B)").concat();
+    let cells = cells.replace("si=\"1\"", "si=\"2\"") + "<c r=\"J7\"";
+    change(log, "<c r=\"J7\"", &cells);
+    let (other, spare) = ("xl/worksheets/sheet3.xml", "xl/tables/table2.xml");
+    let days = "IF(B2=\"\",\"\",TODAY()-B2)";
+    change(other, days, "'Q&amp;A'!$C$7");
+    change(spare, days, "'Q&amp;A'!$C$7");
+    let file = rezip_parts(&Vec::from_iter(parts)).unwrap();
+    let saved = ask(&file, "Q&A", 3, 7..=8).unwrap();
+    let formulas = package::take_out(&saved).unwrap().1;
+    for (part, cell, formula) in [
+        (log, "C9", "<f>SUBTOTAL(103,C$4:C$8)&amp;A9</f>"),
+        (log, "M1", "<f>C6</f>"),
+        (log, "M2", "<f>C9</f>"),
+        (log, "H9", "<f>COUNTA(Cover!B:B)</f>"),
+        (log, "I9", "<f>COUNTA(Cover!C:C)</f>"),
+        (cover, "A1", "<f>'Q&amp;A'!C9</f>"),
+        (cover, "B1", "<f>'Q&amp;A'!D9</f>"),
+        (other, "G2", "<f>'Q&amp;A'!$C$9</f>"),
+        (
+            cover,
+            "A2",
+            &*mixed.replace("$7", "$9").replace(":C7", ":C9"),
+        ),
+    ] {
+        assert!(
+            formulas[part][cell].contains(formula),
+            "{}",
+            formulas[part][cell]
+        );
+    }
+    let parts = BTreeMap::from_iter(unzip_parts(&saved).unwrap());
+    let [table, spare] = [table, spare].map(|part| String::from_utf8_lossy(&parts[part]));
+    assert!(table.contains("<totalsRowFormula>SUBTOTAL(103,C$4:C$8)&amp;A9</"));
+    assert!(spare.contains("<calculatedColumnFormula>'Q&amp;A'!$C$9</"));
+}
+
+#[test]
+fn a_formula_with_the_totals_of_two_tables_is_refused() {
+    let error = ask(PAIR, "Q&A", 1, 4..=5).unwrap_err().to_string();
+    assert!(
+        error.starts_with("Refused: Summary!A1 uses an address in Q&A!D1:E4"),
+        "{error}"
+    );
+}
+
+#[test]
+fn changes_only_the_addresses_it_is_sure_about() {
+    // The log has a table with its totals in row 9, and Status beside it.
+    let mut batch = batch();
+    batch.own = ["A4", "B4", "D4"].map(Into::into).into();
+    let table = CellRange::parse_a1("A4:C9").unwrap();
+    let moved = |own, formula: &str| {
+        let owner = if own { "Log" } else { "Summary" };
+        package::moved(formula, own, owner, &batch, ("Log", table), 3)
+    };
+    let changes = [
+        (true, "COUNTA(B5:B8)/A9", "COUNTA(B5:B11)/A12"),
+        (true, "COUNTIF(B$5:B$8,H5)", "COUNTIF(B$5:B$11,H5)"),
+        (false, "Log!B9&Log!B8", "Log!B12&Log!B8"),
+        (
+            false,
+            "SUM('log'!A9:C9,[1]Log!B9)",
+            "SUM('log'!A12:C12,[1]Log!B9)",
+        ),
+        (false, "COUNTA(Log!B5:B9)", "COUNTA(Log!B5:B12)"),
+        (
+            false,
+            "Rate*INDEX(Log!A9:C9,2)",
+            "Rate*INDEX(Log!A12:C12,2)",
+        ),
+        (false, "[1]!Rate*Log!B9", "[1]!Rate*Log!B12"),
+        (
+            true,
+            "SUMPRODUCT((C5:C8=\"Open\")*B5:B8)",
+            "SUMPRODUCT((C5:C11=\"Open\")*B5:B11)",
+        ),
+        // BetterOffice can't read the heading "#" by itself.
+        (true, "SUM(C5:C8)/MAX(Log['#])", "SUM(C5:C11)/MAX(Log['#])"),
+    ];
+    for (own, formula, next) in changes {
+        assert_eq!(moved(own, formula), Some(Some(next.into())), "{formula}");
+    }
+    let same = [
+        (true, "SUBTOTAL(103,Requests[Question])/H5"),
+        (true, "SUM(H5:H8)+COUNTA(B:B)"),
+        (true, "Summary!B9"),
+        (false, "COUNTA(Log!B5:B8)"),
+        (false, "B9+INDEX(Log!B5:B8,2)"),
+        (false, "SUM([Amount])"),
+        (true, "ROW()-ROW(B4)-1"),
+        (true, "SUM(OFFSET(C$4,1,0,ROWS(Log),1))"),
+        (false, "\"Log: \"&COUNTA(Log['#])"),
+        (false, "Closed?&\"Log\""),
+    ];
+    for (own, formula) in same {
+        assert_eq!(moved(own, formula), Some(None), "{formula}");
+    }
+    let unsure = [
+        (true, "B8"),
+        (true, "COUNTA(B5:B7)"),
+        (true, "COUNTIF(D5:D8,\"Open\")"),
+        (true, "COUNTIFS(B5:B8,\"*\",H5:H8,\"Open\")"),
+        (true, "SUM(OFFSET(B9,-4,0,4,1))"),
+        (false, "OFFSET(Log!B4,5,0)"),
+        (false, "OFFSET(Log!B9,A1,0)"),
+        (false, "INDEX(Log!B5:B9,5)"),
+        (false, "index(Log!B5:B9,5)"),
+        (false, "HLOOKUP(\"Amount\",Log!A4:C9,6,FALSE)"),
+        (false, "_xlfn.CHOOSEROWS(Log!B5:B9,5)"),
+        (false, "_xlfn.TAKE(Log!B5:B9,5)"),
+        (false, "_xlfn.DROP(Log!B5:B9,4)"),
+        (false, "COUNTA(Log!B5:Log!B9)"),
+        (false, "SUM(First:Log!B9)"),
+        (false, "ROWS(Log!B9:B9)"),
+        (false, "SUM(Log!A9:D9)"),
+        (false, "COUNTIFS(Log!B5:B9,\"*\",Log!D5:D9,\"Open\")"),
+        (false, "COUNTIF(Log!C5:C9,\"Open\")/COUNTA(Log!B5:B8)"),
+        (false, "[Amount]/Log!B9"),
+        (false, "SUM(Log!B9:B200)"),
+        (true, "SUMPRODUCT(C5:C8,Summary!B5:B8)"),
+        (false, "SUMPRODUCT(Log!C5:C9,B5:B9)"),
+        // The other half can be as long, but its size isn't visible.
+        (false, "SUMPRODUCT(Log!C5:C9,Weights)"),
+        (false, "SUMPRODUCT(Log!C5:C9,Product)"),
+        (false, "SUMPRODUCT(Log!C5:C9,Summary!Weights)"),
+        (false, "SUMPRODUCT(Log!C5:C9,TRANSPOSE(B1:F1))"),
+        (false, "SUMPRODUCT(Log!C5:C9,{1;2;3;4;5})"),
+        (true, "SUMPRODUCT(C5:C8,Fees[Weight])"),
+        (true, "COUNTA(B5:B8)-Closed?"),
+        (false, "Closed?+Log!B9"),
+    ];
+    for (own, formula) in unsure {
+        assert_eq!(moved(own, formula), None, "{formula}");
+    }
+    batch.sheet = "Bob's".into();
+    let moved = |formula| package::moved(formula, false, "Summary", &batch, ("Log", table), 3);
+    assert_eq!(moved("'Bob''s'!B9"), Some(Some("'Bob''s'!B12".into())));
+    assert_eq!(moved("Closed?+'Bob''s'!B9"), None);
+}
+
 // The numbers are a table's formula column. Status and the dates are beside the table and formatted cell by cell.
 #[test]
 fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
@@ -1044,16 +1250,17 @@ fn names_what_stops_new_questions() {
             "Q&A!A7:B7 is hidden, merged or linked".into(),
         ),
         // Formulas that would miss the new rows, or read a question instead of a total.
+        (sheet, "Requests[Question]", "C6", format!("Q&A!C7 {moves}")),
         (
             sheet,
-            "Requests[Question]",
-            "C4:C6",
-            format!("Q&A!C7 {moves}"),
+            "<f>ROW()-3</f><v>3</v>",
+            "<f>C7</f><v>3</v>",
+            format!("Q&A!K6 {moves}"),
         ),
         (
             "sheet4",
             "Requests[[#Totals],[Question]]",
-            "'Q&amp;A'!C7",
+            "SUM('Q&amp;A'!C7:K7)",
             format!("Cover!A2 {moves}"),
         ),
     ] {
@@ -1118,6 +1325,11 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
             assert_eq!(cell(at).value, literal(&json!(serial)).unwrap());
             assert_eq!(cells[at], json!({"days":20808}));
         }
+        // Also in a hidden row, which the chat can show.
+        let mut model = book.model().clone();
+        model.sheets[1].row_heights.insert(7, 0.0);
+        let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+        assert_eq!(sheets[1]["hidden"]["F8"], json!({"days":20808}));
         assert_eq!(cells["G8"], "2026-12-21");
         let styles = &book.model().styles;
         let style = cell("K8").style.unwrap();
@@ -1284,4 +1496,39 @@ fn saves_a_log_with_byte_order_marks() {
     let marked = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 8..=9).unwrap();
     let plain = ask(LOG, "Q&A", 3, 8..=9).unwrap();
     assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&plain).unwrap());
+}
+
+// The app names a real date by its text.
+#[test]
+fn corrects_a_cell_with_a_real_date() {
+    let fix = |file: &[u8], cell: &str, before: Value, value: Value| {
+        let mut fixed = batch();
+        fixed.sheet = "Q&A".into();
+        fixed.header = 5;
+        let text_only = before.is_string() && value.is_string();
+        fixed.changes = vec![Change {
+            cell: cell.into(),
+            before,
+            value,
+        }];
+        edit(file, &mut fixed, text_only)
+    };
+    let shown = |file: &[u8], cell: &str| {
+        catalog(&Workbook::open(file).unwrap()).unwrap()[1]["cells"][cell].clone()
+    };
+    let mut from_1904 = Workbook::open(LOG).unwrap().model().clone();
+    from_1904.date_system = DateSystem::V1904;
+    for source in [LOG, &package(from_1904)] {
+        let dated = fix(source, "L8", json!(""), json!({"days":20808})).unwrap();
+        assert_eq!(shown(&dated, "L8"), json!({"days":20808}));
+        let moved = fix(&dated, "L8", json!("2026-12-21"), json!({"days":20809})).unwrap();
+        assert_eq!(shown(&moved, "L8"), json!({"days":20809}));
+        let text = fix(&dated, "L8", json!("2026-12-21"), json!("To follow")).unwrap();
+        assert_eq!(shown(&text, "L8"), "To follow");
+        let cleared = fix(&dated, "L8", json!("2026-12-21"), json!("")).unwrap();
+        assert_eq!(shown(&cleared, "L8"), Value::Null);
+        // Someone changed it since.
+        let error = fix(&moved, "L8", json!("2026-12-21"), json!({"days":20810})).unwrap_err();
+        assert_eq!(error.to_string(), "Changed target");
+    }
 }
