@@ -26,6 +26,7 @@ import { testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { readInitial } from "../lib/instructions"
 import { echoMcpHandler } from "../fixture/mcp-echo"
+import { identityProvider } from "../fixture/oidc"
 import { toolIdentity } from "../lib/tool"
 
 const root = await tmpdir()
@@ -33,6 +34,7 @@ const home = path.join(root.path, "home")
 const own = path.join(root.path, "own")
 const deal = path.join(home, "Deals/Atlas")
 const fixture = path.join(import.meta.dir, "../mcp/fixture/stdio.ts")
+const idp = identityProvider()
 const signIn = Bun.serve({
   port: 0,
   async fetch(request) {
@@ -52,7 +54,9 @@ const signIn = Bun.serve({
     if (url.pathname === "/token") return Response.json({ access_token: "access", token_type: "Bearer" })
     if (url.pathname === "/mcp" && request.headers.get("authorization") === "Bearer access")
       return echoMcpHandler().fetch(request)
-    return new Response(null, { status: url.pathname === "/mcp" ? 401 : 404 })
+    if (url.pathname === "/company" && request.headers.get("authorization")?.startsWith("Bearer access-"))
+      return echoMcpHandler().fetch(request)
+    return new Response(null, { status: ["/mcp", "/company"].includes(url.pathname) ? 401 : 404 })
   },
 })
 const ci = await Effect.runPromise(
@@ -63,6 +67,7 @@ await Promise.all([
   Bun.write(
     path.join(own, "opencode.json"),
     JSON.stringify({
+      identities: { acme: { type: "oidc", name: "Acme SSO", issuer: idp.issuer, client_id: "opencode" } },
       mcp: {
         servers: {
           files: { ...local, command: [process.execPath, fixture] },
@@ -73,6 +78,8 @@ await Promise.all([
           silent: { type: "local", command: [process.execPath, "-e", "process.stdin.resume()"] },
           ci: { type: "remote", url: ci.url },
           remote: { type: "remote", url: `${signIn.url.origin}/mcp` },
+          // Signs in through the user's company.
+          company: { type: "remote", url: `${signIn.url.origin}/company`, identity: "acme" },
         },
       },
     }),
@@ -88,17 +95,21 @@ await Promise.all([
 ])
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Automation.node, Bus.node, Credential.node, LocationServiceMap.node, Session.node]), [
-    Global.node.replace(Global.layerWith({ home, config: own })),
-    SessionExecution.node.replace(SessionExecution.noopLayer),
-    offlineModels,
-  ]),
+  AppNodeBuilder.build(
+    LayerNode.group([Automation.node, Bus.node, Credential.node, LocationServiceMap.node, Session.node]),
+    [
+      Global.node.replace(Global.layerWith({ home, config: own })),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+      offlineModels,
+    ],
+  ),
 )
 
 const chat = Effect.gen(function* () {
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       await signIn.stop(true)
+      await idp.server.stop(true)
       await root[Symbol.asyncDispose]()
     }),
   )
@@ -121,6 +132,7 @@ const chat = Effect.gen(function* () {
     "beside",
     "broken",
     "ci",
+    "company",
     "files",
     "remote",
     "silent",
@@ -168,6 +180,7 @@ const chat = Effect.gen(function* () {
   expect(yield* send).toEqual([
     [
       `Tools of "broken" aren't available: it couldn't connect.`,
+      `Tools of "company" aren't available: you need to sign in.`,
       `Tools of "remote" aren't available: you need to sign in.`,
       `Tools of "silent" aren't available: it hasn't started yet.`,
       "See Settings > Extensions.",
@@ -197,26 +210,40 @@ const chat = Effect.gen(function* () {
   yield* eventually(automations.list({}), (all) => all.some((item) => item.lastOutcome === "fired"))
 
   // Signing in and out leaves the installation's own AI connection alone.
-  const integration = (yield* integrations.list()).find((item) => item.name === "remote")
-  const method = integration?.methods.find((item) => item.type === "oauth")
-  if (!integration || method?.type !== "oauth") throw new Error("The MCP server offers no sign-in")
-  const attempt = yield* integrations.oauth.connect({ integrationID: integration.id, methodID: method.id })
-  const sent = new URL(attempt.url)
-  const back = new URL(sent.searchParams.get("redirect_uri") ?? "")
-  back.searchParams.set("code", "accepted")
-  back.searchParams.set("state", sent.searchParams.get("state") ?? "")
-  yield* Effect.promise(() => fetch(back))
-  yield* eventually(status("remote"), (value) => value === "connected")
+  const connect = Effect.fnUntraced(function* (name: string) {
+    const integration = (yield* integrations.list()).find((item) => item.name === name)
+    const method = integration?.methods.find((item) => item.type === "oauth")
+    if (!integration || method?.type !== "oauth") throw new Error("The MCP server offers no sign-in")
+    const attempt = yield* integrations.oauth.connect({ integrationID: integration.id, methodID: method.id })
+    const sent = new URL(attempt.url)
+    const back = new URL(sent.searchParams.get("redirect_uri") ?? "")
+    back.searchParams.set("code", "accepted")
+    back.searchParams.set("state", sent.searchParams.get("state") ?? "")
+    yield* Effect.promise(() => fetch(back))
+    yield* eventually(status(name), (value) => value === "connected")
+    return integration.id
+  })
+  const disconnect = Effect.fnUntraced(function* (name: string, id: Integration.ID) {
+    const connection = (yield* integrations.get(id))?.connections[0]
+    if (connection?.type !== "credential") throw new Error("The sign-in wasn't saved")
+    yield* integrations.connection.remove(connection.id)
+    expect((yield* integrations.get(id))?.connections).toEqual([])
+    yield* eventually(status(name), (value) => value === "needs_auth")
+  })
+  const id = yield* connect("remote")
   const remote = yield* call("remote_echo")
   expect(remote._tag === "Success" && remote.success).toContain("called echo")
   // Only the assistant is told that it works again.
   expect(yield* send).toEqual([undefined])
-  const connection = (yield* integrations.get(integration.id))?.connections[0]
-  if (connection?.type !== "credential") throw new Error("The sign-in wasn't saved")
-  yield* integrations.connection.remove(connection.id)
-  expect(yield* credentials.list(integration.id)).toEqual([])
-  yield* eventually(status("remote"), (value) => value === "needs_auth")
+  yield* disconnect("remote", id)
+  expect(yield* credentials.list(id)).toEqual([])
   expect(yield* send).toEqual([`Tools of "remote" aren't available: you need to sign in. See Settings > Extensions.`])
+
+  // The same through the user's company, whose sign-in has an ID of its own.
+  const company = yield* connect("company")
+  const shared = yield* call("company_echo")
+  expect(shared._tag === "Success" && shared.success).toContain("called echo")
+  yield* disconnect("company", company)
 })
 
 it.live("a deal chat uses the MCP servers from the user's own settings and none from the deal folder", () =>

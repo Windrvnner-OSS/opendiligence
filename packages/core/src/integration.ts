@@ -466,8 +466,8 @@ const layer = Layer.effect(
     }
 
     // The installation locks its AI provider. The sign-in to an MCP server that the user added (the ID that mcp/index.ts
-    // gives it) is not part of that.
-    const locked = (id: ID) => Installation.desktop && !/^mcp_[0-9a-f]{16}$/.test(id)
+    // gives it, or identity.ts for a company sign-in) is not part of that.
+    const locked = (id: ID) => Installation.desktop && !/^(mcp_[0-9a-f]{16}$|identity:)/.test(id)
 
     const createCredential = Effect.fnUntraced(function* (
       input: Parameters<Credential.Interface["create"]>[0],
