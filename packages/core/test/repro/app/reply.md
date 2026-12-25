@@ -4,3 +4,8 @@
 - Interest, circular file ([p3 Model!B4](Financials/p3-circular-saved-stale.xlsx#sheet=Model&cell=B4))
 - Interest, circular without results ([p3b Model!B4](Financials/p3b-circular-no-saved.xlsx#sheet=Model&cell=B4))
 - EBITDA, normal file ([control Model!B4](Financials/p2-saved-control.xlsx#sheet=Model&cell=B4))
+- EBITDA, sums over sheets ([p4 Model!B4](Financials/p4-sheets-no-saved.xlsx#sheet=Model&cell=B4))
+- EBITDA, no formulas ([p5 Model!B4](Financials/p5-no-formulas-fullcalc.xlsx#sheet=Model&cell=B4))
+- Value, unknown function ([p6 Model!B5](Financials/p6-unknown-function.xlsx#sheet=Model&cell=B5))
+- EBITDA, one result missing ([p7 Model!B4](Financials/p7-one-missing.xlsx#sheet=Model&cell=B4))
+- EBITDA, saved with an empty text ([p8 Model!B4](Financials/p8-blank-text-saved.xlsx#sheet=Model&cell=B4))
