@@ -70,8 +70,9 @@ const memory = (saved?: string) => {
   }
   return store
 }
+// Without the Windows sign-in, which would use the real account of the computer that runs this.
 const through = (settings: Omit<SystemProxy.Settings, "bypass">, send = fetch) =>
-  SystemProxy.wrap(send, async () => ({ ...settings, bypass: ["direct.example.test"] }))
+  SystemProxy.wrap(send, async () => ({ ...settings, bypass: ["direct.example.test"] }), false)
 const says = (message: string) => ({ message: expect.stringContaining(message) })
 
 let store = memory()
@@ -169,6 +170,19 @@ test("asks once, and again only when the user tries to connect", async () => {
   await failure(send(site))
   expect(asks()).toEqual(expect.any(Number))
   ProxyLogin.listen(() => {})
+})
+
+test("keeps another proxy's refusal that arrives while a sign-in is saved", async () => {
+  const [saving, refused] = [`http://${first}`, `http://${second}`]
+  await ProxyLogin.open({
+    ...memory(JSON.stringify({ [refused]: login })),
+    save: async () => void ProxyLogin.refuse(refused, ProxyLogin.get(refused)),
+  })
+  await ProxyLogin.save(saving, login)
+  expect(ProxyLogin.list()).toMatchObject([
+    { address: refused, refused: true, asks: expect.any(Number) },
+    { address: saving, refused: false },
+  ])
 })
 
 test("keeps the password out of errors", async () => {
