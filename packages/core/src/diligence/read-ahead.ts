@@ -1,5 +1,6 @@
 export * as ReadAhead from "./read-ahead.js"
 
+import fs from "node:fs/promises"
 import { Project } from "@opencode/schema/project"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Semaphore, Stream } from "effect"
@@ -35,7 +36,14 @@ export const Plugin = {
     const store = yield* SavedText.Service
     const bus = yield* Bus.Service
 
+    // Also catches what an earlier attempt or version left behind.
+    const clean = Effect.gen(function* () {
+      const scope = yield* Diligence.current(db, deal, location.project.directory)
+      yield* store.removeFiles(deal, (files) => Effect.promise(() => gone(scope, files)))
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
+
     const read = Effect.gen(function* () {
+      yield* clean
       // The app ships ripgrep. Without a copy, only a search downloads one.
       if (!(yield* binary.installed)) return
       const scope = yield* Diligence.current(db, deal, location.project.directory)
@@ -78,4 +86,21 @@ export const Plugin = {
       Effect.forkScoped({ startImmediately: true }),
     )
   }),
+}
+
+/** The files that are no longer selected, or no longer exist. */
+async function gone(scope: Diligence.Scope, files: readonly string[]) {
+  const missing: string[] = []
+  const kept = files.filter((file) => Diligence.includes(scope, file))
+  for (let i = 0; i < kept.length; i += 16)
+    await Promise.all(
+      kept.slice(i, i + 16).map((file) =>
+        fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") missing.push(file)
+        }),
+      ),
+    )
+  // Files on a drive that isn't connected look deleted too. Then the deal folder is missing, or empty.
+  const reachable = missing.length > 0 && (await fs.readdir(scope.root).catch(() => [])).length > 0
+  return files.filter((file) => !Diligence.includes(scope, file) || (reachable && missing.includes(file)))
 }

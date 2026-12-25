@@ -1365,6 +1365,88 @@ it.live("a search covers every file of a large deal, whose documents were read w
   }),
 )
 
+it.live("removing or deleting a file also deletes its saved text, but not while its drive is away", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const location = yield* Location.Service
+    const global = yield* Global.Service
+    const saved = yield* SavedText.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const root = location.directory
+    const names = ["Cabinet/a.pdf", "Cabinet/b.pdf", "Shelf/k.pdf", "loose.pdf"]
+    yield* Effect.promise(async () => {
+      const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
+      await Promise.all(["Cabinet", "Shelf"].map((name) => fs.mkdir(path.join(root, name))))
+      await Promise.all(names.map((name) => fs.copyFile(pdf, path.join(root, name))))
+    })
+    const select = (folders: string[], files: string[] = []) =>
+      projects.update({ projectID: project.id, selection: { folders, files } })
+    const stored = () =>
+      savedFiles(global.data)
+        .map((row) => path.relative(root, row.file).split(path.sep).join("/"))
+        .filter((name) => names.includes(name))
+    const until = (expected: string[]) =>
+      Effect.sync(stored).pipe(
+        Effect.repeat({
+          until: (found) => Bun.deepEquals(found, expected.toSorted()),
+          schedule: Schedule.spaced("10 millis"),
+        }),
+        Effect.timeout("10 seconds"),
+        Effect.orElseSucceed(() => expect(stored()).toEqual(expected.toSorted())),
+      )
+    yield* saved.has(path.join(root, "loose.pdf"), ["none"])
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
+    yield* until(names)
+
+    // Deleted from the folder. The app notices when it reads the deal again.
+    yield* Effect.promise(() => fs.rm(path.join(root, "Cabinet/b.pdf")))
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
+    yield* until(["Cabinet/a.pdf", "Shelf/k.pdf", "loose.pdf"])
+
+    // A drive that is away: its folder is missing, or an empty one is in its place.
+    const away = root + "-away"
+    yield* Effect.promise(() => fs.rename(root, away))
+    const reads = saved.removals(project.id)
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
+    // One look by the save, one by the read that follows it.
+    const looked = (count: number) =>
+      Effect.sync(() => saved.removals(project.id)).pipe(
+        Effect.repeat({ until: (now) => now >= reads + count, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+        Effect.andThen(saved.has("none", ["none"])),
+      )
+    yield* looked(2)
+    yield* Effect.promise(() => fs.mkdir(root))
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
+    yield* looked(4)
+    yield* Effect.sleep("100 millis")
+    expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", "loose.pdf"])
+    yield* Effect.promise(async () => {
+      await fs.rmdir(root)
+      await fs.rename(away, root)
+    })
+
+    // Removed from the deal. The text is gone when the change is saved.
+    expect((yield* select(["Shelf"])).experimental?.notice).toBeUndefined()
+    expect(stored()).toEqual(["Shelf/k.pdf"])
+
+    // If the text can't be deleted, the user is told.
+    const file = path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`)
+    yield* Effect.promise(async () => {
+      const db = new SQLite(file)
+      db.run("CREATE TRIGGER refuse BEFORE DELETE ON document_text BEGIN SELECT RAISE(ABORT, 'refused'); END")
+      db.close()
+      await fs.rm(file + "-shm", { force: true })
+      await fs.mkdir(file + "-shm")
+    })
+    expect((yield* select([])).experimental?.notice).toContain("text saved from removed files could not be deleted")
+    yield* Effect.promise(() => fs.rmdir(file + "-shm"))
+    expect((yield* select([], ["another.pdf"])).experimental?.notice).toBeUndefined()
+    expect(stored()).toEqual([])
+  }),
+)
+
 it.live("financial models use full-precision cells and label estimates and incomplete sources", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
