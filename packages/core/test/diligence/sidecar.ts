@@ -391,7 +391,15 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* write("VDR/claim.txt", "Atlas unique phrase. Revised source")
     yield* write("VDR/denied.txt", "Still denied")
     yield* write("VDR/00 - Archives/past.txt", "Superseded")
-    const report = JSON.stringify((yield* call("deal_changes", {})).content)
+    // Files that this chat may not read are not named in the notes either.
+    yield* Effect.promise(async () => {
+      await fs.mkdir(path.join(root, "VDR/linked"))
+      await fs.symlink(path.join(root, "Private.txt"), path.join(root, "VDR/linked/denied.txt"))
+    })
+    const latest = yield* call("deal_changes", {})
+    expect(JSON.stringify(latest.metadata)).toContain(linked)
+    expect(JSON.stringify(latest.metadata)).not.toContain("denied.txt")
+    const report = JSON.stringify(latest.content)
     for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
     for (const value of ["Private.txt", "denied.txt", "past.txt", "Revised source", root])
       expect(report).not.toContain(value)

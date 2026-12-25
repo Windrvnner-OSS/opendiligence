@@ -51,23 +51,28 @@ export const Plugin = {
               const requester = Permission.invocation(call)
               yield* permission.assert({ action: name, resources: ["*"], ...requester })
               const checked = yield* refresh
-              const entries = checked.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
-              const offset = input.offset ?? 0
-              const page = entries.slice(offset, offset + 100)
-              const changes = []
-              for (const item of page) {
-                const absolute = path.resolve(scope.root, item.path)
+              // Decided from the path alone, so it also works for files that are missing and for links.
+              const readable = Effect.fnUntraced(function* (file: string) {
+                const absolute = path.resolve(scope.root, file)
                 const source = yield* access.resolve({ path: absolute })
                 if (
                   source.environment.id !== Environment.localID ||
                   source.absolute !== absolute ||
                   source.externalDirectory
                 )
-                  continue
-                if (!(yield* permission.allows({ action: "read", resources: [source.resource], ...requester })))
-                  continue
-                changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
-              }
+                  return false
+                return yield* permission.allows({ action: "read", resources: [source.resource], ...requester })
+              })
+              const entries = checked.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
+              const offset = input.offset ?? 0
+              const page = entries.slice(offset, offset + 100)
+              const changes = (yield* Effect.filter(page, (item) => readable(item.path))).map((item) => ({
+                path: item.path,
+                change: item.change,
+                observedAt: new Date(item.at).toISOString(),
+              }))
+              const unread = yield* Effect.filter(checked.unread, readable)
+              const links = yield* Effect.filter(checked.links, readable)
               const next = offset + page.length
               const archives = leftOut(
                 yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal)),
@@ -78,14 +83,14 @@ export const Plugin = {
                   : [
                       `This deal was first checked at ${new Date(checked.since).toISOString()}. What changed before then isn't known.`,
                     ]),
-                ...(checked.unread.length
-                  ? [`Not checked, because they are missing or can't be read: ${checked.unread.join(", ")}.`]
+                ...(unread.length
+                  ? [`Not checked, because they are missing or can't be read: ${unread.join(", ")}.`]
                   : []),
-                ...ToolSearch.linked(checked.links),
+                ...ToolSearch.linked(links),
                 ...archives,
               ]
               const summary =
-                checked.unread.length || checked.links.length
+                unread.length || links.length
                   ? "Some files not checked"
                   : archives.length
                     ? "Archive folders not checked"
