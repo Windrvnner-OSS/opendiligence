@@ -266,7 +266,7 @@ function dispatch(
 }
 
 // The shipped service exposes only Rune's local operations. In particular,
-// do not forward RPC, browser, pairing, terminal, plugin or automation routes,
+// do not forward browser, pairing, terminal, plugin or automation routes, or any RPC method not named here,
 // even to a client that holds a valid service password.
 export function localRoute(method: string, path: string, locked: boolean) {
   const get = method === "GET"
@@ -283,6 +283,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   }
   if (!locked) return false
   if (method === "POST" && path === "/api/experimental/project/open") return true
+  if (method === "PATCH" && path === "/api/experimental/config") return true
   if (method === "DELETE" && /^\/api\/experimental\/project\/[\w-]+\/text$/.test(path)) return true
   if (get && /^\/api\/experimental\/project\/[\w-]+\/workbook\/sheets$/.test(path)) return true
   if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true
@@ -296,6 +297,10 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (method === "POST" && /^\/api\/session\/[\w-]+\/revert\/(stage|commit)$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/session\/[\w-]+\/revert$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/integration\/[\w-][\w.-]*\/model(\/remove)?$/.test(path)) return true
+  // `/goal`, the only command an installed plugin registers, and the one RPC method it needs.
+  if (get && path === "/api/command") return true
+  if (method === "POST" && /^\/api\/session\/[\w-]+\/command$/.test(path)) return true
+  if (method === "POST" && path === "/api/rpc/opencode.goal/get") return true
   if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
   if (
     get &&
