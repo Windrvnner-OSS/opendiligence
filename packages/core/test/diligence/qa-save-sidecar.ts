@@ -692,13 +692,13 @@ for (const { fault, matches, code, reasons } of [
     fault: "no room for the Archive copy",
     matches: steps["writing the Archive copy"],
     code: "ENOSPC",
-    reasons: ["Archive copy", "The disk is full."],
+    reasons: ["The disk is full. Could not create and verify the Archive copy."],
   },
   {
     fault: "no room for the private copy",
     matches: steps["writing the private backup"],
     code: "ENOSPC",
-    reasons: ["the copy that Restore needs", "The disk is full."],
+    reasons: ["The disk is full. Could not keep the copy that Restore needs"],
   },
 ])
   it.live(`a save stopped by ${fault} says why and changes nothing`, () =>
