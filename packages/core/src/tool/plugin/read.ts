@@ -77,16 +77,16 @@ export const Plugin = {
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
 
-    // A deal chat may also read the files that belong to one of the user's skills, but not what a link there leads to.
-    const ownSkill = Effect.fnUntraced(function* (file: string) {
+    // A deal chat may also read the files that belong to one of the user's skills. A link there may lead anywhere but
+    // into the open deal folder, where only the selection counts.
+    const ownSkill = Effect.fnUntraced(function* (file: string, root: string) {
       if (Skill.isUri(file)) return true
       if (!isAbsolute(file)) return false
-      const target = yield* fs.resolve(file)
-      const folders = (yield* skills.list()).flatMap((skill) => {
+      const listed = (yield* skills.list()).some((skill) => {
         const location = Skill.locate(skill)
-        return location._tag === "disk" ? [location.directory] : []
+        return location._tag === "disk" && FSUtil.contains(location.directory, path.resolve(file))
       })
-      return (yield* Effect.forEach(folders, fs.resolve)).some((folder) => FSUtil.contains(folder, target))
+      return listed && !FSUtil.contains(yield* fs.resolve(root), yield* fs.resolve(file))
     })
 
     yield* ctx.tool
@@ -105,8 +105,8 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
-              if (scoped && !(yield* ownSkill(input.path))) {
-                const scope = yield* scoped(context.sessionID)
+              const scope = scoped && (yield* scoped(context.sessionID))
+              if (scope && !(yield* ownSkill(input.path, scope.root))) {
                 const absolute = path.resolve(scope.root, input.path)
                 // The app saves the full text of a long web page. Only the chat that opened the page can read it.
                 if (path.basename(path.dirname(absolute)) === ToolOutput.DIRECTORY && sessions) {

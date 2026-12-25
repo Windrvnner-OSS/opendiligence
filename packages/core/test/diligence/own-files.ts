@@ -73,7 +73,14 @@ await Promise.all([
   write(path.join(deal, ".opencode/agents/room.md"), "---\ndescription: room\n---\nRoom instruction"),
 ])
 // A junction needs no special rights on Windows.
-await symlink(path.join(deal, "VDR"), path.join(own, "skills/memo/linked"), "junction")
+await Promise.all([
+  write(path.join(root.path, "elsewhere/nda.txt"), "Elsewhere text"),
+  write(path.join(root.path, "repo/linked/SKILL.md"), skill("linked")),
+  write(path.join(root.path, "repo/linked/notes.txt"), "Linked notes"),
+])
+await symlink(path.join(root.path, "repo/linked"), path.join(own, "skills/linked"), "junction")
+await symlink(path.join(root.path, "elsewhere"), path.join(own, "skills/memo/elsewhere"), "junction")
+await symlink(path.join(deal, "VDR"), path.join(own, "skills/memo/deal"), "junction")
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -138,10 +145,11 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
     expect(build?.request.headers).toEqual({})
     expect(JSON.stringify(yield* providers.all())).not.toMatch(/elsewhere\.example|Extra/)
 
-    // Their own skills are offered, can be attached, and can use the files beside them, but not other files.
+    // Their own skills are offered, can be attached, and can use the files beside them and those linked there, but not other files.
     const skills = yield* Skill.Service
     expect((yield* skills.list()).map((item) => String(item.id)).toSorted()).toEqual([
       "diligence",
+      "linked",
       "memo",
       "nda",
       "terms",
@@ -173,12 +181,18 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
             call: { type: "tool-call", name: "read", id: "read", input: { path: file } },
           })
           .pipe(Effect.result)
-      const template = yield* read(path.join(own, "skills/memo/template.txt"))
-      expect(template._tag === "Success" && JSON.stringify(template.success.content)).toContain("Memo template")
+      for (const [file, content] of [
+        ["memo/template.txt", "Memo template"],
+        ["memo/elsewhere/nda.txt", "Elsewhere text"],
+        ["linked/notes.txt", "Linked notes"],
+      ]) {
+        const result = yield* read(path.join(own, "skills", file))
+        expect(result._tag === "Success" && JSON.stringify(result.success.content)).toContain(content)
+      }
       for (const file of [
         path.join(own, "opencode.json"),
         path.join(own, "skills/memo/../../opencode.json"),
-        path.join(own, "skills/memo/linked/claim.txt"),
+        path.join(own, "skills/memo/deal/claim.txt"),
         "AGENTS.md",
       ])
         expect((yield* read(file))._tag).toBe("Failure")
