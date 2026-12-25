@@ -43,13 +43,24 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
     const dest = path.join(scope.root, file)
     fs.writeFileSync(dest, "first")
     const session = Session.ID.make("ses_restore")
+    const key = WorkbookFiles.backupKey(scope)
+    const backups = path.join(global.data, "qa-backups")
+    // Turns the last save into one from before the update, when Restore used a private copy.
+    const older = (original: string) =>
+      Effect.gen(function* () {
+        const { archive: _, ...saved } = (yield* kv.get(key)) as WorkbookFiles.Prepared
+        fs.mkdirSync(backups, { recursive: true, mode: 0o700 })
+        fs.writeFileSync(path.join(backups, saved.backup), original, { mode: 0o600 })
+        yield* kv.set(key, saved)
+        return saved
+      })
     const save = Effect.fnUntraced(function* (bytes: string, rollback: boolean) {
       const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file))).pin]
       const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from(bytes)))
       const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + bytes), id: "call_" + bytes }
       const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
       const lock = yield* Effect.promise(async () => {
-        await WorkbookFiles.backup(global.data, staged, await WorkbookFiles.verify(scope, pins))
+        await WorkbookFiles.archive(scope, pins[0]!, staged, await WorkbookFiles.verifyPin(scope, pins[0]!))
         return WorkbookFiles.settle(scope, pins, staged)
       })
       return yield* db
@@ -64,9 +75,8 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
         .pipe(Effect.ensuring(Effect.promise(async () => lock?.close())))
     })
     yield* save("second", false)
-    const key = WorkbookFiles.backupKey(scope)
-    const before = yield* kv.get(key)
-    const backups = path.join(global.data, "qa-backups")
+    expect(fs.existsSync(backups)).toBe(false)
+    const before = yield* older("first")
     expect(yield* save("third", true).pipe(Effect.flip)).toBe("rollback")
     expect(yield* kv.get(key)).toMatchObject({ previous: before })
     const readBackups = () =>
@@ -74,7 +84,7 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
         .readdirSync(backups)
         .map((name) => fs.readFileSync(path.join(backups, name), "utf8"))
         .sort()
-    expect(readBackups()).toEqual(["first", "second"])
+    expect(readBackups()).toEqual(["first"])
 
     const narrowed = (yield* projects.update({
       projectID: project.id,
@@ -82,18 +92,22 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
     })).selection!
     expect(narrowed.revision).not.toBe(scope.revision)
     expect(narrowed.experimental?.qa).toEqual(scope.qa)
-    expect(readBackups()).toEqual(["first", "second"])
+    expect(readBackups()).toEqual(["first"])
     const authorized = { ...scope, ...narrowed, qa: narrowed.experimental!.qa }
-    const observed = yield* WorkbookRestore.observe(kv, authorized, session, global.data)
+    const observed = yield* WorkbookRestore.observe(kv, authorized, session)
     const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, authorized, session, observed))
     expect(current?.status).toBe("saved")
     yield* WorkbookRestore.retire(global.data, current?.previous)
-    expect(readBackups()).toEqual(["second"])
+    expect(readBackups()).toEqual([])
+    yield* older("second")
 
     yield* projects.update({ projectID: project.id, selection: { files: [], folders: [] } })
     expect(yield* kv.get(key)).toBeUndefined()
     expect(fs.readdirSync(backups)).toEqual([])
     expect(fs.readFileSync(dest, "utf8")).toBe("third")
+    const archive = path.join(scope.root, "Archive")
+    const copies = fs.readdirSync(archive).map((name) => fs.readFileSync(path.join(archive, name), "utf8"))
+    expect(copies.sort()).toEqual(["first", "second"])
   }),
 )
 
@@ -103,12 +117,14 @@ const pending = Buffer.from([0x50, 0x4b, 0x00, 0x03])
 const external = Buffer.from([0x50, 0x4b, 0x00, 0x04])
 
 test.each([
-  { scenario: "before-replace", interrupted: approved, recovered: original, backups: [] },
-  { scenario: "after-replace", interrupted: pending, recovered: approved, backups: [] },
-  { scenario: "after-commit", interrupted: pending, recovered: approved, backups: [] },
-  { scenario: "before-commit", interrupted: pending, recovered: approved, backups: [] },
-  { scenario: "external-edit", interrupted: pending, recovered: external, backups: [original, approved] },
-  { scenario: "revoked", interrupted: pending, recovered: pending, backups: [] },
+  { scenario: "before-replace", interrupted: approved, recovered: original, copies: [original] },
+  // The copy of the save that did not happen goes again.
+  { scenario: "archived", interrupted: approved, recovered: original, copies: [original] },
+  { scenario: "after-replace", interrupted: pending, recovered: approved, copies: [original, approved] },
+  { scenario: "after-commit", interrupted: pending, recovered: approved, copies: [original, approved] },
+  { scenario: "before-commit", interrupted: pending, recovered: approved, copies: [original, approved] },
+  { scenario: "external-edit", interrupted: pending, recovered: external, copies: [original, approved] },
+  { scenario: "revoked", interrupted: pending, recovered: pending, copies: [original, approved] },
 ])("reconciles an interrupted workbook save after a process restart ($scenario)", async (entry) => {
   await using dir = await tmpdir()
   const project = path.join(dir.path, "project")
@@ -143,24 +159,21 @@ test.each([
     expect(status, stderr + stdout).toBe(expectedExit)
   }
 
-  const backups = path.join(dir.path, "data", "qa-backups")
-  const readBackups = async () =>
-    (
-      await Promise.all(
-        (await fs.promises.readdir(backups)).map((name) => fs.promises.readFile(path.join(backups, name))),
-      )
-    ).sort(Buffer.compare)
+  const archive = path.join(project, "Archive")
+  const readCopies = () =>
+    fs
+      .readdirSync(archive)
+      .map((name) => fs.readFileSync(path.join(archive, name)))
+      .sort(Buffer.compare)
 
   await run("interrupt", 42)
   expect(await fs.promises.readFile(file)).toEqual(entry.interrupted)
-  expect(await readBackups()).toEqual(entry.scenario === "before-replace" ? [original] : [original, approved])
+  expect(readCopies()).toEqual(entry.scenario === "before-replace" ? [original] : [original, approved])
   if (entry.scenario === "external-edit") await fs.promises.writeFile(file, external)
 
   await run("restart", 0)
   expect(await fs.promises.readFile(file)).toEqual(entry.recovered)
-  expect(await readBackups()).toEqual([...entry.backups])
   expect((await fs.promises.readdir(project)).sort()).toEqual(["Archive", "Working.xlsx"])
-  const dirArchive = path.join(project, "Archive")
-  const copies = fs.readdirSync(dirArchive).map((name) => fs.readFileSync(path.join(dirArchive, name)))
-  expect(copies.sort(Buffer.compare)).toEqual(entry.scenario === "before-replace" ? [original] : [original, approved])
+  expect(readCopies()).toEqual([...entry.copies])
+  expect(fs.existsSync(path.join(dir.path, "data", "qa-backups"))).toBe(false)
 })
