@@ -302,6 +302,68 @@ describe("ConfigSkillPlugin.Plugin", () => {
     ),
   )
 
+  it.live("says what to correct in skills that aren't used as written", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = path.join(tmp.path, "root")
+          const own = path.join(root, "skills")
+          const other = path.join(tmp.path, "other")
+          const missing = path.join(tmp.path, "missing")
+          const file = (name: string, content: string | Uint8Array, folder = own) =>
+            Bun.write(path.join(folder, name), content)
+          yield* Effect.promise(async () => {
+            await file("good/SKILL.md", "---\ndescription: Good\n---\n# good")
+            await file("empty/SKILL.md", "")
+            await file("broken/SKILL.md", "---\ndescription: Broken\nmetadata: [\n---\n# broken")
+            await file("notepad/SKILL.md.txt", "---\ndescription: Notepad\n---\n# notepad")
+            await file("wide/SKILL.md", Buffer.from("---\ndescription: Wide\n---\n# wide", "utf16le"))
+            await file("quiet/SKILL.md", "# quiet")
+            await file("twice/SKILL.md", "---\ndescription: First\n---\n# first")
+            await file("twice/SKILL.md", "---\ndescription: Second\n---\n# second", other)
+            await fs.symlink(path.join(tmp.path, "gone"), path.join(own, "link"), "junction")
+          })
+          const url = "https://unreachable.example.test/skills/"
+          const partly = "https://partly.example.test/skills/"
+          const skill = yield* startEntries(
+            [
+              new Directory({ type: "directory", path: AbsolutePath.make(root) }),
+              new Document({ type: "document", info: decode({ skills: [other, missing, url, partly] }) }),
+            ],
+            tmp.path,
+            tmp.path,
+            SkillDiscovery.Service.of({
+              pull: (address, failed) =>
+                Effect.sync(() => {
+                  if (address === partly) failed?.("gone")
+                  return []
+                }),
+            }),
+          )
+
+          expect((yield* skill.list()).map((item) => item.id).toSorted()).toEqual(
+            ["good", "quiet", "twice"].map((id) => Skill.ID.make(id)),
+          )
+          const problems = yield* skill.problems()
+          const about = (text: string) => problems.filter((problem) => problem.includes(text))
+          expect(about(path.join(own, "empty", "SKILL.md"))).toEqual([expect.stringContaining("is empty")])
+          expect(about(path.join(own, "broken", "SKILL.md"))).toEqual([expect.stringContaining("has a mistake")])
+          expect(about("SKILL.md.txt")).toEqual([expect.stringContaining("must be called SKILL.md")])
+          expect(about(path.join(own, "wide", "SKILL.md"))).toEqual([expect.stringContaining("UTF-8")])
+          expect(about(path.join(own, "quiet", "SKILL.md"))).toEqual([expect.stringContaining("has no description")])
+          expect(about(path.join(own, "twice", "SKILL.md"))).toEqual([
+            `${path.join(own, "twice", "SKILL.md")} isn't used, because ${path.join(other, "twice", "SKILL.md")} has the same name.`,
+          ])
+          expect(about(path.join(own, "link"))).toEqual([expect.stringContaining("broken link")])
+          expect(about(missing)).toEqual([expect.stringContaining("no such folder")])
+          expect(about(url)).toEqual([expect.stringContaining("may not answer")])
+          expect(about(partly)).toEqual([expect.stringContaining("The skill gone")])
+          expect(problems).toHaveLength(10)
+        }),
+      ),
+    ),
+  )
+
   it.live("rescans directory sources when watched files change", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>

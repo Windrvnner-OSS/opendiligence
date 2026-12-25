@@ -12,6 +12,9 @@ import { Hash } from "@opencode/util/hash"
 
 const skillConcurrency = 4
 const fileConcurrency = 8
+// For each file, its retries included. The first message waits for the skills, so an address that never answers must not
+// hold it. The same as for the model list.
+const limit = "10 seconds"
 
 export function isSafeSegment(value: string) {
   return (
@@ -56,7 +59,8 @@ class Index extends Schema.Class<Index>("SkillDiscovery.Index")({
 }) {}
 
 export interface Interface {
-  readonly pull: (url: string) => Effect.Effect<AbsolutePath[]>
+  /** `failed` hears of each skill that couldn't be downloaded, or not completely. */
+  readonly pull: (url: string, failed?: (skill: string) => void) => Effect.Effect<AbsolutePath[]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SkillDiscovery") {}
@@ -80,6 +84,7 @@ const layer = Layer.effect(
       return yield* HttpClientRequest.get(url).pipe(
         http.execute,
         Effect.flatMap((response) => response.arrayBuffer),
+        Effect.timeout(limit),
         Effect.flatMap((body) => fs.writeWithDirs(destination, new Uint8Array(body))),
         Effect.as(true),
         Effect.catch((error) =>
@@ -89,7 +94,7 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      pull: Effect.fn("SkillDiscovery.pull")(function* (url) {
+      pull: Effect.fn("SkillDiscovery.pull")(function* (url, failed) {
         const base = url.endsWith("/") ? url : `${url}/`
         const source = new URL(base)
         const index = new URL("index.json", source).href
@@ -97,6 +102,7 @@ const layer = Layer.effect(
           HttpClientRequest.acceptJson,
           http.execute,
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Index)),
+          Effect.timeout(limit),
           Effect.catch((error) =>
             Effect.logError("failed to fetch skill index", { url: index, error }).pipe(Effect.as(undefined)),
           ),
@@ -150,10 +156,10 @@ const layer = Layer.effect(
                   ? undefined
                   : yield* fs.readFileStringSafe(versionFile).pipe(Effect.orElseSucceed(() => undefined))
               if (version === undefined || current === version) {
-                yield* Effect.forEach(files, (file) => download(file.url, file.destination), {
+                const downloaded = yield* Effect.forEach(files, (file) => download(file.url, file.destination), {
                   concurrency: fileConcurrency,
-                  discard: true,
                 })
+                if (!downloaded.every(Boolean)) failed?.(skill.name)
               } else {
                 const token = crypto.randomUUID()
                 const staging = `${root}.tmp-${token}`
@@ -164,7 +170,7 @@ const layer = Layer.effect(
                     (file) => download(file.url, path.resolve(staging, file.file)),
                     { concurrency: fileConcurrency },
                   )
-                  if (!downloaded.every(Boolean)) return
+                  if (!downloaded.every(Boolean)) return failed?.(skill.name)
                   const exists =
                     (yield* fs.exists(path.join(staging, "SKILL.md")).pipe(Effect.orDie)) ||
                     (yield* fs.exists(path.join(staging, `${skill.name}.md`)).pipe(Effect.orDie))

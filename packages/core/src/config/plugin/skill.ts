@@ -69,6 +69,23 @@ const sourceWatches = Effect.fnUntraced(function* () {
   }
 })
 
+/** The skill in one file, or why it isn't used. */
+const readSkill = Effect.fn("ConfigSkillPlugin.readSkill")(function* (directory: string, filepath: string) {
+  const fs = yield* FSUtil.Service
+  const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
+  if (content === undefined) return `${filepath} can't be read, so it isn't used.`
+  if (!content) return `${filepath} is empty, so it isn't used.`
+  if (content.includes("\0")) return `${filepath} isn't used, because it isn't saved as UTF-8 text.`
+  const parsed = SkillFile.parse(directory, filepath, content)
+  if (parsed._tag === "Parsed") return parsed.skill
+  yield* Effect.logDebug("skill file skipped", {
+    filepath,
+    reason: parsed.reason,
+    ...(parsed.reason === "frontmatter" ? { issue: parsed.issue } : {}),
+  })
+  return `${filepath} isn't used, because the part between the --- lines at its top has a mistake.`
+})
+
 export const Plugin = define({
   id: "opencode.config.skill",
   effect: Effect.fn(function* (ctx) {
@@ -77,9 +94,19 @@ export const Plugin = define({
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const location = yield* Location.Service
-    const loaded: { sources: Source[]; skills: Skill.Info[]; complete: boolean } = {
+    const registry = yield* Skill.Service
+    const loaded: {
+      sources: Source[]
+      beside: string[]
+      skills: Skill.Info[]
+      problems: string[]
+      complete: boolean
+    } = {
       sources: [],
+      // The folders of the settings files. Their own `skill` and `skills` folders needn't exist.
+      beside: [],
       skills: [],
+      problems: [],
       complete: false,
     }
     const sources = yield* sourceWatches()
@@ -151,37 +178,45 @@ export const Plugin = define({
     }
 
     const load = Effect.fn("ConfigSkillPlugin.load")(function* (source: Source) {
+      const failed: string[] = []
       const directories =
         source.type === "directory"
           ? [source.path]
-          : yield* discovery.pull(source.url).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("failed to load skill source", {
-                  source: Skill.Source.key(source),
-                  cause,
-                }).pipe(Effect.as([] as AbsolutePath[])),
-              ),
-            )
+          : yield* discovery
+              .pull(source.url, (skill) => failed.push(skill))
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("failed to load skill source", {
+                    source: Skill.Source.key(source),
+                    cause,
+                  }).pipe(Effect.as([] as AbsolutePath[])),
+                ),
+              )
       // A failed pull yields no directories, the same as an empty index.
-      if (source.type === "url" && directories.length === 0) loaded.complete = false
+      if (source.type === "url" && directories.length + failed.length === 0)
+        loaded.problems.push(`No skills came from ${source.url}. It may not answer, or have no list of skills.`)
+      if (source.type === "url")
+        loaded.problems.push(
+          ...failed.map((skill) => `The skill ${skill} from ${source.url} couldn't be downloaded, or not completely.`),
+        )
+      if (source.type === "url" && (directories.length === 0 || failed.length > 0)) loaded.complete = false
+      if (
+        source.type === "directory" &&
+        !loaded.beside.some((folder) => ["skill", "skills"].some((name) => path.join(folder, name) === source.path)) &&
+        !(yield* fs.isDir(source.path))
+      )
+        loaded.problems.push(`${source.path} is in your settings as a folder with skills, but there is no such folder.`)
       const roots = (yield* Effect.forEach(directories, watchDirectory)).flat()
       const skills: Skill.Info[] = []
       for (const directory of directories) {
-        for (const filepath of yield* SkillScan.scan(directory)) {
+        const found = yield* SkillScan.scan(directory)
+        loaded.problems.push(...found.problems)
+        for (const filepath of found.files) {
           const resolved = yield* fs.realPath(filepath).pipe(Effect.orElseSucceed(() => filepath))
           if (!roots.some((root) => FSUtil.contains(root, resolved))) yield* sources.watch(resolved, "file")
-          const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
-          if (!content) continue
-          const parsed = SkillFile.parse(directory, filepath, content)
-          if (parsed._tag === "Skipped") {
-            yield* Effect.logDebug("skill file skipped", {
-              filepath,
-              reason: parsed.reason,
-              ...(parsed.reason === "frontmatter" ? { issue: parsed.issue } : {}),
-            })
-            continue
-          }
-          skills.push(parsed.skill)
+          const skill = yield* readSkill(directory, filepath)
+          if (typeof skill === "string") loaded.problems.push(skill)
+          else skills.push(skill)
         }
       }
       yield* Effect.logDebug("skill source loaded", {
@@ -198,18 +233,18 @@ export const Plugin = define({
         // Without a changed file the rescan comes from config. The same sources are already loaded and
         // watched, so skip it unless the last rescan left a remote source unloaded.
         if (!file) {
-          const next = resolve(yield* config.entries())
+          const entries = yield* config.entries()
+          const next = resolve(entries)
           if (loaded.complete && isDeepStrictEqual(loaded.sources, next)) return false
           loaded.sources = next
+          loaded.beside = entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))
         }
         yield* sources.clear
         loaded.complete = true
-        const skills = new Map<Skill.ID, Skill.Info>()
+        loaded.problems = []
         const current = loaded.sources
-        for (const source of current) {
-          for (const skill of yield* load(source)) skills.set(skill.id, skill)
-        }
-        loaded.skills = Array.from(skills.values())
+        // A later source wins; the registry reports the skill it replaces.
+        loaded.skills = (yield* Effect.forEach(current, load)).flat()
         if (file) {
           yield* Effect.logInfo("skills rescanned", {
             file,
@@ -232,8 +267,9 @@ export const Plugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* refresh()
-    yield* ctx.skill.transform((editor) => {
+    yield* registry.transform((editor) => {
       for (const skill of loaded.skills) editor.add(skill)
+      for (const problem of loaded.problems) editor.problem(problem)
     })
   }),
 })
@@ -245,7 +281,9 @@ export const CompatibilityPlugin = define({
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
     const sources = yield* sourceWatches()
+    const registry = yield* Skill.Service
     const skills: Skill.Info[] = []
+    const problems: string[] = []
     const compatibility = () =>
       config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [] })
 
@@ -254,19 +292,17 @@ export const CompatibilityPlugin = define({
         yield* sources.clear
         const roots = yield* compatibility()
         const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
-        const loaded = new Map<Skill.ID, Skill.Info>()
+        const loaded: Array<Skill.Info | string> = []
         for (const directory of directories) {
           const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
           if (!resolved) continue
           yield* sources.watch(resolved, "directory")
-          for (const filepath of yield* SkillScan.scan(resolved)) {
-            const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
-            if (!content) continue
-            const parsed = SkillFile.parse(resolved, filepath, content)
-            if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
-          }
+          const found = yield* SkillScan.scan(resolved)
+          loaded.push(...found.problems)
+          for (const filepath of found.files) loaded.push(yield* readSkill(resolved, filepath))
         }
-        skills.splice(0, skills.length, ...loaded.values())
+        skills.splice(0, skills.length, ...loaded.filter((item) => typeof item !== "string"))
+        problems.splice(0, problems.length, ...loaded.filter((item) => typeof item === "string"))
       },
       (effect) => sources.serialized(effect),
     )
@@ -280,8 +316,9 @@ export const CompatibilityPlugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* refresh()
-    yield* ctx.skill.transform((editor) => {
+    yield* registry.transform((editor) => {
       for (const skill of skills) editor.add(skill)
+      for (const problem of problems) editor.problem(problem)
     })
   }),
 })

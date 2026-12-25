@@ -152,7 +152,7 @@ export class Directory extends Schema.Class<Directory>("Config.Directory")({
     problems: Schema.Array(Schema.String)
       .annotate({
         description:
-          "What the user has to correct in this directory's config files, such as a variable without a value",
+          "What the user has to correct in this directory's config files, such as a variable without a value, and in their skills",
       })
       .pipe(optional),
     instructions: Schema.Array(Schema.String)

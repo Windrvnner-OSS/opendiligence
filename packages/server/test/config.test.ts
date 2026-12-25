@@ -92,6 +92,27 @@ it.live("announces and names the instruction files being followed", () =>
   }),
 )
 
+it.live("lists what to correct in the user's skills", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-skills-")))
+    const file = path.join(tmp.path, "skills", "empty", "SKILL.md")
+    yield* Effect.promise(() => Bun.write(file, ""))
+    const server = yield* startServer(tmp.path)
+    const problems = Effect.promise(() =>
+      fetch(new URL("/api/config", server.base), { headers: server.headers }).then((response) => response.json()),
+    ).pipe(
+      Effect.map(Schema.decodeUnknownSync(Schema.Array(Config.Entry))),
+      Effect.map((entries) =>
+        entries.flatMap((entry) => (entry.type === "directory" ? (entry.experimental?.problems ?? []) : [])),
+      ),
+    )
+    // The first request starts the location. A plugin then reads the skills in the background.
+    const deadline = Date.now() + 4_000
+    while ((yield* problems).length === 0 && Date.now() < deadline) yield* Effect.sleep("20 millis")
+    expect(yield* problems).toEqual([`${file} is empty, so it isn't used.`])
+  }),
+)
+
 it.live("updates the global shell without replacing unrelated JSONC", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-shells-")))

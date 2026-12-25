@@ -1,6 +1,7 @@
 import { Config } from "@opencode/core/config"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { ShellSelect } from "@opencode/core/shell/select"
+import { Skill } from "@opencode/core/skill"
 import { Directory } from "@opencode/schema/config"
 import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
@@ -18,12 +19,19 @@ export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handler
           const discovery = yield* InstructionDiscovery.Service
           const files = yield* discovery.list()
           const entries = yield* config.entries()
-          if (!Array.isArray(files) || files.length === 0) return entries
+          const skills = yield* Skill.Service
+          const problems = yield* skills.problems()
+          const instructions = Array.isArray(files) ? files.map((file) => file.path) : []
+          if (instructions.length === 0 && problems.length === 0) return entries
           return entries.map((entry) =>
             entry.type === "directory" && entry.path === global.config
               ? new Directory({
                   ...entry,
-                  experimental: { ...entry.experimental, instructions: files.map((file) => file.path) },
+                  experimental: {
+                    ...entry.experimental,
+                    ...(instructions.length ? { instructions } : {}),
+                    ...(problems.length ? { problems: [...(entry.experimental?.problems ?? []), ...problems] } : {}),
+                  },
                 })
               : entry,
           )

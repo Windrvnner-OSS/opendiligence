@@ -349,6 +349,10 @@ fn patch_project(srv: &Server, id: &str, body: Value, workbook: bool) -> Result<
 }
 
 fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<ConsoleMcp>, ()> {
+    // The installed app doesn't use OpenCode Console, so there is nothing to load or to fail.
+    if cfg!(not(target_arch = "wasm32")) {
+        return Ok(Vec::new());
+    }
     let Some(entries) = ep_ok(srv.config_entries(None))? else { return Ok(Vec::new()) };
     let active = match active_dir.filter(|d| !d.is_empty()) {
         Some(dir) => ep_ok(srv.config_entries(Some(dir)))?,

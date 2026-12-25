@@ -3,11 +3,13 @@ import path from "path"
 import { createServer } from "node:http"
 import { describe, expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
-import { Effect } from "effect"
-import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
+import { HttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Global } from "@opencode/util/global"
 import { SkillDiscovery } from "@opencode/core/skill/discovery"
+import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
@@ -39,20 +41,59 @@ const fixture = Effect.gen(function* () {
         state.files = files
         state.requests = []
         // Rebuild per pull so repeated calls exercise the disk cache, not a shared service.
+        const failed: string[] = []
         const directories = yield* Effect.gen(function* () {
           const discovery = yield* SkillDiscovery.Service
-          return yield* discovery.pull(base)
+          return yield* discovery.pull(base, (skill) => failed.push(skill))
         }).pipe(
           Effect.provide(
             AppNodeBuilder.build(SkillDiscovery.node, [Global.node.replace(Global.layerWith({ cache: tmp.path }))]),
           ),
         )
-        return { directories, requests: state.requests.slice() }
+        return { directories, failed, requests: state.requests.slice() }
       }),
   }
 })
 
 describe("SkillDiscovery.pull", () => {
+  it.live(
+    "names the skills that couldn't be downloaded",
+    Effect.gen(function* () {
+      const catalog = yield* fixture
+      const result = yield* catalog.pull(
+        [
+          { name: "deploy", files: ["SKILL.md"] },
+          { name: "gone", files: ["SKILL.md"] },
+        ],
+        { "/catalog/deploy/SKILL.md": "# Deploy" },
+      )
+      expect(result.directories).toHaveLength(1)
+      expect(result.failed).toEqual(["gone"])
+    }),
+  )
+
+  it.effect("gives up on an address that never answers", () =>
+    Effect.gen(function* () {
+      const discovery = yield* SkillDiscovery.Service
+      const pull = yield* discovery
+        .pull("https://silent.example.test/")
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("10 seconds")
+      expect(yield* Fiber.join(pull)).toEqual([])
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(SkillDiscovery.node, [
+          httpClient.replace(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.never),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  )
+
   for (const input of [
     {
       name: "rejects skill name traversal without fetching files",
@@ -138,9 +179,10 @@ describe("SkillDiscovery.pull", () => {
       })
       const root = first.directories[0]
 
-      yield* catalog.pull([{ name: "deploy", version: "2", files: ["SKILL.md", "missing.md"] }], {
+      const partial = yield* catalog.pull([{ name: "deploy", version: "2", files: ["SKILL.md", "missing.md"] }], {
         "/catalog/deploy/SKILL.md": "# Partial",
       })
+      expect(partial.failed).toEqual(["deploy"])
       expect(yield* Effect.promise(() => Bun.file(path.join(root, "SKILL.md")).text())).toBe("# Old")
       expect(yield* Effect.promise(() => Bun.file(path.join(root, "old.md")).text())).toBe("old reference")
 

@@ -195,6 +195,7 @@ type Entry = {
 export type Data = {
   entries: Map<ID, Entry>
   resolvers: Resolver[]
+  problems: string[]
 }
 
 export type Editor = {
@@ -209,6 +210,8 @@ export type Editor = {
   update: (id: string, update: (skill: Types.DeepMutable<Info>) => void) => void
   remove: (id: string) => void
   resolve: (resolver: Resolver) => void
+  /** Something the user has to correct before a skill of theirs is used. */
+  problem: (message: string) => void
 }
 
 export interface Interface extends State.Transformable<Editor> {
@@ -223,6 +226,8 @@ export interface Interface extends State.Transformable<Editor> {
    */
   readonly read: (id: ID, file: FilePath) => Effect.Effect<Uint8Array, NotFoundError | FileNotFoundError | LoadError>
   readonly list: () => Effect.Effect<Info[]>
+  /** What the user has to correct in their skills, such as a file that can't be read. */
+  readonly problems: () => Effect.Effect<string[]>
   /** The skill with this ID, or the one a resolver finds for it. */
   readonly resolve: (id: string) => Effect.Effect<Info | undefined, LoadError>
   /**
@@ -243,12 +248,16 @@ const layer = Layer.effect(
 
     const state = State.create<Data, Editor>({
       name: "skill",
-      initial: () => ({ entries: new Map(), resolvers: [] }),
+      initial: () => ({ entries: new Map(), resolvers: [], problems: [] }),
       editor: (editor) => ({
         list: () => Array.from(editor.entries.values(), (entry) => entry.info),
         get: (id) => editor.entries.get(ID.make(id))?.info,
         add: (skill, files, origin) => {
           const content = skill.content
+          const replaced = editor.entries.get(skill.id)?.info
+          // The same skill linked into two folders is no mistake, and neither is one named like the app's own.
+          if (replaced && !isUri(replaced.path) && !isUri(skill.path) && replaced.content !== content)
+            editor.problems.push(`${replaced.path} isn't used, because ${skill.path} has the same name.`)
           editor.entries.set(skill.id, {
             info: { ...skill, content: typeof content === "string" ? content : "" },
             ...(typeof content === "string" ? {} : { load: content }),
@@ -277,13 +286,18 @@ const layer = Layer.effect(
         resolve: (resolver) => {
           editor.resolvers.push(resolver)
         },
+        problem: (message) => {
+          editor.problems.push(message)
+        },
       }),
       notify: State.changes(
-        (data) =>
+        (data) => [
+          data.problems,
           Array.from(data.entries.values(), (entry) => [
             entry.info,
             Array.from(entry.files, ([file, value]) => [file, Effect.isEffect(value) ? null : value]),
           ]),
+        ],
         () => bus.publish(Skill.Event.Updated, {}).pipe(Effect.asVoid),
       ),
     })
@@ -317,6 +331,17 @@ const layer = Layer.effect(
       }),
       list: Effect.fn("Skill.list")(function* () {
         return Array.from(state.get().entries.values(), (entry) => entry.info)
+      }),
+      problems: Effect.fn("Skill.problems")(function* () {
+        const data = state.get()
+        return [
+          ...data.problems,
+          ...Array.from(data.entries.values(), (entry) => entry.info).flatMap((skill) =>
+            isUri(skill.path) || skill.description || skill.autoinvoke === false
+              ? []
+              : [`${skill.path} has no description, so the assistant isn't told about it. You can still attach it.`],
+          ),
+        ]
       }),
       resolve: Effect.fn("Skill.resolve")(function* (id) {
         const known = state.get().entries.get(ID.make(id))

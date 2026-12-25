@@ -188,12 +188,15 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let tab = Some(s.settings_pages().tab).filter(|tab| tab.available()).unwrap_or(ExtensionsTab::Skills);
     let (link, content) = match tab {
         ExtensionsTab::Mcps => (
-            row().gap(12.0).center_y().child(manage(p)).children(super::own_files::folder_button(s, p)),
+            row().gap(12.0).center_y().child(manage(p)).children(super::own_files::folder_button(s, p, None)),
             mcps::<H>(s, p),
         ),
         ExtensionsTab::Plugins => (plugins_header_actions::<H>(s, p), plugins_body::<H>(s, p)),
         ExtensionsTab::Skills => (
-            row().gap(12.0).center_y().child(skills_link::<H>(p, LINE)).children(super::own_files::folder_button(s, p)),
+            // OpenCode's page about skills names folders that the installed app doesn't use.
+            row().gap(12.0).center_y()
+                .children(cfg!(target_arch = "wasm32").then(|| skills_link::<H>(p, LINE)))
+                .children(super::own_files::folder_button(s, p, Some("skills"))),
             skills_body::<H>(s, p),
         ),
     };
@@ -372,8 +375,18 @@ fn sorted_skills(st: &State) -> Vec<&SkillInfo> {
 }
 
 #[inline(never)]
-fn skill_row(p: &Pal, name: &str, name_el: El, last: bool) -> El {
-    extension_row(p, format!("settings-skills-{name}"), icon(&ic::POST_SKILL, 16.0).color(p.icon_muted), name_el, None, None, last)
+fn skill_row(p: &Pal, own: Option<&super::own_files::OwnFiles>, skill: &SkillInfo, name_el: El, last: bool) -> El {
+    let origin = match skill.path.as_str() {
+        "skill://diligence/SKILL.md" => "Built in",
+        path if path.starts_with("skill://") => "From an MCP server",
+        path => path.strip_suffix("SKILL.md").unwrap_or(path).trim_end_matches(['/', '\\']),
+    };
+    let origin = own.map_or_else(|| origin.to_owned(), |own| own.short(origin));
+    let origin = text(origin.clone()).font(super::NAME_REGULAR).color(p.muted).truncate().help_when_truncated(origin).help_above().shrink().min_w(0.0);
+    let origin = cfg!(not(target_arch = "wasm32")).then_some(origin);
+    // A long folder gives way before the name does.
+    let name_el = row().max_w(320.0).child(name_el);
+    extension_row(p, format!("settings-skills-{}", skill.name), icon(&ic::POST_SKILL, 16.0).color(p.icon_muted), name_el, origin, None, last)
 }
 
 fn skills_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
@@ -383,7 +396,9 @@ fn skills_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
     let total = skills.len();
     let rows: Vec<El> = skills.iter().enumerate().map(|(k, sk)| {
         let name_el = skill_name::<H>(p, &st.sources, signed_in, format!("settings-skill-console-{}", sk.name), sk, NAME);
-        skill_row(p, &sk.name, name_el, k + 1 == total)
+        skill_row(p, s.settings_pages().own_files.as_ref(), sk, name_el, k + 1 == total)
     }).collect();
-    finish_with_sources::<H>(p, "settings-skills", rows, st.sources.failed())
+    let about = "To add a skill, open the containing folder and make a folder for it there. Put a SKILL.md file in it that starts with a name and a description. Skills in a deal folder aren't used. If one of yours is missing here, Preferences says what to correct.";
+    let about = cfg!(not(target_arch = "wasm32")).then(|| text(about).font(BODY).color(p.muted).wrap());
+    about.into_iter().chain(finish_with_sources::<H>(p, "settings-skills", rows, st.sources.failed())).collect()
 }

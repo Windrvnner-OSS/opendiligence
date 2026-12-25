@@ -103,7 +103,7 @@ impl App {
             crate::settings::pages::project_extensions::on_updated(self, loc);
             crate::automations::source::invalidate_commands(self, &server, None, true);
         }
-        if matches!(ty, "config.updated" | "instruction-discovery.updated") {
+        if matches!(ty, "config.updated" | "instruction-discovery.updated" | "skill.updated") {
             crate::settings::pages::own_files::load(self);
         }
         if ty == "mcp.status.changed" {
