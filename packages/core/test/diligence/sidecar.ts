@@ -4,7 +4,7 @@ import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
 import SQLite from "bun:sqlite"
-import { afterAll, expect } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
@@ -43,8 +43,9 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
-import { Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
+import { AIError, Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
@@ -1808,3 +1809,20 @@ it.live("a chat reads the rest of a long web page it opened, and no other saved 
     yield* refused(lead.id, yield* record("grep", { content: [{ type: "text", text: longPage }] }))
   }),
 )
+
+test("a dropped connection is not explained to developers in the installed app", () => {
+  const error = toSessionError(
+    new AIError({
+      reason: new AIError.Network({
+        message: "The socket connection was closed unexpectedly. For more information, pass `verbose: true`",
+        code: "ECONNRESET",
+        transport: "http",
+        operation: "request",
+      }),
+    }),
+  )
+  expect(error).toEqual({
+    type: "provider.transport",
+    message: "The connection to the provider was dropped. Check the network connection. (ECONNRESET)",
+  })
+})
