@@ -329,7 +329,7 @@ for (const [name, change] of Object.entries(meanwhile))
     }),
   )
 
-it.live("changed file access stops the lead despite a report", () =>
+it.live("removing another file from the deal leaves the lead working", () =>
   Effect.gen(function* () {
     const room = yield* deal
     yield* room.ask(
@@ -341,9 +341,9 @@ it.live("changed file access stops the lead despite a report", () =>
       room.select([]).pipe(Effect.orDie, Effect.andThen(room.write)),
     )
     yield* room.settled(1)
-    expect((yield* room.calls).filter((call) => call.name === "qa_write" && !call.error)).toEqual([])
-    expect(room.approved).toEqual([])
-    expect(yield* room.answer).toBeUndefined()
+    expect((yield* room.calls).map((call) => call.error ?? call.name).at(-1)).toBe("qa_write")
+    expect(room.approved).toEqual(["qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
   }),
 )
 

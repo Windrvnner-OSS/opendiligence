@@ -16,7 +16,7 @@ pub fn remove_item() -> Item {
     if cfg!(target_arch = "wasm32") {
         Item::new("close", t!("common.close"))
     } else {
-        Item::new("close", "Remove project").hint("Keep files")
+        Item::new("close", "Remove project").hint("Keep files and chats")
     }
 }
 
