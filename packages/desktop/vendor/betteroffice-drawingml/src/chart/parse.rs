@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 use xlsx_model::DateSystem;
 
-use super::geometry::format_as_cell;
+use super::geometry::{format_as_cell, plot_fill_color, plot_fill_from_model};
 use super::model::{
-    CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
+    CLEAR, CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
     ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel,
-    ChartSeries, ChartSpace, ChartTextProperties, LEVELS,
+    ChartSeries, ChartSpace, ChartTextProperties, LEVELS, Paint,
 };
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
@@ -109,11 +109,12 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
             continue;
         }
         for (element, series) in children(*chart, "ser").zip(&mut group.series) {
-            if explicit_fill(element).is_none() {
+            if explicit_fill(element, false).is_none() {
                 vary_point_colors(*chart, series, budget);
             }
         }
     }
+    unlist(chart_space, &chart_elements, &mut plot_groups);
     let dates = match child(chart_space, "date1904") {
         Some(node) if !matches!(val_attr(Some(node)), Some("0" | "false")) => DateSystem::V1904,
         _ => DateSystem::V1900,
@@ -202,6 +203,9 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         text: parse_text_properties(child(chart_space, "txPr")),
         title_text: title.and_then(parse_title_text),
         fill: parse_fill(child(chart_space, "spPr")),
+        line: parse_line(child(chart_space, "spPr")),
+        plot_fill: parse_fill(child(plot_area, "spPr")),
+        plot_line: parse_line(child(plot_area, "spPr")),
         plot_layout,
     })
 }
@@ -613,10 +617,77 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
     text_from_rich_text(child(series, "tx"))
 }
 
-fn explicit_fill<E: ChartXml>(element: &E) -> Option<String> {
-    child(element, "spPr")
-        .and_then(|properties| first_deep(properties, "solidFill", 0))
-        .and_then(E::solid_fill_hex)
+/// The colour that `element` names for its area, or for its line if it is `lined`. No host paints a gradient or a pattern,
+/// so those are the mean of their colours.
+fn explicit_fill<E: ChartXml>(element: &E, lined: bool) -> Option<String> {
+    let properties = child(element, "spPr")?;
+    let fill = match lined {
+        true => parse_fill(child(properties, "ln")).filter(|fill| *fill != ChartFill::None)?,
+        false => parse_fill(Some(properties))?,
+    };
+    match fill {
+        ChartFill::None => Some(CLEAR.to_owned()),
+        fill => plot_fill_color(plot_fill_from_model(&fill)),
+    }
+}
+
+/// Whether the series of `chart` are lines or markers, not areas.
+fn is_lined<E: ChartXml>(chart: &E) -> bool {
+    match chart.local_name() {
+        "lineChart" | "line3DChart" | "scatterChart" | "stockChart" => true,
+        "radarChart" => val_attr(child(chart, "radarStyle")) != Some("filled"),
+        _ => false,
+    }
+}
+
+/// Marks what the legend leaves out (`c:legendEntry/c:delete`). Its entries are numbered through all series, or through the
+/// slices of a pie.
+fn unlist<E: ChartXml>(chart_space: &E, charts: &[&E], groups: &mut [ChartPlotGroup]) {
+    let Some(legend) = first_deep(chart_space, "legend", 0) else {
+        return;
+    };
+    let left_out: HashSet<usize> = children(legend, "legendEntry")
+        .filter(|entry| {
+            child(*entry, "delete")
+                .is_some_and(|set| !matches!(val_attr(Some(set)), Some("0" | "false")))
+        })
+        .filter_map(|entry| parse_index(val_attr(child(entry, "idx"))))
+        .map(|index| index as usize)
+        .collect();
+    if left_out.is_empty() {
+        return;
+    }
+    let unlisted = |color: &str| {
+        let paint = Paint::read(color);
+        Paint {
+            unlisted: true,
+            ..paint
+        }
+        .write()
+    };
+    if charts.first().is_some_and(|chart| paints_points(*chart)) {
+        let points = groups[0]
+            .series
+            .iter_mut()
+            .take(1)
+            .flat_map(|series| &mut series.points);
+        for point in points.flatten() {
+            if point
+                .index
+                .is_some_and(|index| left_out.contains(&(index as usize)))
+            {
+                point.color = unlisted(&point.color);
+            }
+        }
+        return;
+    }
+    let series = groups.iter_mut().flat_map(|group| &mut group.series);
+    for (_, series) in series
+        .enumerate()
+        .filter(|(index, _)| left_out.contains(index))
+    {
+        series.color = unlisted(&series.color);
+    }
 }
 
 /// A series or point the deck gives no `c:spPr` is drawn in the theme's
@@ -675,7 +746,12 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
             .map(|index| ChartPoint {
                 index: Some(index as f64),
                 explosion: None,
-                color: accent_color(chart, index),
+                color: Paint {
+                    fill: accent_color(chart, index),
+                    line: series.line.clone(),
+                    ..Paint::default()
+                }
+                .write(),
             }),
     );
     budget.spend_points(points.len() - before);
@@ -692,6 +768,7 @@ fn parse_series<E: ChartXml>(
 ) -> Vec<ChartSeries> {
     let cap = budget.series_cap();
     let varies = paints_points(chart);
+    let lined = is_lined(chart);
     let series = children(chart, "ser")
         .enumerate()
         .take(cap)
@@ -703,26 +780,29 @@ fn parse_series<E: ChartXml>(
             let marker_symbol =
                 val_attr(marker.and_then(|value| child(value, "symbol"))).map(str::to_owned);
             let marker_size = parse_number(val_attr(marker.and_then(|value| child(value, "size"))));
-            let marker_color = marker
-                .and_then(|marker| child(marker, "spPr"))
-                .and_then(|properties| first_deep(properties, "solidFill", 0))
-                .and_then(E::solid_fill_hex);
+            let marker_color = marker.and_then(|marker| explicit_fill(marker, false));
+            let marker_line = marker.and_then(|marker| parse_line(child(marker, "spPr")));
             // Varied colours only replace automatic ones: a series that paints
             // itself lends that fill to every point without its own.
             // Its own number, also where another kind of chart has the series before it.
             let index =
                 parse_index(val_attr(child(series, "idx"))).map_or(index, |own| own as usize);
-            let series_fill = explicit_fill(series);
+            let line = parse_line(child(series, "spPr"));
+            let only_markers = lined && line.as_ref().is_some_and(|line| line.none);
+            let series_fill = explicit_fill(series, lined).or_else(|| {
+                marker_color
+                    .clone()
+                    .filter(|color| only_markers && color != CLEAR)
+            });
             let varied = varies && series_fill.is_none();
             let points = take_points(children(series, "dPt"), budget, |point| {
                 let point_index = match child(point, "idx") {
                     Some(idx) => Some(parse_index(val_attr(Some(idx)))?),
                     None => None,
                 };
-                Some(ChartPoint {
-                    index: point_index,
-                    explosion: parse_number(val_attr(child(point, "explosion"))),
-                    color: explicit_fill(point)
+                let marker = child(point, "marker");
+                let paint = Paint {
+                    fill: explicit_fill(point, lined)
                         .or_else(|| series_fill.clone())
                         .unwrap_or_else(|| match point_index {
                             Some(point_index) if varied => {
@@ -730,6 +810,19 @@ fn parse_series<E: ChartXml>(
                             }
                             _ => accent_color(point, index),
                         }),
+                    line: parse_line(child(point, "spPr")).or_else(|| line.clone()),
+                    marker: marker
+                        .and_then(|marker| explicit_fill(marker, false))
+                        .or_else(|| marker_color.clone()),
+                    marker_line: marker
+                        .and_then(|marker| parse_line(child(marker, "spPr")))
+                        .or_else(|| marker_line.clone()),
+                    unlisted: false,
+                };
+                Some(ChartPoint {
+                    index: point_index,
+                    explosion: parse_number(val_attr(child(point, "explosion"))),
+                    color: paint.write(),
                 })
             });
             let uses_x_as_category = category.is_none() && x_value.is_some();
@@ -746,9 +839,14 @@ fn parse_series<E: ChartXml>(
                 name: parse_series_name(series),
                 categories,
                 values,
-                color: series_fill
-                    .clone()
-                    .unwrap_or_else(|| accent_color(series, index)),
+                color: Paint {
+                    fill: series_fill.unwrap_or_else(|| accent_color(series, index)),
+                    line: line.clone(),
+                    marker: marker_color.clone(),
+                    marker_line,
+                    unlisted: false,
+                }
+                .write(),
                 index: parse_index(val_attr(child(series, "idx"))),
                 order: parse_index(val_attr(child(series, "order"))),
                 category_formula: child_formula(category.or(x_value)),
@@ -771,7 +869,7 @@ fn parse_series<E: ChartXml>(
                     .map(|element| parse_num_cache(Some(element), budget))
                     .filter(|values| !values.is_empty()),
                 data_labels: parse_data_labels(child(series, "dLbls"), budget),
-                line: parse_line(child(series, "spPr")),
+                line,
             }
         })
         .collect::<Vec<_>>();

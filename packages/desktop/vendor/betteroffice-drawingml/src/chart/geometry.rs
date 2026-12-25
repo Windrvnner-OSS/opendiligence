@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::{CONNECTED, ChartSpace, LEVELS};
+use super::model::{CLEAR, CONNECTED, ChartLine, ChartSpace, LEVELS, Paint};
 use xlsx_model::{CellValue, DateSystem};
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
@@ -314,8 +314,8 @@ pub struct PlotChart<'a> {
     pub axes: Vec<PlotAxis<'a>>,
     /// `c:chartSpace/c:spPr`: the chart's own ground.
     pub fill: Option<PlotFill<'a>>,
-    /// `c:plotArea/c:layout/c:manualLayout`, as fractions of the frame.
-    pub plot_layout: Option<PlotRect>,
+    /// The chart as parsed, for its layout and what lies behind the plot. A host without it has neither.
+    pub plot_layout: Option<&'a ChartSpace>,
 }
 
 /// The paint of a `c:spPr`.
@@ -653,17 +653,12 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
                 ),
             },
             fill: space.fill.as_ref().map(plot_fill_from_model),
-            plot_layout: space.plot_layout.map(|layout| PlotRect {
-                x: layout.x,
-                y: layout.y,
-                w: layout.w,
-                h: layout.h,
-            }),
+            plot_layout: Some(space),
         }
     }
 }
 
-fn plot_fill_from_model(fill: &super::model::ChartFill) -> PlotFill<'_> {
+pub(super) fn plot_fill_from_model(fill: &super::model::ChartFill) -> PlotFill<'_> {
     match fill {
         super::model::ChartFill::None => PlotFill::None,
         super::model::ChartFill::Solid { color } => PlotFill::Solid(color),
@@ -720,7 +715,7 @@ fn plot_axis_from_model(axis: &super::model::ChartAxis) -> PlotAxis<'_> {
     }
 }
 
-fn plot_line_from_model(line: &super::model::ChartLine) -> PlotLine<'_> {
+fn plot_line_from_model(line: &ChartLine) -> PlotLine<'_> {
     PlotLine {
         none: line.none,
         color: line.color.as_deref(),
@@ -1190,7 +1185,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         y + height - CHART_PAD
     };
     let region_h = (region_bottom - region_y).max(0.0);
-    let plot = match chart.plot_layout {
+    let plot = match chart.plot_layout.and_then(|space| space.plot_layout) {
         // The deck placed the inner plot itself; honouring it is what keeps
         // manually sized charts where PowerPoint draws them (#797).
         Some(manual) => PlotArea {
@@ -1223,6 +1218,17 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         }
     };
 
+    if let Some(space) = chart.plot_layout
+        && families.iter().any(|family| has_axes(family.chart_type))
+    {
+        let fill = space.plot_fill.as_ref().map(plot_fill_from_model);
+        push_box(
+            ops,
+            [plot.x, plot.y, plot.w, plot.h],
+            &fill.and_then(plot_fill_color).unwrap_or(CLEAR.to_owned()),
+            space.plot_line.clone().and_then(outline),
+        );
+    }
     for family in &flat_titles {
         let style = family.scoped(family.axis.map(|axis| axis.text).unwrap_or_default());
         let left = plot.x - plot.gutter + 4.0;
@@ -1255,6 +1261,19 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
 
     if let Some(band) = legend {
         emit_legend(ops, chart, band, legend_style);
+    }
+    if let Some(stroke) = chart
+        .plot_layout
+        .and_then(|space| outline(space.line.clone()?))
+    {
+        let half = stroke.width / 2.0;
+        let edges = [
+            x + half,
+            y + half,
+            width - stroke.width,
+            height - stroke.width,
+        ];
+        push_box(ops, edges, CLEAR, Some(stroke));
     }
 }
 
@@ -1880,7 +1899,15 @@ impl<S: PlotSink + ?Sized> Emitter<'_, S> {
     }
 
     fn push_anchored(&mut self, op: PlotOp, anchor: TextAnchor) {
-        if self.exhausted() {
+        let clear = match &op {
+            PlotOp::Rect { fill, .. }
+            | PlotOp::Path {
+                fill, stroke: None, ..
+            } => fill == CLEAR,
+            PlotOp::Line { color, .. } => color == CLEAR,
+            _ => false,
+        };
+        if clear || self.exhausted() {
             return;
         }
         let accepted = if matches!(anchor, TextAnchor::End) && self.sink.anchors_text_end() {
@@ -2155,6 +2182,25 @@ impl<'a> SeriesView<'a> {
         position.map(|position| &self.series.points[position])
     }
 
+    /// The outline of a column, slice or bubble, if the file says anything about it.
+    fn line(&self, index: usize) -> Option<ChartLine> {
+        self.paint(index).line
+    }
+
+    fn paint(&self, index: usize) -> Paint {
+        let own = self.point(index).and_then(|point| point.color);
+        Paint::read(own.or(self.series.color).unwrap_or_default())
+    }
+
+    /// The colour of a marker, and its outline.
+    fn marker_paint(&self, index: usize, series_index: usize) -> (String, Option<PlotStroke>) {
+        let paint = self.paint(index);
+        let color = paint
+            .marker
+            .unwrap_or_else(|| self.point_color(index, series_index));
+        (color, paint.marker_line.and_then(outline))
+    }
+
     fn value(&self, index: usize) -> f64 {
         self.data_value(index).unwrap_or(0.0)
     }
@@ -2292,7 +2338,7 @@ fn emit_family<S: PlotSink + ?Sized>(
 /// whose colours did not resolve. A pattern averages its two and a gradient its
 /// stops: no host carries either paint, and over a whole chart space the mean
 /// reads far closer than any one colour on its own.
-fn plot_fill_color(fill: PlotFill<'_>) -> Option<String> {
+pub(super) fn plot_fill_color(fill: PlotFill<'_>) -> Option<String> {
     match fill {
         PlotFill::None => None,
         PlotFill::Solid(color) => Some(color.to_owned()),
@@ -2538,6 +2584,7 @@ struct LegendRow {
 struct LegendEntry {
     lines: Vec<String>,
     color: String,
+    stroke: Option<PlotStroke>,
     width: f64,
 }
 
@@ -2595,7 +2642,7 @@ fn legend_band<S: PlotSink + ?Sized>(
 /// PowerPoint lists a vertical stack top down, so the entries of a stacked
 /// group read in the order its series pile up, and those of bars side by side
 /// in the order of the bars; other groups keep theirs.
-fn reverse_stacked_rows(chart: &PlotChart<'_>, rows: &mut [LegendRow]) {
+fn reverse_stacked_rows<T>(chart: &PlotChart<'_>, rows: &mut [T]) {
     let mut start = 0;
     for group in &chart.plot_groups {
         let end = (start + group.series.len()).min(rows.len());
@@ -2628,7 +2675,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
     let lead = size * (LEGEND_KEY_EM + LEGEND_KEY_GAP_EM);
     let limit = (rect.w / 3.0).max(lead + size);
     let mut rows = Vec::new();
-    for (label, color) in legend_entries(chart, &mut ScanBudget::new()) {
+    for (label, color, stroke) in legend_entries(chart, true, &mut ScanBudget::new()) {
         let lines = wrap_legend_label(&label, limit - lead, style, ops);
         let width = lead
             + lines
@@ -2640,13 +2687,13 @@ fn side_legend_band<S: PlotSink + ?Sized>(
             entries: vec![LegendEntry {
                 lines,
                 color,
+                stroke,
                 width,
             }],
             width,
             height,
         });
     }
-    reverse_stacked_rows(chart, &mut rows);
     let top = if chart.title.is_some_and(|title| !title.is_empty()) {
         rect.y + title_h
     } else {
@@ -2702,7 +2749,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
         return Vec::new();
     }
     let mut rows = vec![LegendRow::default()];
-    for (label, color) in legend_entries(chart, &mut ScanBudget::new()) {
+    for (label, color, stroke) in legend_entries(chart, false, &mut ScanBudget::new()) {
         let lines = wrap_legend_label(&label, width - lead, style, ops);
         let entry_width = lead
             + lines
@@ -2724,6 +2771,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
         row.entries.push(LegendEntry {
             lines,
             color,
+            stroke,
             width: entry_width,
         });
     }
@@ -2851,6 +2899,7 @@ fn wrap_legend_label<S: PlotSink + ?Sized>(
 }
 
 fn hex(color: &str) -> String {
+    let color = color.split(';').next().unwrap_or_default();
     if color.starts_with('#') {
         color.to_owned()
     } else {
@@ -3540,10 +3589,19 @@ fn axis_line_width(width_emu: Option<f64>) -> f64 {
     line_width(width_emu, 1.0)
 }
 
+/// The outline that `line` asks for.
+fn outline(line: ChartLine) -> Option<PlotStroke> {
+    Some(PlotStroke {
+        color: line.color.filter(|_| !line.none)?,
+        width: line_width(line.width_emu, 1.0),
+    })
+}
+
 /// The width a series' own line is drawn at, or `None` when its `c:spPr/a:ln`
 /// is `a:noFill`.
 fn series_line_width(series: &PlotSeries<'_>) -> Option<f64> {
-    match series.line {
+    let own = series.color.and_then(|color| Paint::read(color).line);
+    match series.line.or(own.as_ref().map(plot_line_from_model)) {
         Some(line) if line.none => None,
         line => Some(line_width(
             line.and_then(|line| line.width_emu),
@@ -4552,7 +4610,12 @@ fn emit_bar<S: PlotSink + ?Sized>(
         }
         stacked_spans(family, cat_idx, spans);
         let total = category_total(family, cat_idx);
-        for (ser_idx, series) in family.series.iter().enumerate() {
+        // Labels come after all columns, so none covers the label of another.
+        let series = || family.series.iter().enumerate();
+        let passes = series()
+            .map(|series| (false, series))
+            .chain(series().map(|series| (true, series)));
+        for (labelled, (ser_idx, series)) in passes {
             if series.data_value(cat_idx).is_none() {
                 continue;
             }
@@ -4564,6 +4627,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
             };
             let offset = slot + bands.lead + bands.step * lane;
             let color = series.point_color(cat_idx, ser_idx);
+            let stroke = series.line(cat_idx).and_then(outline);
             let spec = point_label_spec(series, cat_idx);
             let position = match spec.and_then(|labels| labels.position) {
                 Some(position @ ("ctr" | "inEnd" | "inBase" | "outEnd")) => position,
@@ -4586,7 +4650,11 @@ fn emit_bar<S: PlotSink + ?Sized>(
             if horizontal {
                 let (x0, x1) = (scale.x(plot, start), scale.x(plot, end));
                 let y = plot.y + offset;
-                push_rect(ops, x0.min(x1), y, (x1 - x0).abs(), bands.bar, &color);
+                if !labelled {
+                    let edges = [x0.min(x1), y, (x1 - x0).abs(), bands.bar];
+                    push_box(ops, edges, &color, stroke);
+                    continue;
+                }
                 let (base, end, fallback) = if stacked {
                     let positive_direction = if scale.x(plot, 1.0) < scale.x(plot, 0.0) {
                         -1.0
@@ -4626,14 +4694,13 @@ fn emit_bar<S: PlotSink + ?Sized>(
             } else {
                 let (y0, y1) = (scale.y(plot, start), scale.y(plot, end));
                 let x = plot.x + offset;
-                push_rect(
-                    ops,
-                    x,
-                    y0.min(y1),
-                    bands.bar,
-                    (y0 - y1).abs().max(1.0),
-                    &color,
-                );
+                if !labelled {
+                    if start != end {
+                        let edges = [x, y0.min(y1), bands.bar, (y0 - y1).abs().max(1.0)];
+                        push_box(ops, edges, &color, stroke);
+                    }
+                    continue;
+                }
                 let Some(text) = point_label(family, series, cat_idx, total) else {
                     continue;
                 };
@@ -4770,7 +4837,7 @@ fn emit_line<S: PlotSink + ?Sized>(
                     x,
                     y,
                     series.marker_size(i),
-                    &series.point_color(i, ser_idx),
+                    series.marker_paint(i, ser_idx),
                 );
             }
             let visible = markers && series.marker_symbol(i, ser_idx).is_some();
@@ -4833,8 +4900,12 @@ fn emit_area<S: PlotSink + ?Sized>(
         }
         commands.push(GeometryPathCommand::Close);
         let color = series_color(Some(series.series), ser_idx);
-        push_path(ops, plot, commands, &color, None);
-        push_polyline(ops, &upper, &color, 1.5);
+        let line = Paint::read(series.series.color.unwrap_or_default()).line;
+        let plain = line.is_none();
+        push_path(ops, plot, commands, &color, line.and_then(outline));
+        if plain {
+            push_polyline(ops, &upper, &color, 1.5);
+        }
         for (i, (x, y)) in upper.iter().enumerate() {
             push_point_label(
                 ops,
@@ -5052,7 +5123,7 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                     x,
                     y,
                     series.marker_size(i),
-                    &series.point_color(i, ser_idx),
+                    series.marker_paint(i, ser_idx),
                 );
             }
             let visible = markers && series.marker_symbol(i, ser_idx).is_some();
@@ -5123,10 +5194,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
                 h: radius * 2.0,
                 commands: circle_path(x, y, radius),
                 fill: series.point_color(i, ser_idx),
-                stroke: Some(PlotStroke {
-                    color: CHART_BACKGROUND_COLOR.to_owned(),
-                    width: 1.0,
-                }),
+                stroke: series.line(i).map_or_else(|| Some(separator()), outline),
             });
             push_point_label(
                 ops,
@@ -5227,7 +5295,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
                 });
             }
             commands.push(GeometryPathCommand::Close);
-            push_path(ops, plot, commands, &color, None);
+            let line = Paint::read(series.series.color.unwrap_or_default()).line;
+            push_path(ops, plot, commands, &color, line.and_then(outline));
         }
         if !filled && let Some(width) = series_line_width(series.series) {
             for edge in ring_edges(&ring) {
@@ -5250,7 +5319,7 @@ fn emit_radar<S: PlotSink + ?Sized>(
                     x,
                     y,
                     series.marker_size(index),
-                    &series.point_color(index, ser_idx),
+                    series.marker_paint(index, ser_idx),
                 );
             }
             push_point_label(
@@ -5511,6 +5580,41 @@ fn push_path<S: PlotSink + ?Sized>(
     });
 }
 
+/// A rectangle with an outline, if it has one.
+fn push_box<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    [x, y, w, h]: [f64; 4],
+    fill: &str,
+    stroke: Option<PlotStroke>,
+) {
+    if stroke.is_none() || w <= 0.0 || h <= 0.0 {
+        return push_rect(ops, x, y, w, h, fill);
+    }
+    ops.push(PlotOp::Path {
+        x,
+        y,
+        w,
+        h,
+        commands: vec![
+            GeometryPathCommand::Move { x, y },
+            GeometryPathCommand::Line { x: x + w, y },
+            GeometryPathCommand::Line { x: x + w, y: y + h },
+            GeometryPathCommand::Line { x, y: y + h },
+            GeometryPathCommand::Close,
+        ],
+        fill: fill.to_owned(),
+        stroke,
+    });
+}
+
+/// Between slices or bubbles, unless the file says otherwise.
+fn separator() -> PlotStroke {
+    PlotStroke {
+        color: CHART_BACKGROUND_COLOR.to_owned(),
+        width: 1.0,
+    }
+}
+
 fn circle_path(cx: f64, cy: f64, r: f64) -> Vec<GeometryPathCommand> {
     polygon_path(cx, cy, r, 24, 0.0)
 }
@@ -5630,13 +5734,14 @@ fn push_marker<S: PlotSink + ?Sized>(
     x: f64,
     y: f64,
     size: f64,
-    color: &str,
+    (color, stroke): (String, Option<PlotStroke>),
 ) {
     let Some(symbol) = symbol else {
         return;
     };
     if symbol == PlotMarkerSymbol::Square {
-        push_rect(ops, x - size / 2.0, y - size / 2.0, size, size, color);
+        let corner = [x - size / 2.0, y - size / 2.0];
+        push_box(ops, [corner[0], corner[1], size, size], &color, stroke);
         return;
     }
     ops.push(PlotOp::Path {
@@ -5645,8 +5750,8 @@ fn push_marker<S: PlotSink + ?Sized>(
         w: size,
         h: size,
         commands: marker_path(symbol, x, y, size),
-        fill: color.to_owned(),
-        stroke: None,
+        fill: color,
+        stroke,
     });
 }
 
@@ -5731,10 +5836,9 @@ fn emit_pie<S: PlotSink + ?Sized>(
             h: r * 2.0,
             commands: pie_wedge_path(ox, oy, r, inner_r, angle, angle + sweep),
             fill: color,
-            stroke: Some(PlotStroke {
-                color: CHART_BACKGROUND_COLOR.to_owned(),
-                width: 1.0,
-            }),
+            stroke: series
+                .line(index)
+                .map_or_else(|| Some(separator()), outline),
         });
         if let Some(text) = point_label(family, series, index, total) {
             let spec = point_label_spec(series, index);
@@ -5857,7 +5961,13 @@ fn emit_legend<S: PlotSink + ?Sized>(
             continue;
         };
         let middle = top + size * LEGEND_PITCH_EM / 2.0;
-        push_rect(ops, band.x, middle - key / 2.0, key, key, &entry.color);
+        let corner = [band.x, middle - key / 2.0];
+        push_box(
+            ops,
+            [corner[0], corner[1], key, key],
+            &entry.color,
+            entry.stroke.clone(),
+        );
         for (index, line) in entry.lines.iter().enumerate() {
             push_text(
                 ops,
@@ -5872,16 +5982,32 @@ fn emit_legend<S: PlotSink + ?Sized>(
     }
 }
 
-fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String, String)> {
-    let series: Vec<&PlotSeries<'_>> = if chart.plot_groups.is_empty() {
-        chart.series.iter().take(MAX_LEGEND_ENTRIES).collect()
+/// The name of each entry, and the fill and outline of its key. An `upright` legend has a stack in the order it piles up.
+fn legend_entries(
+    chart: &PlotChart<'_>,
+    upright: bool,
+    budget: &mut ScanBudget,
+) -> Vec<(String, String, Option<PlotStroke>)> {
+    let series: Vec<(&str, &PlotSeries<'_>)> = if chart.plot_groups.is_empty() {
+        let all = chart.series.iter().take(MAX_LEGEND_ENTRIES);
+        all.map(|series| (chart.chart_type, series)).collect()
     } else {
         chart
             .plot_groups
             .iter()
-            .flat_map(|group| group.series.iter())
+            .flat_map(|group| {
+                let kind = group.chart_type.unwrap_or(chart.chart_type);
+                group.series.iter().map(move |series| (kind, series))
+            })
             .take(MAX_LEGEND_ENTRIES)
             .collect()
+    };
+    let key = |line: ChartLine| {
+        let stroke = outline(line)?;
+        Some(PlotStroke {
+            width: 1.0,
+            ..stroke
+        })
     };
     let varied_bar = series.len() == 1
         && chart.plot_groups.iter().any(|group| {
@@ -5903,9 +6029,10 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
         series
             .as_slice()
             .first()
-            .map(|series| SeriesView::new(series, budget))
+            .map(|(_, series)| SeriesView::new(series, budget))
             .map(|series| {
                 (0..series.length().min(MAX_LEGEND_ENTRIES))
+                    .filter(|i| !series.paint(*i).unlisted)
                     .map(|i| {
                         (
                             series
@@ -5915,22 +6042,33 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                                 .map(|name| category_name(name))
                                 .unwrap_or_else(|| (i + 1).to_string()),
                             series.point_color(i, i),
+                            series.line(i).and_then(key),
                         )
                     })
                     .collect()
             })
             .unwrap_or_default()
     } else {
-        series
-            .iter()
-            .enumerate()
-            .map(|(i, series)| {
+        let mut entries: Vec<_> = series.into_iter().enumerate().collect();
+        if upright {
+            reverse_stacked_rows(chart, &mut entries);
+        }
+        entries
+            .into_iter()
+            .map(|(i, (kind, series))| {
+                let paint = Paint::read(series.color.unwrap_or_default());
+                (i, kind, series, paint)
+            })
+            .filter(|(.., paint)| !paint.unlisted)
+            .map(|(i, kind, series, paint)| {
+                let filled = !matches!(kind, "line" | "scatter" | "radar" | "stock");
                 (
                     series
                         .name
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("Series {}", i + 1)),
                     series_color(Some(series), i),
+                    paint.line.filter(|_| filled).and_then(key),
                 )
             })
             .collect()
@@ -5952,7 +6090,13 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
         let mut x = band.x + ((band.w - row.width) / 2.0).max(0.0);
         let middle = y + row.height / 2.0;
         for entry in &row.entries {
-            push_rect(ops, x, middle - key / 2.0, key, key, &entry.color);
+            let box_y = middle - key / 2.0;
+            push_box(
+                ops,
+                [x, box_y, key, key],
+                &entry.color,
+                entry.stroke.clone(),
+            );
             let first = middle - line * (entry.lines.len() - 1) as f64 / 2.0;
             for (index, text) in entry.lines.iter().enumerate() {
                 push_text(

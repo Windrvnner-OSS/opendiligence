@@ -6,6 +6,82 @@ pub(super) const CONNECTED: f64 = f64::INFINITY;
 /// Between the levels of a category's name, from the one next to the axis outwards. No XML can hold this character.
 pub(super) const LEVELS: char = '\u{1f}';
 
+/// A fill that is switched off, as the colour of a series or point.
+pub(super) const CLEAR: &str = "#00000000";
+
+/// How a series or point is painted. It is written into its colour, the only one of these that all hosts pass on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Paint {
+    pub fill: String,
+    /// The outline of an area, or the line itself.
+    pub line: Option<ChartLine>,
+    /// The fill of its markers, if they have their own.
+    pub marker: Option<String>,
+    pub marker_line: Option<ChartLine>,
+    /// The legend leaves it out.
+    pub unlisted: bool,
+}
+
+impl Paint {
+    pub fn read(color: &str) -> Self {
+        let mut parts = color.split(';');
+        let mut paint = Self {
+            fill: parts.next().unwrap_or_default().to_owned(),
+            ..Self::default()
+        };
+        for part in parts {
+            match part.split_once('=') {
+                Some(("line", line)) => paint.line = Some(ChartLine::read(line)),
+                Some(("marker", fill)) => paint.marker = Some(fill.to_owned()),
+                Some(("marker line", line)) => paint.marker_line = Some(ChartLine::read(line)),
+                _ => paint.unlisted = true,
+            }
+        }
+        paint
+    }
+
+    pub fn write(&self) -> String {
+        let line = |name: &str, line: &Option<ChartLine>| {
+            line.as_ref()
+                .map(|line| format!(";{name}={}", line.write()))
+                .unwrap_or_default()
+        };
+        let marker = self.marker.as_ref().map(|fill| format!(";marker={fill}"));
+        format!(
+            "{}{}{}{}{}",
+            self.fill,
+            line("line", &self.line),
+            marker.unwrap_or_default(),
+            line("marker line", &self.marker_line),
+            if self.unlisted { ";unlisted" } else { "" },
+        )
+    }
+}
+
+impl ChartLine {
+    fn read(line: &str) -> Self {
+        let mut parts = line.split(',');
+        let color = parts.next().unwrap_or_default();
+        Self {
+            none: color == "none",
+            color: color.starts_with('#').then(|| color.to_owned()),
+            width_emu: parts.next().and_then(|width| width.parse().ok()),
+        }
+    }
+
+    fn write(&self) -> String {
+        if self.none {
+            return "none".to_owned();
+        }
+        let width = self.width_emu.map(|width| width.to_string());
+        format!(
+            "{},{}",
+            self.color.as_deref().unwrap_or_default(),
+            width.unwrap_or_default(),
+        )
+    }
+}
+
 /// A parsed `c:chartSpace`, free of any host-package metadata.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +106,14 @@ pub struct ChartSpace {
     /// `c:chartSpace/c:spPr`: the chart's own background paint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<ChartFill>,
+    /// The border of the chart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<ChartLine>,
+    /// `c:plotArea/c:spPr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_fill: Option<ChartFill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_line: Option<ChartLine>,
     /// `c:plotArea/c:layout/c:manualLayout`, when it places the inner plot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot_layout: Option<ChartManualLayout>,
