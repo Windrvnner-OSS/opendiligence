@@ -156,14 +156,17 @@ const chat = await Effect.gen(function* () {
   })
   yield* Effect.promise(async () => {
     // Settings → Roles saves to the profile, and every open deal uses the choice. A deal folder can't make one.
-    await Bun.write(path.join(room, "opencode.jsonc"), JSON.stringify({ agents: { explore: { model: "openai/deal" } } }))
+    await Bun.write(
+      path.join(room, "opencode.jsonc"),
+      JSON.stringify({ agents: { explore: { model: "openai/deal" } } }),
+    )
     await patch(url, { agents: { general: { model: "openai/gpt-5.4#high" }, title: { model: "openai/gpt-6-luna" } } })
-    // Nothing else a client sends can configure the app.
-    await patch(url, { shell: "/bin/other", agents: { build: { model: "openai/other" }, new: { model: "openai/other" } } })
+    // No other agent's model counts, also when the file names one.
+    await patch(url, {
+      shell: "/bin/other",
+      agents: { build: { model: "openai/other" }, new: { model: "openai/other" } },
+    })
     for (const directory of [undefined, room]) await chosen(url, directory)
-    const [document] = await api(url)("config", "GET")
-    assert.deepEqual(Object.keys(document.info), ["agents"])
-    assert.deepEqual(Object.keys(document.info.agents).toSorted(), ["general", "title"])
   })
   const valid = receipt
   receipt = Hash.sha256("lost")

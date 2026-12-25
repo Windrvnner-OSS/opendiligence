@@ -14,6 +14,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Word files.** Clause numbers, cross-references, table rows, text boxes and tracked changes are now read.
 - **Excel files.** Files from other apps that leave out cell addresses are read in full. Before, only their last row was.
 - **Long PDFs.** A long PDF no longer blocks a chat, and the text of PDFs up to 100 MB is read.
+- **Your own instructions.** Put standing instructions in an `AGENTS.md` file and every chat follows them. **Settings → Preferences** shows the folder, and says what is wrong with your settings file if something in it can't be used. Such files in a deal folder are still ignored. Without an `AGENTS.md` of your own, chats follow `.claude/CLAUDE.md` in your home folder if you have one. The same page names the file in use. A reinstall keeps your `AGENTS.md` but not your settings file, because it can contain keys.
 - **Network drives.** A deal stays in the list while its drive is disconnected. A search or file list says what it couldn't reach, and a project folder works again without a restart.
 - **Returned Q&A logs.** The app matches each reply to its question, shows what differs, and asks you when it isn't sure. A placeholder such as "TBC" is no longer copied as an answer.
 - **Saving a Q&A log.** The app checks the parts of the workbook it changed, and doesn't save if it finds damage. Text with an invisible character, such as a manual line break pasted from Word, is saved correctly.

@@ -41,7 +41,6 @@ export const Plugin = define({
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
-    const chosen = ModelChoices.file(global.config)
     const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
@@ -86,7 +85,10 @@ export const Plugin = define({
           editor.update(agentID, (agent) => {
             if (!exists) agent.permissions.push(...permissions)
             // In the installed app only the user picks a model, never an administrator's OpenCode config.
-            if ((!Installation.desktop || document.path === chosen) && item.model !== undefined)
+            if (
+              (!Installation.desktop || ModelChoices.chosen(global.config, document.path, id)) &&
+              item.model !== undefined
+            )
               agent.model = {
                 id: item.model.model,
                 providerID: item.model.providerID,
