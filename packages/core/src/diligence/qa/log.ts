@@ -709,7 +709,7 @@ export function prepare(
       .filter(({ to }) => to.row !== moved || !covers(table!.columns, to.col))
       .flatMap(({ readers }) => readers)
     const named = [...new Set(readers)]
-    if (named.length) notes.push(`Formulas that will miss new questions: ${named.join(", ")}`)
+    if (named.length) notes.push(`Will miss new questions: ${named.join(", ")}`)
     used.unshift(...numbers(prepared))
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {

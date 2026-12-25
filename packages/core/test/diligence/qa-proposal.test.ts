@@ -157,7 +157,7 @@ test("a missing Status heading is added first and used by the same batch", () =>
 test("the banker is told which formulas miss a new question", () => {
   const notes = (reads: Sheet["reads"], change: Partial<Sheet> = {}) => add({}, {}, { reads, ...change }).notes
   const summary = ["Summary!A1", "the name Questions"]
-  const missed = "Formulas that will miss new questions: Summary!A1, the name Questions"
+  const missed = "Will miss new questions: Summary!A1, the name Questions"
   expect(
     notes([
       ["B3", "B4", summary],
@@ -166,7 +166,7 @@ test("the banker is told which formulas miss a new question", () => {
   ).toEqual([missed])
   const many = Array.from({ length: 10 }, (_, i) => `A!A${i + 1}`)
   expect(notes([["B3", "B4", many]])).toEqual([
-    "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9, A!A10",
+    "Will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9, A!A10",
   ])
   // An added column counts too, also when it is hidden.
   const reading = { reads: [["H3", "H4", summary]] } as const
@@ -556,7 +556,7 @@ test("new questions follow the last one, whatever is between the others, and onl
   const working = Workbook.log([{ ...sheet, tables: [table(5, true, ["A", "C"])], reads }])
   expect(prepare({ working }, { append: [{ question }, { question: "Other" }] }).notes).toEqual([
     moves(7),
-    "Formulas that will miss new questions: Summary!A2",
+    "Will miss new questions: Summary!A2",
   ])
   // Below the log's table, hidden content would keep the new question out of it.
   const hide = (hidden: Sheet["hidden"], own = table(4, false), cells = {}) =>
