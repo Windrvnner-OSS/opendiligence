@@ -5,6 +5,7 @@
 mod addresses;
 pub mod copy;
 mod links;
+mod rows;
 mod scene;
 mod text;
 
@@ -137,6 +138,7 @@ impl Xlsx {
     /// Opens `bytes` with the results that the extracted text shows too.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
         let bytes = addressed(bytes);
+        let bytes = rows::show(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let (workbook, _) = open_workbook(&geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes)), now_serial)?;
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
