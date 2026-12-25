@@ -278,3 +278,8 @@ test("the installed app connects the user's own MCP servers and none from a deal
   await using app = await installation({ credentialID: "cred_fixture" })
   await runInstalled(app.file, ["./test/diligence/own-mcp.ts"])
 }, 300_000)
+
+test("the installed app leaves the user's own MCP servers alone until their settings turn MCP on", async () => {
+  await using app = await installation()
+  await runInstalled(app.file, ["./test/diligence/own-mcp-off.ts"])
+}, 300_000)

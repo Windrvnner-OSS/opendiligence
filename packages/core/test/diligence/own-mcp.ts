@@ -1,5 +1,6 @@
-// The installed app connects the MCP servers in the user's own settings, and none that a deal folder brings.
-import { expect } from "bun:test"
+// With `own_mcp` on, the installed app connects the MCP servers in the user's own settings, and none that a deal folder
+// brings.
+import { afterAll, expect } from "bun:test"
 import path from "node:path"
 import { Effect, Scope } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -62,11 +63,18 @@ const signIn = Bun.serve({
 const ci = await Effect.runPromise(
   Scope.make().pipe(Effect.flatMap((scope) => serve({ era: "modern", events: true }).pipe(Scope.provide(scope)))),
 )
+// After the app and the servers it started have closed: Windows can't delete a folder that a program runs in.
+afterAll(async () => {
+  await signIn.stop(true)
+  await idp.server.stop(true)
+  await root[Symbol.asyncDispose]()
+})
 const local = { type: "local", environment: { MCP_FIXTURE: JSON.stringify({ era: "modern" }) } }
 await Promise.all([
   Bun.write(
     path.join(own, "opencode.json"),
     JSON.stringify({
+      experimental: { own_mcp: true },
       identities: { acme: { type: "oidc", name: "Acme SSO", issuer: idp.issuer, client_id: "opencode" } },
       mcp: {
         servers: {
@@ -106,13 +114,6 @@ const it = testEffect(
 )
 
 const chat = Effect.gen(function* () {
-  yield* Effect.addFinalizer(() =>
-    Effect.promise(async () => {
-      await signIn.stop(true)
-      await idp.server.stop(true)
-      await root[Symbol.asyncDispose]()
-    }),
-  )
   const location = yield* Location.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
