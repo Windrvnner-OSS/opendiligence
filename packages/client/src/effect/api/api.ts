@@ -617,6 +617,7 @@ export type ExperimentalSessionRestoreWorkbookOutput = {
     | "full"
     | "missing"
     | "backup"
+    | "unchanged"
     | "unavailable"
     | "uncertain"
 }

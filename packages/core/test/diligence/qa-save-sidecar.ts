@@ -904,7 +904,7 @@ it.live("a Restore that failed at the last step can be tried again", () =>
     const room = yield* deal
     const first = yield* room.save("C2", "First")
     const lost = yield* loseReply(async () => {})
-    expect(yield* room.restore(first.restore!.id)).toBe("unavailable")
+    expect(yield* room.restore(first.restore!.id)).toBe("unchanged")
     lost.mockRestore()
     expect(yield* room.restore(first.restore!.id)).toBe("restored")
   }),
