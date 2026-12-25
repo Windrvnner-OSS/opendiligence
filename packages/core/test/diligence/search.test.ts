@@ -250,3 +250,35 @@ test("charts count as missing content, pictures and formatting don't", () => {
   expect(kinds("Images not read: Paragraph 3")).toEqual(["images"])
   expect(kinds("Some formats are approximate")).toEqual(["images"])
 })
+
+test("saved formula results are named as such, not as images", () => {
+  const saved = "Cached formula results are unverified"
+  expect(DealSearch.notes(DealSearch.coverage("model.xlsx", [saved]))).toEqual([
+    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+  ])
+  expect(
+    DealSearch.notes(DealSearch.coverage("model.xlsx", ["Comments are omitted", saved, "Images omitted"])),
+  ).toEqual([
+    "Partial review of model.xlsx: Comments are omitted",
+    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+    "Images, drawings or formatting not searched in model.xlsx.",
+  ])
+  // Nearly every model has them, so they stay out of the headline.
+  expect(DealSearch.warning(DealSearch.coverage("model.xlsx", [saved]))).toMatchObject({ minor: true })
+  expect(DealSearch.partial([saved], [saved], false)).toMatchObject({ minor: true })
+  expect(DealSearch.partial([saved, "Comments are omitted"], [saved], false)).not.toHaveProperty("minor")
+})
+
+test("two warnings on one row keep both, and a minor one stays out of the headline", () => {
+  const search = { summary: "1 file not searched", details: ["scan.pdf"] }
+  const log = { summary: "Some cells can't be read", details: ["C4"] }
+  const minor = { summary: "Some letters were guessed", details: ["old.csv"], minor: true as const }
+  expect(DealSearch.joined([search, log])).toEqual({
+    summary: "1 file not searched · Some cells can't be read",
+    details: ["scan.pdf", "C4"],
+  })
+  expect(DealSearch.joined([minor, log])).toEqual({ summary: log.summary, details: ["old.csv", "C4"] })
+  expect(DealSearch.joined([minor, minor])).toMatchObject({ minor: true })
+  expect(DealSearch.joined([undefined, minor])).toEqual(minor)
+  expect(DealSearch.joined([undefined])).toBeUndefined()
+})

@@ -611,7 +611,9 @@ test("a reply is written with its date, and its line shows what the copy says di
   expect(left(row, { merged: [["G3", "H3"]] })).toBe(place + "H3 is merged or a formula")
   // An area in one row is like a single cell.
   expect(prepare({}, { merged: [["H3", "K3"]] }).changes.map(({ cell }) => cell)).toEqual(["H3"])
-  expect(left(row, { cells: { ...sheet([row]).cells, H3: null } })).toBe(place + "H3 is merged or a formula")
+  expect(left(row, { cells: { ...sheet([row]).cells, H3: null } })).toBe(
+    place + "H3 holds a value that can't be read, such as #REF!",
+  )
   const headings = Object.values(chosen).filter((name) => name !== "Answer")
   const plain = Workbook.log([sheet([row], { headings })], "Q&A", { ...chosen, answer: null })
   expect(() => Replies.prepare({ working: plain, returned: copy([theirs]) })).toThrow("This log has no Answer column")
@@ -992,6 +994,18 @@ test("hidden cells are compared, copied and shown, always with where they are hi
   expect(asked.questions[0]!.text.replaceAll("\\", "")).toContain("Reference: [hidden column J] South")
 })
 
+test("replies in a later table without headings are matched, and a separate table is named", () => {
+  const rows = others.map((row) => answer(row, "Yes."))
+  const prepare = (headings: boolean) => {
+    const tables = [{ columns: ["A", "Z"], rows: [4, 5], totals: false, headings }] as const
+    return Replies.prepare({ working: log(others), returned: copy(rows, { tables }) })
+  }
+  expect(prepare(false).notes[0]).toBe("3 replies in the returned copy: 3 matched")
+  expect(prepare(false).notes.join()).not.toContain("separate table")
+  expect(prepare(true).notes[0]).toBe("1 reply in the returned copy: 1 matched")
+  expect(prepare(true).notes).toContain("Left out of the returned copy, as a separate table: rows 4–5")
+})
+
 test("the notes say which question numbers the log or the copy uses more than once", () => {
   const rows = others.map((row) => ({ ...row, "No.": 2 }))
   const { notes } = Replies.prepare({
@@ -1000,6 +1014,13 @@ test("the notes say which question numbers the log or the copy uses more than on
   })
   expect(notes).toContain("In the log, number 2 is used in rows 3 and 4")
   expect(notes).toContain("In the returned copy, number 2 is used in rows 3, 4 and 5")
+})
+
+test("the notes say which cells of the log or the copy can't be read", () => {
+  const working = Workbook.log([{ ...sheet(others), cells: { ...sheet(others).cells, G4: null } }], "Q&A", chosen)
+  const { notes } = Replies.prepare({ working, returned: copy(others.map((row) => answer(row, "Yes."))) })
+  expect(notes).toContain("In the log, cells that can't be read: G4")
+  expect(notes.join()).not.toContain("In the returned copy, cells")
 })
 
 test("a return that names another deal is matched, with a note that shows both names", () => {

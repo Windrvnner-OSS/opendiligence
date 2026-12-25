@@ -103,7 +103,7 @@ await Effect.runPromise(
       yield* Diligence.update(kv, info, {
         files: [file],
         folders: [],
-        experimental: { qa: { file, sheet: "Questions", create: false, columns } },
+        experimental: { qa: [{ file, sheet: "Questions", create: false, columns }] },
       })
       yield* db.insert(SessionTable).values({
         id: session,
@@ -116,8 +116,8 @@ await Effect.runPromise(
     }
 
     const scope = yield* Diligence.scopeFor(db, session)
-    assert(scope?.qa)
-    const key = WorkbookFiles.backupKey(scope)
+    assert(scope?.logs.length)
+    const key = WorkbookFiles.backupKey(scope, file)
     if (phase === "interrupt") {
       const save = Effect.fnUntraced(function* (name: "approved" | "pending") {
         const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file))).pin]
@@ -126,10 +126,22 @@ await Effect.runPromise(
         )
         const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + name), id: "call_" + name }
         const headings = name === "pending" ? (["status"] as const) : undefined
-        const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged, headings), behavior)
+        const pending = yield* db.transaction(
+          () => WorkbookRestore.begin(kv, scope, call, staged, scope.logs[0], headings),
+          behavior,
+        )
         if (name === "pending" && scenario === "before-replace") process.exit(42)
         const lock = yield* Effect.promise(async () => {
           const original = await WorkbookFiles.verifyPin(scope, pins[0]!)
+          if (name === "pending" && scenario === "copying") {
+            const open = fs.promises.open
+            fs.promises.open = async (file, flags, mode) => {
+              const handle = await open(file, flags, mode)
+              if (flags !== "wx") return handle
+              fs.writeFileSync(file, original.subarray(0, 2))
+              process.exit(42)
+            }
+          }
           await WorkbookFiles.archive(scope, pins[0]!, staged, original)
           if (name === "pending" && scenario === "archived") process.exit(42)
           return WorkbookFiles.settle(scope, pins, staged)
@@ -189,10 +201,10 @@ await Effect.runPromise(
       }),
     )
     const restore = yield* WorkbookRestore.make
-    const saved = Diligence.scopeFor(db, session).pipe(Effect.map((scope) => scope?.qa?.columns))
+    const saved = Diligence.scopeFor(db, session).pipe(Effect.map((scope) => scope?.logs[0]?.columns))
     if (scenario === "revoked") {
       yield* projects.update({ projectID: project.id, selection: { files: [], folders: [] } })
-      assert.equal((yield* Diligence.scopeFor(db, session))?.qa, undefined)
+      assert(!(yield* Diligence.scopeFor(db, session))?.logs.length)
       assert.equal(yield* kv.get(key), undefined)
       assert.equal(yield* restore(session, previous), "stale")
       return
@@ -209,7 +221,7 @@ await Effect.runPromise(
     const idle = messages.find((message) => message.type === "idle")
     yield* WorkbookRestore.recover
     assert.deepEqual(yield* store.messages({ sessionID: session }), messages)
-    const untouched = scenario === "before-replace" || scenario === "archived"
+    const untouched = scenario === "before-replace" || scenario === "copying" || scenario === "archived"
     if (scenario === "external-edit" || untouched) {
       assert.equal(part?.state.status, "error")
       assert.deepEqual(yield* saved, columns)
@@ -231,10 +243,10 @@ await Effect.runPromise(
     assert.equal(yield* restore(session, previous), "stale")
     assert.deepEqual(yield* saved, Template.columns)
     const latest = yield* Diligence.scopeFor(db, session)
-    assert(latest?.qa)
+    assert(latest?.logs[0])
     // The banker chose a column in Settings after the save, and the added heading for another field.
     const chosen = { ...columns, status: "State", priority: "Status" }
-    if (scenario === "after-commit") yield* Diligence.saveLog(kv, latest, { ...latest.qa, columns: chosen })
+    if (scenario === "after-commit") yield* Diligence.saveLog(kv, latest, { ...latest.logs[0], columns: chosen })
     if (scenario === "before-commit") {
       // Restore stopped after it put the file back.
       const backup = (yield* kv.get(key)) as WorkbookFiles.Prepared

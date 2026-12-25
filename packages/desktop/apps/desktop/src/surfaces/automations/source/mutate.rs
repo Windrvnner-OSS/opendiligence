@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use opencode_kit::client::{AutomationEndpoint, Server};
 use opencode_kit::model::{AutomationInfo, AutomationStatus};
 use opencode_kit::servers::ServerKey;
+use opencode_kit::wire_error::WireError;
 use rune::Tx;
 
 use super::super::DeleteModal;
@@ -93,6 +95,21 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
     ) {
         s.kernel.slots.get_mut(&AUTOMATIONS).mutate = MutatePhase::Idle;
     }
+}
+
+/// Pauses the active automations of project `id` at `directory` and returns their names. It asks the
+/// server first, because the rows shown can be half a minute old.
+pub fn pause_project(server: &Server, id: &str, directory: &str) -> Result<Vec<String>, WireError> {
+    let AutomationEndpoint::Supported(rows) = server.list_automations()? else {
+        return Ok(Vec::new());
+    };
+    let key = opencode_servers::home::same_directory_key(directory);
+    rows.into_iter()
+        .filter(|r| r.status == AutomationStatus::Active)
+        // Folders outside a repository share the project "global".
+        .filter(|r| (r.project_id == id && id != "global") || opencode_servers::home::same_directory_key(&r.directory) == key)
+        .map(|r| server.pause_automation(&r.id).map(|_| r.name))
+        .collect()
 }
 
 fn apply_fixture_mutation(s: &mut App, server: &ServerKey, id: &str, op: Operation) {

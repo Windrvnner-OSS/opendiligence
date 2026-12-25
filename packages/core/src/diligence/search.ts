@@ -1,6 +1,7 @@
 export * as DealSearch from "./search.js"
 
 import path from "node:path"
+import { Option, Schema } from "effect"
 import { FileSystem } from "../filesystem.js"
 
 // How much of a workbook row is shown with a match, and how many files a list names.
@@ -179,7 +180,7 @@ export const row = (labels: readonly string[], values: Buffer, line: number, off
 /** What a search left out of a file, or a file it left out. */
 export type Note =
   | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }
-  | { readonly kind: "type" | "images" | "letters"; readonly file: string }
+  | { readonly kind: "type" | "images" | "letters" | "formulas"; readonly file: string }
 
 export const unavailable = (file: string): Note => ({
   kind: "unread",
@@ -193,7 +194,9 @@ export const unreadable = (file: string): Note => ({ kind: "unread", file, text:
 
 // Nearly every deal has these. Any other warning means that text, figures or charts can be missing.
 const routine =
-  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details) /
+// Nothing is missing, but the values may be old.
+const saved = /^Cached formula results /
 
 /** For a text file in UTF-16 without its mark, or in UTF-32. */
 export const unknown = "Its text encoding is not known. Save it as UTF-8 to search it."
@@ -207,13 +210,38 @@ export interface Warning {
   readonly minor?: true
 }
 
+const Passed = Schema.Struct({
+  warning: Schema.Struct({
+    summary: Schema.String,
+    details: Schema.Array(Schema.String),
+    minor: Schema.optional(Schema.Literal(true)),
+  }),
+})
+const decode = Schema.decodeUnknownOption(Passed)
+
+/** The warning of a tool that another one called. */
+export const passed = (metadata: unknown): Warning | undefined => Option.getOrUndefined(decode(metadata))?.warning
+
+/** One warning for a tool's row from several. A minor one only names itself if there is no other. */
+export const joined = (warnings: readonly (Warning | undefined)[]): Warning | undefined => {
+  const all = warnings.filter((warning) => warning !== undefined)
+  if (all.length < 2) return all[0]
+  const main = all.filter((warning) => !warning.minor)
+  return {
+    summary: (main.length ? main : all).map((warning) => warning.summary).join(" · "),
+    details: all.flatMap((warning) => warning.details),
+    ...(!main.length && { minor: true }),
+  }
+}
+
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
   if (warnings.includes(unknown)) return [{ kind: "unread", file, text: unknown }]
-  const missed = warnings.filter((warning) => warning !== guessed && !routine.test(warning))
+  const missed = warnings.filter((warning) => warning !== guessed && !routine.test(warning) && !saved.test(warning))
   return [
     ...(warnings.includes(guessed) ? [{ kind: "letters" as const, file }] : []),
     ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
+    ...(warnings.some((warning) => saved.test(warning)) ? [{ kind: "formulas" as const, file }] : []),
     ...(warnings.some((warning) => routine.test(warning)) ? [{ kind: "images" as const, file }] : []),
   ]
 }
@@ -226,6 +254,7 @@ export const notes = (input: readonly Note[], whole = false) => {
   const files = (kind: Note["kind"]) => sorted.flatMap((note) => (note.kind === kind ? [note.file] : []))
   const types = Map.groupBy(files("type"), (file) => path.extname(file).toLowerCase() || "no extension")
   const part = sorted.flatMap((note) => (note.kind === "part" ? [note] : []))
+  const formulas = files("formulas")
   const images = files("images")
   const letters = files("letters")
   return [
@@ -253,6 +282,11 @@ export const notes = (input: readonly Note[], whole = false) => {
     ...part.slice(0, partial).map((note) => `Partial review of ${note.file}: ${note.text}`),
     ...(part.length > partial
       ? [`Also searched only in part: ${names(part.slice(partial).map((note) => note.file))}.`]
+      : []),
+    ...(formulas.length
+      ? [
+          `Formula results are the values saved in the workbook, not recalculated, in ${names(formulas, whole ? formulas.length : 5)}.`,
+        ]
       : []),
     ...(images.length
       ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
@@ -300,7 +334,7 @@ export const partial = (
   seen: boolean,
 ): Warning | undefined => {
   if (!details.length) return
-  if (seen || warnings.every((warning) => routine.test(warning)))
+  if (seen || warnings.every((warning) => routine.test(warning) || saved.test(warning)))
     return { summary: "Some details not read", details, minor: true }
   return { summary: "Some content not read", details }
 }

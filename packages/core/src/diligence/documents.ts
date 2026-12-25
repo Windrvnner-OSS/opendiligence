@@ -20,7 +20,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 15
+const VERSION = 17
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -152,6 +152,7 @@ function pageRanges(numbers: number[]) {
 
 const available = { status: "available" } as const
 const stale = { status: "stale" } as const
+const unreadable = { status: "unreadable" } as const
 
 // office-preview emits these markers, in order, before the exact Sheet!A1.
 // Keep them on read and grep output, and distinguish hidden targets from missing ones.
@@ -202,7 +203,7 @@ export const locate = Effect.fn("Documents.locate")(
       ? available
       : stale
   },
-  (effect) => effect.pipe(Effect.orElseSucceed(() => stale)),
+  (effect) => effect.pipe(Effect.orElseSucceed(() => unreadable)),
 )
 
 // Reads the whole file, whose size came from stat.

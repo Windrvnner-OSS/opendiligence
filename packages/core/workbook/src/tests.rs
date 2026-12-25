@@ -3,7 +3,7 @@ use betteroffice_xlsx::{Cell, CellRange};
 use ooxml_opc::{rezip_parts, unzip_parts};
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
 use std::collections::{BTreeMap, BTreeSet};
-use xlsx_model::{Color, Fill, HAlign, VAlign};
+use xlsx_model::{Color, ErrorValue, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
 const TABLES: &[u8] = include_bytes!("fixtures/tables.xlsx");
@@ -326,9 +326,30 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
         parts.push((name.into(), xml.into()));
     }
     // K7 is beside the table.
-    let table = json!({"columns": ["E", "E"], "rows": [5, 7], "totals": true});
+    let table = json!({"columns": ["E", "E"], "rows": [5, 7], "totals": true, "headings": true});
     let shown = json!([{}, [], [table], [], [], [true, false, true, true, true]]);
     assert_eq!(read(&rezip_parts(&parts).unwrap()), shown);
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "xl/tables/table1.xml")
+        .unwrap();
+    *xml = (std::str::from_utf8(xml).unwrap())
+        .replace(" totalsRowCount", " headerRowCount=\"0\" totalsRowCount")
+        .into_bytes();
+    let tables = &read(&rezip_parts(&parts).unwrap())[2];
+    assert_eq!(tables[0]["headings"], false);
+    // A new question extends such a table that starts below the headings.
+    let (_, xml) = (parts.iter_mut())
+        .find(|(part, _)| part == "xl/tables/table1.xml")
+        .unwrap();
+    *xml = (std::str::from_utf8(xml).unwrap())
+        .replace("E5:E7", "E6:E7")
+        .replace(" totalsRowCount=\"1\"", "")
+        .into_bytes();
+    let longer = ask(&rezip_parts(&parts).unwrap(), "Q&A", 5, 8..=8).unwrap();
+    let sheets = catalog(&Workbook::open(&longer).unwrap()).unwrap();
+    let table = json!({"columns": ["E", "E"], "rows": [6, 8], "totals": false, "headings": false});
+    assert_eq!(sheets[1]["tables"], json!([table]));
 }
 
 #[test]
@@ -389,6 +410,23 @@ fn reads_formula_values_and_merged_headings() {
     let log = Workbook::open(LOG).unwrap();
     assert_eq!(marks(&log, 1), [json!([["N5", "O5"]]), json!([["E7"]])]);
     assert_eq!(marks(&source(), 0), [json!([]), json!([["B1"]])]);
+    // An error isn't waiting for Excel to calculate it.
+    let uncalculated =
+        |book: &Workbook, sheet: usize| catalog(book).unwrap()[sheet]["uncalculated"].clone();
+    assert_eq!(uncalculated(&log, 1), json!(["E7"]));
+    assert_eq!(uncalculated(&source(), 0), json!([]));
+    let mut model = source().model().clone();
+    let failed = Cell {
+        formula: Some("1/0".into()),
+        value: CellValue::Error {
+            value: ErrorValue::Div0,
+        },
+        ..Default::default()
+    };
+    model.sheets[0].set_cell(CellRef::parse_a1("C1").unwrap(), failed);
+    let book = Workbook::open(&package(model)).unwrap();
+    assert_eq!(cells(&book, 0)["C1"], Value::Null);
+    assert_eq!(uncalculated(&book, 0), json!([]));
     let mut model = source().model().clone();
     assert_eq!(cells(&source(), 0), json!({"A1": 1.0, "B1": 2.0}));
     // A covered cell can still hold a value that Excel never shows.
@@ -399,7 +437,7 @@ fn reads_formula_values_and_merged_headings() {
         cells(&Workbook::open(&package(model)).unwrap(), 0),
         json!({"A1": 1.0, "B1": null})
     );
-    // Without a value, only an area over several rows is not blank.
+    // Without a value, only an area over several rows is listed.
     let mut model = log.model().clone();
     for (first, last) in [("Q6", "R6"), ("Q7", "R8")] {
         let [start, end] = [first, last].map(|a1| CellRef::parse_a1(a1).unwrap());
@@ -417,7 +455,7 @@ fn reads_formula_values_and_merged_headings() {
     }
     let blank = cells(&Workbook::open(&package(model)).unwrap(), 1);
     let read = ["Q6", "R6", "Q7", "R8"].map(|a1| blank.get(a1));
-    assert_eq!(read, [None, None, Some(&Value::Null), Some(&Value::Null)]);
+    assert_eq!(read, [None, None, Some(&json!("")), Some(&Value::Null)]);
     // A date formula over a blank cell saves 0. Neither that nor a day past 9999 is a date.
     for value in [0., 2_026_122_101.] {
         let mut model = Workbook::open(LOG).unwrap().model().clone();
@@ -1355,7 +1393,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"uncalculated":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"

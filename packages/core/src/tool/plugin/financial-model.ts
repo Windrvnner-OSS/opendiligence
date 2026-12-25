@@ -8,6 +8,7 @@ import { Effect, Schema } from "effect"
 import { Database } from "../../database/database.js"
 import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
+import { DealSearch } from "../../diligence/search.js"
 import { Permission } from "../../permission.js"
 import { ToolOutput } from "../../tool-output.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
@@ -54,7 +55,7 @@ const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, sou
   const approximate = partial || !(/\.(json|csv|tsv)$/i.test(source) || Documents.workbook(source))
   return {
     input,
-    warning: file.metadata?.warning,
+    warning: DealSearch.passed(file.metadata),
     provenance: approximate || notice ? { source, approximate, partial, ...(notice && { notice }) } : undefined,
   }
 })
@@ -129,7 +130,7 @@ export const Plugin = {
                 })
               return {
                 content,
-                metadata: { ...source?.provenance, ...(source?.warning !== undefined && { warning: source.warning }) },
+                metadata: { ...source?.provenance, ...(source?.warning && { warning: source.warning }) },
               }
             }).pipe(Effect.mapError(toolFailure("Check the selected input and permissions before modeling."))),
         })

@@ -1,7 +1,7 @@
 //! Selected automation: controls above independently scrolling definition and run details.
 
 use opencode_i18n::t;
-use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
+use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationProblem, AutomationStatus, AutomationTarget, AutomationTrigger};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{Direction, El, Tx, col, el, row, text};
@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::App;
 
 use super::AUTOMATIONS;
-use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, outcome_note, relative_time, status_label, trigger_time_span};
+use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, outcome_note, problem_note, relative_time, status_label, trigger_time_span};
 use super::parts::{
     BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, rule, copy_path_button, field, inline_token,
     selectable_text, session_link,
@@ -40,7 +40,9 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
         definition = definition.child(rule(p)).child(args.render(s, p, &entry.key));
     }
 
-    let output = if failed {
+    let output = if let Some(problem) = info.problem {
+        Some(problem_card(p, entry, problem))
+    } else if failed {
         Some(failure_card(s, p, entry, busy))
     } else {
         info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()).map(|out| {
@@ -95,6 +97,8 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
             .center_y()
             .child(rune_kit::Loader::new().size(12.0).build(&kit(p)))
             .child(text(t!("automations.status.running")).font(BODY).color(p.text))
+    } else if let Some(problem) = info.problem {
+        status_pill(p.danger, true, text(problem_note(problem)).font(BODY).color(p.danger))
     } else if failed {
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
     } else if expired && let Some(at) = info.expires {
@@ -161,7 +165,8 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
 
     let mut actions = row().key("auto-detail-actions").gap(8.0).center_y();
     // Event watches run only when their event arrives (`packages/app/src/automations/view.tsx`).
-    if info.status == AutomationStatus::Active && !matches!(info.trigger, AutomationTrigger::Event { .. }) {
+    let chat_deleted = info.problem == Some(AutomationProblem::ChatDeleted);
+    if info.status == AutomationStatus::Active && !chat_deleted && !matches!(info.trigger, AutomationTrigger::Event { .. }) {
         if running {
             actions = actions.child(
                 button(t!("automations.action.running"), ButtonVariant::Loading)
@@ -182,7 +187,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
             );
         }
     }
-    if info.status != AutomationStatus::Done {
+    if info.status != AutomationStatus::Done && !chat_deleted {
         let paused = info.status == AutomationStatus::Paused;
         let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };
         let op = if paused { Operation::Resume } else { Operation::Pause };
@@ -223,6 +228,37 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
         .w_full()
         .child(controls.w_full().px(18.0).py(10.0).min_h(64.0))
         .child(rule(p))
+}
+
+/// Why the automation can't run now and what to do about it, in place of its last run.
+fn problem_card(p: &Pal, entry: &Entry, problem: AutomationProblem) -> El {
+    let info = &entry.row;
+    let (heading, words) = match problem {
+        AutomationProblem::ChatDeleted => (
+            "The chat of this automation was deleted",
+            "It can't run any more. Delete it and ask for a new one in another chat.".to_owned(),
+        ),
+        AutomationProblem::FolderUnavailable => {
+            let next = if info.status == AutomationStatus::Paused {
+                "Resume the automation once the folder is back."
+            } else {
+                "The automation tries again by itself."
+            };
+            (
+                "OpenDiligence can't open this folder",
+                format!("{}\nCheck that the folder is still there, that its drive is connected and that you may open it. {next}", info.directory),
+            )
+        }
+    };
+    col()
+        .key("auto-problem-card")
+        .role("alert")
+        .w_full()
+        .px(18.0)
+        .py(16.0)
+        .gap(6.0)
+        .child(text(heading).font(BODY_MED).color(p.danger).wrap())
+        .child(text(words).font(BODY).color(p.muted).wrap().w_full())
 }
 
 fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
@@ -283,6 +319,9 @@ fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
     let (desc, body, kind) = match &entry.row.action {
         AutomationAction::Prompt { prompt, to } => {
             let desc = match to {
+                AutomationTarget::Session(_) if entry.recipient.is_none() && entry.row.problem == Some(AutomationProblem::ChatDeleted) => {
+                    text(t!("automations.do.prompt", session = "a deleted chat")).font(BODY).color(p.muted).wrap()
+                }
                 AutomationTarget::Session(id) => {
                     let link = session_link(p, "auto-recipient-link", entry.server.clone(), id, unknown_session(entry.recipient.clone()), BODY_MED);
                     sentence(t!("automations.do.prompt", session = SLOT), link, p.muted)
@@ -315,6 +354,7 @@ fn details(s: &App, p: &Pal, entry: &Entry) -> El {
     let mut rows = col().key("auto-detail-meta").w_full().padding(18.0).gap(12.0)
         .child(text(t!("plugin.browser.review.details")).font(BODY_MED).color(p.text));
     if info.status == AutomationStatus::Active
+        && info.problem != Some(AutomationProblem::ChatDeleted)
         && let Some(at) = info.next_due_at
     {
         let next_val = row()
