@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import assert from "node:assert/strict"
 import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
@@ -175,6 +176,26 @@ const chat = await Effect.gen(function* () {
   return chat
 }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise)
 
+// Only a chat creates automations, which needs a model, so write one that came due while the app was closed. Its chat
+// is gone, so its run ends with a reason instead of asking a provider.
+const db = new Database(
+  (await Array.fromAsync(new Bun.Glob(`**/opendiligence-${id}.db`).scan({ cwd: home, dot: true, absolute: true })))[0]!,
+)
+const now = Date.now()
+db.query(
+  `INSERT INTO automation (id, project_id, directory, name, trigger, tz, action, status, next_due_at, run_count, failures, time_created, time_updated)
+   VALUES ('aut_1', ?, ?, 'Overdue', ?, 'UTC', ?, 'active', ?, 0, 0, ?, ?)`,
+).run(
+  chat.project.replace("project/", ""),
+  room,
+  JSON.stringify({ type: "every", every: "1 hour" }),
+  JSON.stringify({ type: "prompt", prompt: "Review", to: { session: "ses_gone" } }),
+  now - 60_000,
+  now,
+  now,
+)
+db.close()
+
 // Reopen the installed service on the same SQLite database, without ever invoking a provider.
 await Effect.gen(function* () {
   const server = yield* start(options, { onListen: () => Effect.succeed(Effect.void) })
@@ -194,5 +215,20 @@ await Effect.gen(function* () {
     await chosen(url, room)
     await patch(url, { agents: { general: { model: null } } })
     await chosen(url, room, { title })
+
+    const automation = "experimental/automation/aut_1"
+    const deadline = Date.now() + 15_000
+    while ((await send(automation, "GET")).data.status === "active" && Date.now() < deadline) await Bun.sleep(20)
+    const [ran] = (await send("experimental/automation", "GET")).data
+    assert.equal(ran.status, "paused")
+    assert.equal(ran.lastOutcome, "failed")
+    assert.equal(ran.lastOutput, "Target session ses_gone no longer exists")
+    assert.equal((await send(automation + "/resume", "POST")).data.status, "active")
+    assert.deepEqual(
+      (await send("command?location[directory]=" + encodeURIComponent(room), "GET")).data
+        .map((command: { name: string }) => command.name)
+        .sort(),
+      ["automation", "goal"],
+    )
   })
 }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise)

@@ -345,6 +345,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             ...DesktopProviders,
             ToolInputRepairPlugin.Plugin,
             QuestionTool.Plugin,
+            AutomationTools.Plugin,
             FinancialModelTool.Plugin,
             WorkbookTools.Plugin,
             ReadTool.Plugin,
