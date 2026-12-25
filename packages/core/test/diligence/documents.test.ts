@@ -271,6 +271,40 @@ function countedFiles() {
   return { files: counted, state }
 }
 
+it.live("a page that is a picture with a stamp counts as unread", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/lease.pdf")
+    const page = "612 0 0 792 0 0"
+    const strips = (count: number) =>
+      Array.from({ length: count }, (_, index) => `612 0 0 ${792 / count} 0 ${(792 / count) * index}`)
+    // A stamped scan, a sideways one, a letter with a logo, a scan with recognized text, a short page, and scans
+    // stored as strips. PDF.js draws many strips in one step.
+    const pictures = [[page], ["0 792 -612 0 612 0"], ["60 0 0 40 40 720"], [page], [], strips(4), strips(40)]
+    const text = Array.from({ length: 20 }, () => "The tenant shall pay the rent.").join(") Tj 0 -14 Td (")
+    const words = ["VDR 1.2.3 Page 7", "Page 8", "Dear Sir", text, "Annex", "Page 6", "Page 7"]
+    yield* files.write(
+      file,
+      pdfOf(
+        7,
+        (number) => words[number - 1],
+        undefined,
+        (number) => pictures[number - 1]!,
+      ),
+    )
+    const doc = yield* Documents.extract(proc, files, file, "lease.pdf")
+    expect(doc.warnings).toContain("Scanned, with almost no readable text: pages 1–2, 6–7")
+    expect(doc.warnings).toContain("Images on pages 3–4 are outside extracted text")
+    // The assistant looks at the scans first, and a search still finds the stamp.
+    expect(doc.visual).toEqual([1, 2, 6, 7, 3, 4])
+    expect(doc.lines[0]).toEqual(["Page 1", "VDR 1.2.3 Page 7"])
+    const found = yield* Documents.read(proc, files, file, "lease.pdf", { offset: 1 })
+    expect(found.warning).toMatchObject({ summary: "Some content not read" })
+    expect(found.warning).not.toHaveProperty("minor")
+  }),
+)
+
 it.live("reads the text of a PDF over the attachment limit without attaching it", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -560,7 +594,10 @@ it.live("reads a PDF again that was replaced by one of the same size and time, a
     const time = new Date("2026-01-05T10:00:00Z")
     const replace = (price: string) =>
       Effect.promise(async () => {
-        await Bun.write(file + ".new", pdfOf(1, () => `Price: EUR ${price}`))
+        await Bun.write(
+          file + ".new",
+          pdfOf(1, () => `Price: EUR ${price}`),
+        )
         await fs.utimes(file + ".new", time, time)
         await fs.rename(file + ".new", file)
       })
@@ -719,6 +756,41 @@ const keepsMarker = (data: string) =>
     ).some((bytes) => Buffer.from(bytes).includes(marker.subarray(50_000, 50_100))),
   )
 const savedFile = (data: string) => path.join(data, [...new Bun.Glob("**/*.db").scanSync(data)][0]!)
+
+it.live("deletes the text of removed files and nothing else, also between other text", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    // Short texts share a page of the database, so deleting one frees no page.
+    const values = Buffer.from(crypto.getRandomValues(new Uint8Array(300)))
+    const text = { labels: Buffer.from(""), values, warnings: [], visual: [], dated: false }
+    const late = yield* launch(data, ({ store }) =>
+      Effect.gen(function* () {
+        const save = (deal: string, file: string, removals: number) =>
+          store.set({
+            deal,
+            file,
+            stamp: "1",
+            text: file === "/gone.pdf" ? text : { ...text, values: Buffer.from("kept") },
+            removals,
+          })
+        yield* save("atlas", "/gone.pdf", 0)
+        yield* save("atlas", "/kept.pdf", 0)
+        yield* save("beacon", "/other.pdf", 0)
+        const before = store.removals("atlas")
+        yield* store.removeFiles("atlas", (files) => {
+          expect(files.toSorted()).toEqual(["/gone.pdf", "/kept.pdf"])
+          return Effect.succeed(["/gone.pdf", "/other.pdf"])
+        })
+        // A read that started before the file was removed ends now.
+        yield* save("atlas", "/gone.pdf", before)
+        return yield* Effect.forEach(["/gone.pdf", "/kept.pdf", "/other.pdf"], (file) => store.has(file, ["1"]))
+      }),
+    )
+    expect(late).toEqual([false, true, true])
+    const bytes = yield* Effect.promise(() => Bun.file(savedFile(data)).bytes())
+    expect(Buffer.from(bytes).includes(values.subarray(200, 250))).toBe(false)
+  }),
+)
 
 it.live("deletes a removed deal's text and saves text again when the file is damaged inside", () =>
   Effect.gen(function* () {

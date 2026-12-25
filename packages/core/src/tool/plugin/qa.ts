@@ -5,7 +5,6 @@ import { Columns } from "@opencode/schema/project"
 import type { Tool } from "@opencode/schema/tool"
 import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
-import { Global } from "@opencode/util/global"
 import { DateTime, Effect, Exit, Record, Schema } from "effect"
 import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm"
 import path from "node:path"
@@ -161,7 +160,6 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const forms = yield* Form.Service
     const mutations = yield* FileMutation.Service
-    const global = yield* Global.Service
     const committed = yield* WorkbookRestore.afterCommit
     // Only live, location-local choices survive between adjacent chat requests. No durable approval tokens.
     const current = new Map<string, State>()
@@ -616,7 +614,7 @@ export const Plugin = {
               const target = pins[0]!
               return yield* Effect.gen(function* () {
                 const { banker } = yield* active(call, scope, undefined, names(pins))
-                yield* attempt(() => WorkbookFiles.verify(scope, pins))
+                yield* attempt(() => WorkbookFiles.check(scope, pins))
                 const shown = (value: (typeof state.changes)[number]["value"]) => {
                   if (typeof value !== "object") return JSON.stringify(value)
                   return "date" in value ? JSON.stringify(value.date) : `same formula as row ${value.formulaRow}`
@@ -651,18 +649,15 @@ export const Plugin = {
                     () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared, state.headings))),
                     transaction,
                   )
-                  let archived: WorkbookFiles.Copy | undefined
                   let started = false
                   let replaced = false
                   // Copy the original and read every workbook again in full before the final
                   // transaction, so a slow share never holds the database lock. Inside it, only
                   // the stat checks and the rename remain. Access can be withdrawn during the slow
-                  // steps, so check it right before each copy as well.
+                  // steps, so check it right before the copy as well.
                   const result = yield* Effect.gen(function* () {
                     if (!target.create) {
-                      const original = yield* attempt(() => WorkbookFiles.verify(scope, pins))
-                      yield* recorded
-                      yield* attempt(() => WorkbookFiles.backup(global.data, prepared, original))
+                      const original = yield* attempt(() => WorkbookFiles.verifyPin(scope, target))
                       yield* recorded
                       const folder = yield* attempt(() => WorkbookFiles.archiveFolder(target))
                       // The selection names top-level folders, so it already covers any deeper one.
@@ -674,7 +669,7 @@ export const Plugin = {
                         )
                         yield* committed({ projectID: scope.projectId })
                       }
-                      archived = yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
+                      yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
                     }
                     return yield* Effect.acquireUseRelease(
                       attempt(() => WorkbookFiles.settle(scope, pins, prepared)),
@@ -708,13 +703,13 @@ export const Plugin = {
                     return { pending, finished: false }
                   }
                   if (!started) {
-                    yield* WorkbookRestore.forget(global.data, prepared, archived)
+                    yield* WorkbookRestore.forget(scope, prepared)
                     yield* db.transaction(() => WorkbookRestore.abandon(kv, scope, pending), transaction)
                     return yield* Effect.failCause(result.cause)
                   }
                   // Look through what the deal has selected now.
                   const selection = Diligence.current(db, scope.projectId, scope.root)
-                  const observed = yield* WorkbookRestore.observe(kv, yield* selection, call.sessionID, global.data)
+                  const observed = yield* WorkbookRestore.observe(kv, yield* selection, call.sessionID)
                   const settled = yield* db.transaction(
                     () =>
                       Effect.gen(function* () {
@@ -729,7 +724,7 @@ export const Plugin = {
                     yield* Effect.logWarning("Could not confirm a workbook save", result.cause)
                     return yield* failure(WorkbookRestore.unconfirmed)
                   }
-                  yield* WorkbookRestore.forget(global.data, prepared, archived)
+                  yield* WorkbookRestore.forget(scope, prepared)
                   return yield* Effect.failCause(result.cause)
                 }, Effect.uninterruptible)
                 // Nothing cuts staging short, so the staged copy is always removed again. A Stop

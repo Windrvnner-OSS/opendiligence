@@ -20,7 +20,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 12
+const VERSION = 15
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -270,6 +270,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
     const rows: Row[] = []
     const failed: number[] = []
     const missing: number[] = []
+    const scanned: number[] = []
     const imagesOnly: number[] = []
     const drawings: number[] = []
     const unverified: number[] = []
@@ -301,7 +302,11 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
           const ops = await page.getOperatorList().catch(() => undefined)
           if (!ops?.fnArray.length) unverified.push(number)
           else {
-            if (ops.fnArray.some((op) => images.has(op))) imagesOnly.push(number)
+            const [left, bottom, right, top] = page.view
+            // A stamp or page number is all the text that a scan can have. The rest of it is in the picture.
+            const scan = text.length <= 200 && pictured(ops, OPS) > Math.abs((right! - left!) * (top! - bottom!)) / 2
+            if (scan) scanned.push(number)
+            if (!scan && ops.fnArray.some((op) => images.has(op))) imagesOnly.push(number)
             if (ops.fnArray.some((op) => graphics.has(op))) drawings.push(number)
           }
         } else {
@@ -320,6 +325,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
       limit,
       failed.length && `Extraction failed on ${pageRanges(failed)}`,
       missing.length && `No readable text on ${pageRanges(missing)}`,
+      scanned.length && `Scanned, with almost no readable text: ${pageRanges(scanned)}`,
       unverified.length && `Unverified visual content on ${pageRanges(unverified)}`,
       imagesOnly.length && `Images on ${pageRanges(imagesOnly)} are outside extracted text`,
       drawings.length && `Vector drawings on ${pageRanges(drawings)} are outside extracted text`,
@@ -327,6 +333,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
       (limit ||
         failed.length ||
         missing.length ||
+        scanned.length ||
         unverified.length ||
         imagesOnly.length ||
         drawings.length ||
@@ -334,12 +341,48 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
         "Inspect the original PDF for content outside the extracted text",
     ].filter((warning): warning is string => typeof warning === "string")
     const visual = attachable(media.bytes.length)
-      ? [...new Set([...failed, ...missing, ...unverified, ...unread, ...imagesOnly, ...drawings, ...annotationsOnly])]
+      ? [
+          ...new Set([
+            ...failed,
+            ...missing,
+            ...scanned,
+            ...unverified,
+            ...unread,
+            ...imagesOnly,
+            ...drawings,
+            ...annotationsOnly,
+          ]),
+        ]
       : []
     return { rows, warnings, visual, dated: false }
   } finally {
     await task.destroy()
   }
+}
+
+type Opened = Awaited<ReturnType<typeof Pdf.open>>
+type Page = Awaited<ReturnType<Awaited<Opened["task"]["promise"]>["getPage"]>>
+
+/** The size of the pictures on a page together, in the page's own units. A scan can be stored as many strips. */
+function pictured(ops: Awaited<ReturnType<Page["getOperatorList"]>>, OPS: Opened["OPS"]) {
+  const pictures = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject])
+  // PDF.js draws many small pictures in one step, each with its own place.
+  const groups = new Set([OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObjectGroup])
+  const area = (matrix: readonly number[]) => Math.abs(matrix[0]! * matrix[3]! - matrix[1]! * matrix[2]!)
+  const outer: number[] = []
+  let scale = 1
+  let total = 0
+  for (const [index, op] of ops.fnArray.entries()) {
+    const args = ops.argsArray[index]
+    if (op === OPS.save || op === OPS.paintFormXObjectBegin) outer.push(scale)
+    if (op === OPS.restore || op === OPS.paintFormXObjectEnd) scale = outer.pop() ?? scale
+    if (op === OPS.transform) scale *= area(args)
+    if (op === OPS.paintFormXObjectBegin && args[0]) scale *= area(args[0])
+    if (pictures.has(op)) total += scale
+    if (groups.has(op))
+      args.at(-1).forEach((item: { transform: readonly number[] }) => (total += scale * area(item.transform)))
+  }
+  return total
 }
 
 // A file version is its path, number mode, local day, stamp and size. The day is part of it
@@ -481,7 +524,7 @@ const keep = Effect.fnUntraced(function* (
 export interface Saved {
   readonly store: SavedText.Interface
   readonly deal: string
-  /** `store.removals` from when a background read was planned. Without it, from when the file is read. */
+  /** `store.removals` from before the file was checked to be selected. Without it, from when the file is read. */
   readonly removals?: number
 }
 
@@ -539,7 +582,7 @@ const copies = Semaphore.makeUnsafe(copyLimit)
 /** A text file's content, saved so that a slow drive sends each version once. None if ripgrep has to read the file. */
 export const copy = Effect.fn("Documents.copy")(
   function* (files: Environment.Files, absolute: AbsolutePath, saved: Saved) {
-    const removals = saved.store.removals(saved.deal)
+    const removals = saved.removals ?? saved.store.removals(saved.deal)
     const info = yield* files.stat(absolute)
     if (info.size > copyLimit) return
     return yield* Effect.gen(function* () {
@@ -746,7 +789,7 @@ const look = Effect.fnUntraced(function* (
   ...input: [AppProcess.Interface, Environment.Files, AbsolutePath, string]
 ) {
   const [, files, file] = input
-  const removals = saved.store.removals(saved.deal)
+  const removals = saved.removals ?? saved.store.removals(saved.deal)
   const stamp = stamps(yield* files.stat(file), 0).always
   const original = yield* originalPdf(files, file)
   const seen = yield* Effect.tryPromise({
