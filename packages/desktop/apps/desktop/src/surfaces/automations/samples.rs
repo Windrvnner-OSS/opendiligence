@@ -58,7 +58,7 @@ fn row(id: &str, name: &str, (project, dir): Place, trigger: AutomationTrigger, 
         last_outcome: None,
         last_output: None,
         running: false,
-        replying_session_id: None,
+        replying: None,
         problem: None,
         time: AutomationTime { created: now_ms - age * 86_400_000, updated: now_ms - age * 60_000 },
     }

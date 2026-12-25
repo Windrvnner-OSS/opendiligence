@@ -106,12 +106,12 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
 /// The list can be half a minute old, so what it says about `session` ends with the run.
 fn answered(s: &mut App, session: &str) {
     let server = crate::servers::runtime::active(s).clone();
-    let stale = |row: &AutomationInfo| row.replying_session_id.as_deref() == Some(session);
+    let stale = |row: &AutomationInfo| row.replying.as_ref().is_some_and(|reply| reply.session_id == session);
     if !s.kernel.slots.untracked(&AUTOMATIONS).servers.get(&server).is_some_and(|srv| srv.rows.iter().any(stale)) {
         return;
     }
     if let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&server) {
-        srv.rows.iter_mut().filter(|row| stale(row)).for_each(|row| row.replying_session_id = None);
+        srv.rows.iter_mut().filter(|row| stale(row)).for_each(|row| row.replying = None);
     }
 }
 
@@ -127,8 +127,10 @@ pub fn resync(s: &mut App) {
 /// The automation that `chat` still answers according to the list, for a run that began before the app saw its events.
 fn listed(s: &App, chat: &str) -> Option<Run> {
     let servers = &s.kernel.slots.get(&AUTOMATIONS).servers;
-    let row = servers.get(crate::servers::runtime::active(s))?.rows.iter().find(|row| row.replying_session_id.as_deref() == Some(chat))?;
-    Some(Run { id: row.id.clone(), name: row.name.clone(), number: row.run_count })
+    servers.get(crate::servers::runtime::active(s))?.rows.iter().find_map(|row| {
+        let reply = row.replying.as_ref().filter(|reply| reply.session_id == chat)?;
+        Some(Run { id: row.id.clone(), name: row.name.clone(), number: reply.run })
+    })
 }
 
 /// The automation that `session`, or the chat that started it, is running for.
@@ -149,7 +151,7 @@ pub fn runs_in(s: &App, root: &str) -> bool {
     let state = s.kernel.slots.get(&AUTOMATIONS);
     let rows = state.servers.get(crate::servers::runtime::active(s)).map_or(&[][..], |srv| &srv.rows);
     let live = state.runs.iter().filter(|(_, work)| matches!(work, Work::Answering { .. })).map(|(chat, _)| chat);
-    live.chain(rows.iter().filter_map(|row| row.replying_session_id.as_ref())).any(|chat| s.root_of(chat) == root)
+    live.chain(rows.iter().filter_map(|row| row.replying.as_ref().map(|reply| &reply.session_id))).any(|chat| s.root_of(chat) == root)
 }
 
 /// The chat an automation's runs go to, or start their subagent from.
@@ -168,7 +170,7 @@ pub fn waiting(s: &App, server: &ServerKey, row: &AutomationInfo) -> Option<&'st
     }
     let runs = &s.kernel.slots.get(&AUTOMATIONS).runs;
     let live = runs.iter().find(|(_, work)| matches!(work, Work::Answering { run, .. } if run.id == row.id)).map(|(chat, _)| chat);
-    match s.subtree_requests(live.or(row.replying_session_id.as_ref())?) {
+    match s.subtree_requests(live.or(row.replying.as_ref().map(|reply| &reply.session_id))?) {
         (Some(_), _) => Some("Waiting for your approval"),
         (None, Some(_)) => Some("Waiting for your answer"),
         (None, None) => None,

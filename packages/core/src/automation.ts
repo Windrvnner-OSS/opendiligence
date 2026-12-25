@@ -438,23 +438,20 @@ const layer = Layer.effect(
             .pipe(Effect.orDie)
       const sessionID = message?.sessionID ?? waiting?.sessionID
       if (!sessionID) return shown
-      const latest = yield* find(sessionID, desc(SessionMessageTable.seq))
       // The chat may still answer the run before the waiting one, or something else.
-      const earlier = message
-        ? undefined
-        : yield* db
-            .select({ sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
-            .from(SessionMessageTable)
-            .where(
-              and(eq(SessionMessageTable.session_id, sessionID), like(SessionMessageTable.id, `msg_${record.id}_%`)),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .get()
-            .pipe(Effect.orDie)
-      const replying = message !== undefined || (earlier !== undefined && !(yield* idleAfter(earlier)))
+      const prefix = `msg_${record.id}_`
+      const answering = yield* db
+        .select({ id: SessionMessageTable.id, sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, sessionID), like(SessionMessageTable.id, `${prefix}%`)))
+        .orderBy(desc(SessionMessageTable.seq))
+        .get()
+        .pipe(Effect.orDie)
+      if (!answering || (yield* idleAfter(answering))) return shown
+      const latest = yield* find(sessionID, desc(SessionMessageTable.seq))
       return {
         ...shown,
-        ...(replying && { replyingSessionID: sessionID }),
+        replying: { sessionID, run: Number.parseInt(answering.id.slice(prefix.length)) },
         problem:
           shown.problem ?? (latest?.type === "assistant" && latest.retry ? ("provider-retrying" as const) : undefined),
       }

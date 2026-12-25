@@ -874,19 +874,25 @@ it.live("a run says when it ran and that it still waits for the provider", () =>
       Effect.repeat({ until: ([problem]) => problem === "provider-retrying", schedule: Schedule.spaced("5 millis") }),
       Effect.timeout("10 seconds"),
     )
-    expect(yield* room.automations.get(automation.id)).toMatchObject({ replyingSessionID: room.sessionID })
+    expect(yield* room.automations.get(automation.id)).toMatchObject({
+      replying: { sessionID: room.sessionID, run: 1 },
+    })
     // The next run waits behind it, for the same reason.
     yield* room.automations.runNow(automation.id)
     expect(yield* automations).toEqual(["provider-retrying"])
-    expect(yield* room.automations.get(automation.id)).toMatchObject({ replyingSessionID: room.sessionID })
+    expect(yield* room.automations.get(automation.id)).toMatchObject({
+      replying: { sessionID: room.sessionID, run: 1 },
+    })
     // Another automation that waits in the same chat isn't being answered.
     const other = yield* schedule(room)
     yield* room.automations.runNow(other.id)
-    expect((yield* room.automations.get(other.id)).replyingSessionID).toBeUndefined()
+    const queued = yield* room.automations.get(other.id)
+    expect(queued.replying).toBeUndefined()
+    expect(queued.problem).toBeUndefined()
     yield* room.automations.remove(other.id)
     yield* room.settled(1)
     expect(yield* automations).toEqual([undefined])
-    expect((yield* room.automations.get(automation.id)).replyingSessionID).toBeUndefined()
+    expect((yield* room.automations.get(automation.id)).replying).toBeUndefined()
     const [run] = yield* room.sessions.messages({ sessionID: room.sessionID, order: "asc" })
     expect(run).toMatchObject({
       type: "synthetic",

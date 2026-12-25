@@ -166,8 +166,8 @@ export const Info = Schema.Struct({
   timeout: DurationString.pipe(optional),
   /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
   running: Schema.Boolean.pipe(optional),
-  /** The chat that is answering a prompt run, also while it waits for the user. */
-  replyingSessionID: SessionID.pipe(optional),
+  /** The prompt run that its chat is answering, also while it waits for the user. */
+  replying: Schema.Struct({ sessionID: SessionID, run: NonNegativeInt }).pipe(optional),
   problem: Problem.pipe(optional),
   state: Schema.Json.pipe(optional),
   time: Schema.Struct({ created: DateTimeUtcFromMillis, updated: DateTimeUtcFromMillis }),
