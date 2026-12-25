@@ -89,6 +89,18 @@ test("a page leaves out no question or hidden cell, and says what is hidden or c
   }
 })
 
+test("a formula that Excel hasn't calculated yet isn't an error", () => {
+  const cells = { ...sheet.cells, A9: null, E9: null, C9: null }
+  const waiting = { ...sheet, cells, formulas: [["A9", "C9", "E9"]], uncalculated: ["A9", "C9", "E9"] }
+  const read = Workbook.log([waiting], sheet.name, { ...none, ...named })
+  // Only an answer is needed before Excel opens the workbook.
+  expect(Workbook.unread(read)).toContain("cells that can't be read: C4, B7 and C9")
+  const later = "(not calculated yet)"
+  expect(WorkbookTools.page(read, "Log.xlsx", 1)!.rows).toContainEqual([
+    ...[9, later, "Provide the permits.", "", later, "", later],
+  ])
+})
+
 test("the banker is told which cells of a log aren't read as they are", () => {
   expect(WorkbookTools.warning([{ file: "Log.xlsx", log: log() }])).toEqual({
     summary: "Some cells of the Q&A log can't be read",

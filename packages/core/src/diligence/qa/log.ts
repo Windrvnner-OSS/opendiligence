@@ -50,6 +50,8 @@ export const Sheet = Schema.Struct({
   merged: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
   // Every formula cell. The cells of a column that have the same formula, as if it were filled down, are together.
   formulas: Schema.Array(Schema.Array(Schema.String)),
+  // The formula cells that have no value until Excel opens the workbook, such as those the app added.
+  uncalculated: Schema.optional(Schema.Array(Schema.String)),
   // The first and last cell of each range that formulas or names read, and their cells or names. Neighbours in a
   // column are together, such as "Summary!B2:B40".
   reads: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Array(Schema.String)])),
@@ -457,7 +459,11 @@ export function unread({ sheet, header, all }: Log, answers = true) {
   const names = (cells: { cell: string }[]) => new Intl.ListFormat("en-GB").format(cells.map(({ cell }) => cell))
   const errors = listedFields
     .filter((key) => answers || key !== "answer")
-    .flatMap((key) => all.filled(key, header))
+    .flatMap((key) => {
+      // Nothing is wrong with a number or status that Excel still has to calculate. A question or answer is needed now.
+      const waiting = key === "question" || key === "answer" ? [] : (sheet.uncalculated ?? [])
+      return all.filled(key, header).filter(({ cell }) => !waiting.includes(cell))
+    })
     .filter(({ cell, row }) => rows.includes(row) && unreadable(sheet, cell))
     .sort((a, b) => a.row - b.row || byColumn(a.col, b.col))
   const texts = all.asked(header)
@@ -515,7 +521,8 @@ export function hiddenAt(sheet: Sheet, cell: string) {
 }
 /** What a cell says. If it is hidden, that stays in front of the text wherever the text goes. */
 export function marked(sheet: Sheet, cell = "") {
-  const text = unreadable(sheet, cell) ? "(can't be read)" : `${sheet.cells[cell] ?? sheet.hidden[cell] ?? ""}`.trim()
+  const none = sheet.uncalculated?.includes(cell) ? "(not calculated yet)" : "(can't be read)"
+  const text = unreadable(sheet, cell) ? none : `${sheet.cells[cell] ?? sheet.hidden[cell] ?? ""}`.trim()
   const place = hiddenAt(sheet, cell)
   return text && place ? `[${place}] ${text}` : text
 }
