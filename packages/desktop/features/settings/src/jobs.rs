@@ -1,10 +1,8 @@
 //! Off-thread server jobs scheduled by Settings pages (`SettingsJob`, `SettingsRequest`,
 //! `SettingsReply`) and applied back on the UI thread via [`apply_reply`].
 
-use std::time::Duration;
-
 use opencode_i18n::t;
-use opencode_kit::client::{PluginEndpoint, Server};
+use opencode_kit::client::{PluginEndpoint, Server, WORKBOOK_TIMEOUT};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::project::SheetCandidate;
@@ -338,10 +336,6 @@ fn workbook_error(error: &WireError, fallback: &str) -> String {
     error.message().unwrap_or(fallback).to_owned()
 }
 
-/// The server stops reading a large workbook after 60 seconds and says so. Choosing a log reads it too.
-const WORKBOOK_TIMEOUT: Duration = Duration::from_secs(75);
-const SAVE_TIMEOUT: Duration = Duration::from_secs(15);
-
 fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
     let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
     let invalid = "Could not read the workbook’s sheets. Check file access and try again.";
@@ -354,9 +348,11 @@ fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandid
     Ok(sheets)
 }
 
-fn patch_project(srv: &Server, id: &str, body: Value, timeout: Duration) -> Result<Option<Project>, WireError> {
+fn patch_project(srv: &Server, id: &str, body: Value, workbook: bool) -> Result<Option<Project>, WireError> {
     let path = format!("/api/project/{}", percent_encode(id));
-    srv.write_within("PATCH", &path, Some(body), timeout).map(|v| {
+    // Choosing a log reads its workbook.
+    let saved = if workbook { srv.write_within("PATCH", &path, Some(body), WORKBOOK_TIMEOUT) } else { srv.write("PATCH", &path, Some(body)) };
+    saved.map(|v| {
         opencode_kit::project::with_project_scope(srv.project_scope(), || {
             parse_project(v.get("data").unwrap_or(&v))
         })
@@ -441,11 +437,11 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
         }
         SettingsRequest::PatchProject { id, field, body } => {
-            let timeout = if matches!(field, ProjectField::Workbook(_)) { WORKBOOK_TIMEOUT } else { SAVE_TIMEOUT };
-            SettingsReply::ProjectPatched { field, result: patch_project(srv, &id, body, timeout), id }
+            let result = patch_project(srv, &id, body, matches!(field, ProjectField::Workbook(_)));
+            SettingsReply::ProjectPatched { field, result, id }
         }
         SettingsRequest::RenameProject { id, name } => {
-            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name }), SAVE_TIMEOUT) }
+            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name }), false) }
         }
         SettingsRequest::DisconnectProvider { server, id, name } => {
             let result = srv.integration(&id, None).and_then(|i| {
