@@ -1250,7 +1250,7 @@ export const make = (id: Environment.ID): Interface => {
             stat: (path) => call<FileInfo, NotFound>(path, { call: "stat", path }),
             list: (path) => call<ReadonlyArray<DirEntry>, NotFound | WrongKind>(path, { call: "list", path }),
             read: (path, range) =>
-              Effect.suspend(() => {
+              Effect.suspend((): ReturnType<Environment.Files["read"]> => {
                 const current = link()
                 if (current?.mux && (range === undefined || range.length > BULK_THRESHOLD))
                   return bulkReadAll(current, current.mux, path, range)

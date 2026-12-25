@@ -8,8 +8,15 @@ import {
   WrongKind,
 } from "@opencode/schema/environment"
 import { Effect, Option, Stream } from "effect"
+import type { BigIntStats } from "node:fs"
 
 export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
+
+/** Tells versions of a local file apart. The change time and file number differ even if the size and time are the same. */
+export const stampOf = (stat: BigIntStats) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`
+
+/** Tells versions of a file apart as well as its environment can. */
+export const versionOf = (info: FileInfo) => info.stamp ?? `${info.size}:${info.mtimeMs}`
 
 /** What a person sees when a file is held open by another app or its network share is unavailable. */
 export const unavailableMessage = "The file is locked or the network share is unavailable. Retry."

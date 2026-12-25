@@ -24,9 +24,11 @@ import {
   NotFound,
   paginate,
   readAhead,
+  stampOf,
   stream,
   typeFollowing,
   unavailableMessage,
+  versionOf,
   WrongKind,
 } from "./files.js"
 import { EnvironmentHost } from "./host.js"
@@ -59,9 +61,11 @@ export {
   Place,
   readAhead,
   type SpawnedFileExit,
+  stampOf,
   stream,
   typeFollowing,
   unavailableMessage,
+  versionOf,
   WrongKind,
 }
 
