@@ -1,5 +1,6 @@
 export * as Config from "./config.js"
 
+import { ModelChoices } from "./diligence/model-choices.js"
 import { Diligence } from "./diligence/scope.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
@@ -146,15 +147,15 @@ export const layer = (settings?: Options) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
-      const options: Options | undefined = Diligence.desktop
-        ? { project: false, claude: false, global: false }
-        : settings
       const fs = yield* FSUtil.Service
       const location = yield* Location.Service
       const watcher = yield* Watcher.Service
       const bus = yield* Bus.Service
       const credentials = yield* Credential.Service
       const globalService = yield* Global.Service
+      const options: Options | undefined = Diligence.desktop
+        ? { project: false, claude: false, global: false, file: ModelChoices.file(globalService.config) }
+        : settings
       const wellknown = yield* WellKnown.Service
       const processes = yield* AppProcess.Service
       const app = yield* App.Service
@@ -345,7 +346,7 @@ export const layer = (settings?: Options) =>
 
         const explicit = sources.explicit
           ? yield* loadFile(sources.explicit, references).pipe(
-              Effect.map((config) => (config ? [config] : [])),
+              Effect.map((config) => (config ? [Diligence.desktop ? ModelChoices.only(config) : config] : [])),
               Effect.orDie,
             )
           : []
@@ -563,7 +564,7 @@ export const layer = (settings?: Options) =>
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {
           const directory = initial.global ?? AbsolutePath.make(globalService.config)
-          const candidates = ConfigDiscovery.names.map((name) => path.join(directory, name))
+          const candidates = Diligence.desktop ? [] : ConfigDiscovery.names.map((name) => path.join(directory, name))
           const filepath =
             (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
           const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
