@@ -2215,6 +2215,57 @@ office("reads a whole row as the cell in the formula's own column, but not in an
   }),
 )
 
+office("calculates with every value of a list, also where a function takes one", () =>
+  Effect.gen(function* () {
+    const cases = [
+      ['OR(C20={"apple","banana"})', "TRUE"],
+      ['AND(C20<>{"apple","banana"})', "FALSE"],
+      ['XOR(C20={"apple","banana","cherry"},TRUE)', "FALSE"],
+      // Texts in a list don't count.
+      ['AND({TRUE,"x"})', "TRUE"],
+      ['OR({"x",FALSE,TRUE})', "TRUE"],
+      ['XOR({TRUE,"x",TRUE,TRUE})', "TRUE"],
+      ['OR({"x","y"},C20="banana")', "TRUE"],
+      ['AND({"x","y"},K1:K5,{1,0})', "FALSE"],
+      ['OR({"x","y"})', "#NUM!"],
+      ['IF(OR(ISNUMBER(SEARCH({"app","ban"},C20))),A1:E1,0)', 20],
+      ["SUM(INDEX(A1:E1,{1,3}))", 40],
+      ['SUM(INDEX(I1:I5,MATCH({"apple","date"},K1:K5,0)))', 50],
+      ["INDEX(A1:E1*2,3)", 60],
+      ["SUMPRODUCT(SUBTOTAL(9,OFFSET(I1,ROW(I1:I5)-ROW(I1),0)))", 150],
+      ['SUMPRODUCT(SUBTOTAL(103,OFFSET(K1,ROW(K1:K5)-ROW(K1),0))*(K1:K5="banana"))', 1],
+      ['SUM(SUMIF(OFFSET(A1,0,0,1,{1,3}),">0"))', 70],
+      ['SUMPRODUCT(SUMIF(INDIRECT({"A","C"}&"1"),">0"))', 40],
+      ["SUM(N(OFFSET(A1,0,{0,2})))", 40],
+      ["ROUND(SUM(PMT(0.1,{1,2},{100;200})),2)", -502.86],
+      ["SUM(SWITCH({10,30},10,1,2))", 3],
+      ['SUM(DAYS({"2024-03-01","2024-03-05"},"2024-02-28"))', 8],
+      ["SUMPRODUCT(NETWORKDAYS(45000,{45000,45006}))", 6],
+      ["SUM(AGGREGATE(14,6,I1:I5,{1,2}))", 90],
+      ['COUNTA({"a","b","c"})', 3],
+      ["COUNTA(IF(1/0,A1:A2,B1:B2))", 1],
+      ['TEXTJOIN(",",TRUE,{"a","b"})', "a,b"],
+      ['CONCATENATE(A4:E4,"x")', "bananax"],
+      ["SUM(LOOKUP({10,30},OFFSET(A1,0,0,2,5)))", 5],
+      ['SEARCH("a*","banana",2.5)', 2],
+      ["IF(OR(INDEX(A1:E1,{1,3})=30),A1:E1,0)", 20],
+      // Next to a list, a whole row is still the cell in the formula's own column.
+      ["IF(COUNTA({1,2})=2,BITAND(A1:E1,28),0)", 20],
+      ["IF(COUNTA({1,2})=2,SUBTOTAL(9,OFFSET(I1,A1:E1/10,0)),0)", 30],
+      // The engine can't do these, and not even one of the values may show instead.
+      ["SUM(OFFSET(A1,0,{0,2}))", "#VALUE!"],
+      ["SUM(INDEX(A1:E2,0,{1,3}))", "#VALUE!"],
+      ["VLOOKUP({1,2})", "#VALUE!"],
+      ["SUM(SERIESSUM(2,0,1,{1,2,3}))", "#VALUE!"],
+    ] as const
+    const rows = cases.map(([text], i) => row(i + 30, `<c r="B${i + 30}"><f>${escaped(text)}</f></c>`))
+    const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]])
+    expect(cases.map(([text], i) => [text, shown(doc, `Data!B${i + 30}`)?.split(" ")[0]])).toEqual(
+      cases.map(([text, value]) => [text, String(value)]),
+    )
+  }),
+)
+
 office("leaves out the prefixes that Excel saves with a formula, but not those in its texts", () =>
   Effect.gen(function* () {
     const text = 'IF(B1=1,"_xlfn.a",_xlfn.XLOOKUP(B1,B1:B2,C1:C2,,-1))'
@@ -2269,8 +2320,7 @@ office("looks up a list of places in tables as large as those of a model", () =>
       [`SUM(HLOOKUP(C1,${table},{2,40},FALSE))`, 42004],
       ["SUM(HLOOKUP(C1,Data!$A$1:$C$256,{2,255},FALSE))", 257004],
       [`SUMPRODUCT(HLOOKUP(C1,${table},E1:F1,FALSE))`, 42004],
-      // A list of keys with places that the formula calculates gets too long here, which has to show.
-      [`SUMPRODUCT(VLOOKUP(B1:B2,${table},COLUMN(B1:M1),FALSE))`, "#VALUE!"],
+      [`SUMPRODUCT(VLOOKUP(B1:B2,${table},COLUMN(B1:M1),FALSE))`, 84180],
     ] as const
     const given = [
       row(1, number("B1", 3001), number("C1", 1002), number("E1", 2), number("F1", 40)),
