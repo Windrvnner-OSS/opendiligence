@@ -97,6 +97,8 @@ fn server_or_default(env: Option<String>) -> String {
 /// [`Server::with_media_refs`]: the server may answer with `media:<hash>` refs (see
 /// [`model::Attachment`]) instead of inline bytes. Servers without it ignore the header.
 pub const MEDIA_CAPABILITY: &str = "experimental-media-uri";
+/// The server stops reading a large workbook after 60 seconds and says so.
+pub const WORKBOOK_TIMEOUT: Duration = Duration::from_secs(75);
 
 pub use crate::prompt::{AgentInput, FileInput, Inline, Mention, PathAttachment, Prompt, SkillInput};
 
@@ -397,7 +399,7 @@ impl Server {
     }
 
     /// `write`, waiting up to `timeout` for the reply.
-    pub(crate) fn write_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
+    pub fn write_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
         self.write_raw(method, path, body.map(|b| b.to_string().into_bytes()), Some(timeout))
     }
 
