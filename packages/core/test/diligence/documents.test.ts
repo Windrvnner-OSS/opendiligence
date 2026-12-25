@@ -2366,7 +2366,12 @@ const finding = (saved: boolean) => {
     [
       "Summary",
       Array.from({ length: 31 }, (_, i) =>
-        row(i + 1, ...cells.filter(([cell]) => cell.slice(1) === String(i + 1)).map((cell) => at(...cell))),
+        row(
+          i + 1,
+          ...cells
+            .filter(([cell]) => cell.slice(1) === String(i + 1))
+            .map(([cell, text, value]) => at(cell, text, value)),
+        ),
       ).join(""),
     ],
     [
