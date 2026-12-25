@@ -63,6 +63,9 @@ const note = (match: EncodedOutput[number], width = Ripgrep.MAX_LINE_CHARS) => {
 
 const show = (match: EncodedOutput[number]) => `  Line ${match.line}${note(match)}: ${match.text}`
 
+// Names no file, because the chat may not read it.
+const unpermitted = "Partial search: read permission unavailable for one or more files."
+
 const notice = (shown: number) =>
   `(Results are truncated: showing first ${shown} results. Consider using a more specific path or pattern.)`
 
@@ -182,7 +185,7 @@ export const Plugin = {
           ...Permission.invocation(context),
         })
         if (!allowed) {
-          general.add("Partial search: read permission unavailable for one or more files.")
+          general.add(unpermitted)
           return
         }
         return source
@@ -433,8 +436,20 @@ export const Plugin = {
                   general,
                   skipped.exclude,
                 )
-                links.push(...(yield* DealChanges.links(latest, input.path ?? ".")))
-                const linked = ToolSearch.linked([...new Set(links)].toSorted())
+                const left = new Set([...links, ...(yield* DealChanges.links(latest, input.path ?? "."))])
+                const named = yield* Effect.filter([...left].toSorted(), (link) =>
+                  access.resolve({ path: path.resolve(scope.root, link) }).pipe(
+                    Effect.flatMap((source) =>
+                      permission.allows({
+                        action: "read",
+                        resources: [source.resource],
+                        ...Permission.invocation(context),
+                      }),
+                    ),
+                  ),
+                )
+                if (named.length < left.size) general.add(unpermitted)
+                const linked = ToolSearch.linked(named)
                 const archives = leftOut(skipped.folders)
                 return {
                   ...DealSearch.render(

@@ -400,6 +400,13 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const latest = yield* call("deal_changes", {})
     expect(JSON.stringify(latest.metadata)).toContain(linked)
     expect(JSON.stringify(latest.metadata)).not.toContain("denied.txt")
+    const search = yield* call("grep", { pattern: "Excluded" })
+    expect(search.metadata).toMatchObject({
+      warning: {
+        details: expect.arrayContaining(["Partial search: read permission unavailable for one or more files.", linked]),
+      },
+    })
+    expect(JSON.stringify(search.content)).not.toContain("denied.txt")
     const report = JSON.stringify(latest.content)
     for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
     for (const value of ["Private.txt", "denied.txt", "past.txt", "Revised source", root])
