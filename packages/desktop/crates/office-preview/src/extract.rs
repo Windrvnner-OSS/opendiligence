@@ -7,10 +7,11 @@ use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptio
 use betteroffice_xlsx::{CellRange, CellRef, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
 use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, MAX_BLOCKS_LIMIT, MAX_BYTES_LIMIT, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
 use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
+use office_protocol::Results;
 use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
 
-use crate::{Kind, docx, xlsx::{self, Results}};
+use crate::{Kind, docx, xlsx};
 
 /// Rows and coverage notes for Core, up to what Core reads.
 #[derive(Default)]
@@ -43,6 +44,7 @@ const MAX_ROW_BYTES: usize = 1000;
 // Word's own limit for a table.
 const MAX_COLUMNS: u32 = 63;
 const MISPLACED: &str = "Text boxes may be shown at the wrong paragraph";
+const CACHED: &str = "Cached formula results are unverified";
 
 /// How far a Word story has been read.
 #[derive(Default)]
@@ -218,6 +220,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
             let dated = std::mem::take(&mut text.dated);
             if results == Results::Calculated {
                 text.dated = dated || !complete;
+                text.warnings.remove(CACHED);
             } else if dated {
                 text.note("TODAY() and NOW() are as of the last save".into());
             }
@@ -454,7 +457,7 @@ impl Text {
                         CalculationFailure | FormulaResultMissing => "Some formula results could not be read",
                         CommentsOmitted => "Comments are omitted",
                         FormattingApproximate => "Some formats are approximate",
-                        FormulaCacheUnverified => "Cached formula results are unverified",
+                        FormulaCacheUnverified => CACHED,
                         ObjectPlaceholder | UnreadableObject => "Some embedded objects are omitted",
                         ProvenanceUnavailable => "Some source details are unavailable",
                         RichTextOmitted => "Some rich text formatting is omitted",

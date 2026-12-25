@@ -127,7 +127,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             for (done, size) in waiters.drain(..) {
                 done(OpenAnswer { size, document: Some(record.clone()), error: None });
             }
-            let mut open = Open::new(opened.pages, opened.sheets);
+            let mut open = Open::new(opened.pages, opened.sheets, opened.results);
             if doc.kind == Kind::Spreadsheet {
                 let effect = navigation::step(&mut doc.navigation, Event::Opened(&open.sheets));
                 navigation::apply(id, &mut open.sheet, effect);
