@@ -95,23 +95,27 @@ export const Plugin = {
                 const absolute = path.resolve(scope.root, input.path)
                 const root = absolute === scope.root
                 const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
-                const validate = root
-                  ? Effect.void
-                  : Effect.tryPromise({
-                      try: () => Diligence.resolveRead(scope, absolute),
-                      catch: () =>
-                        new ToolFailure({
-                          message: [...scope.folders, ...scope.files].includes(resource.split("/")[0]!)
-                            ? ToolSearch.unavailable(resource)
-                            : "Choose a file or folder enabled in Project Settings.",
-                        }),
-                    })
+                // Looked up each time, because the file can be removed from the deal meanwhile.
+                const validate = Effect.gen(function* () {
+                  const latest = yield* scoped(context.sessionID)
+                  if (root) return latest
+                  yield* Effect.tryPromise({
+                    try: () => Diligence.resolveRead(latest, absolute),
+                    catch: () =>
+                      new ToolFailure({
+                        message: [...latest.folders, ...latest.files].includes(resource.split("/")[0]!)
+                          ? ToolSearch.unavailable(resource)
+                          : Diligence.removed,
+                      }),
+                  })
+                  return latest
+                })
                 yield* validate
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 // The file can be replaced while an approval waits, or by a link while it is read.
-                yield* validate
+                const latest = yield* validate
                 const info = root ? undefined : yield* target.environment.files.stat(target.absolute)
                 const metadata =
                   info?.type === "file"
@@ -134,13 +138,19 @@ export const Plugin = {
                 const missing: string[] = []
                 const output = root
                   ? ReadToolFileSystem.list(
-                      (yield* Effect.promise(() => Diligence.targets(scope, ".", missing))).map((item) => ({
+                      (yield* Effect.promise(() => Diligence.targets(latest, ".", missing))).map((item) => ({
                         name: path.basename(item.absolute),
                         type: item.directory ? "directory" : "file",
                       })),
                       input,
                     )
-                  : yield* ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, input)
+                  : yield* ReadToolFileSystem.read(
+                      target.environment.files,
+                      target.absolute,
+                      target.resource,
+                      input,
+                      (yield* Documents.WholeText) ? Documents.wholeLimit : undefined,
+                    )
                 yield* validate
                 return {
                   output,

@@ -57,6 +57,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
+const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook"]
 const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
@@ -655,17 +656,6 @@ it.live("sidecar connection: " + scenario, () =>
       const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
       const second = (yield* resolver.resolveModel(choices.find((m) => m.id === "second")!)).ref
       if (crashing) {
-        if (scenario === "north-pause-crash") {
-          const parent = yield* sessions.create({ location, model, title: "Retired review" })
-          const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
-          yield* kv.set("retired-reviewer", child.id)
-          // A crash can leave a reviewer's claim behind after the grant change commits
-          // but before its asynchronous cancellation runs. Regranting cannot revive it.
-          const store = yield* SessionStore.Service
-          yield* store.claim(child.id)
-          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
-          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
-        }
         const stopped = yield* sessions.create({ location, model, title: "Stopped review" })
         yield* kv.set("stopped-review", stopped.id)
         const before = turns.length
@@ -713,13 +703,6 @@ it.live("sidecar connection: " + scenario, () =>
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         yield* restart.resumeSuspendedSessions
-        const retired = Session.ID.make(String(yield* kv.get("retired-reviewer")))
-        const store = yield* SessionStore.Service
-        yield* eventually(store.listSuspended(), (ids) => !ids.includes(retired))
-        expect((yield* sessions.get(retired))?.outcome).toBe("interrupted")
-        expect(yield* sessions.messages({ sessionID: retired })).not.toContainEqual(
-          expect.objectContaining({ type: "synthetic", description: "Continuing after restart" }),
-        )
         yield* sessions.wait(id)
         expect(turns).toHaveLength(0)
         const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
@@ -864,7 +847,7 @@ it.live("sidecar connection: " + scenario, () =>
           checkDiligence((yield* ask(parent.id, "Parent opening")).turn, "Analyze")
           const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make(agent) })
           const review = yield* ask(child.id, "Read pair")
-          expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
+          expect(names(review.made[0])).toEqual(helperTools)
           expect(review.last).toEqual([user("Read pair"), ...pair])
           expect(reads(child.id)).toEqual(once)
           yield* sessions.wait(parent.id)
@@ -919,7 +902,7 @@ it.live("sidecar connection: " + scenario, () =>
           )
         }
         const review = yield* ask(child.id, "Child read")
-        expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
+        expect(names(review.made[0])).toEqual(helperTools)
         expect(review.last).toEqual([user("Child read"), ...pair])
         expect(reads(child.id)).toEqual({ "Fees/a.txt": 1, "b.txt": 1 })
         yield* sessions.wait(parent.id)
@@ -1392,7 +1375,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(JSON.stringify(auto.last).split("After auto compaction")).toHaveLength(2)
         expect(auto.last.filter((m) => m.content === "Beacon opening")).toEqual([])
 
-        // Withdrawal stops the outstanding request and its queue while preserving this chat.
+        // Removing files from the deal stops neither the outstanding request nor its queue.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
         // A one-shot generation is independent of the chat's running turn.
@@ -1401,26 +1384,23 @@ it.live("sidecar connection: " + scenario, () =>
           .generate({ sessionID: scoped.id, prompt: "Pending summary" })
           .pipe(Effect.forkScoped)
         yield* held.arrived
-        // An independently interrupted turn can leave a durable restart claim.
-        const claims = yield* SessionStore.Service
-        yield* claims.claim(id)
         onReply = async () => {
+          onReply = undefined
           await Effect.runPromise(
             sessions.prompt({ sessionID: scoped.id, text: "Queued", delivery: "queue", resume: false }),
           )
           await Effect.runPromise(projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }))
         }
         yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
-        expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
-        onReply = undefined
+        yield* sessions.resume(scoped.id)
         const narrowed = yield* ask(scoped.id, "New Atlas")
         expect(names(narrowed.turn)).toEqual(["question"])
         expect(narrowed.last).toContainEqual(assistant("Answer to Scoped opening"))
         expect(narrowed.last.at(-1)).toEqual(user("New Atlas"))
-        expect(narrowed.last).not.toContainEqual(user("Queued"))
+        expect(narrowed.last).toContainEqual(user("Queued"))
         const history = JSON.stringify(yield* sessions.messages({ sessionID: scoped.id }))
         expect(history).toContain("Answer to Scoped opening")
-        expect(history).not.toContain("Answer to Late Atlas")
+        expect(history).toContain("Answer to Late Atlas")
         expect(yield* sessions.inbox(scoped.id)).toEqual([])
         const beforeRegrant = turns.length
         yield* projects.update({
@@ -1431,7 +1411,6 @@ it.live("sidecar connection: " + scenario, () =>
         const regranted = yield* ask(scoped.id, "Read again")
         expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
         expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
-        expect(JSON.stringify(regranted.made)).not.toMatch(/Queued|Answer to Late Atlas/)
 
         // The chat can't carry a scan. Its read uploads it, asks for the text and deletes it again.
         yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), pdfOf(1)))
@@ -1447,12 +1426,7 @@ it.live("sidecar connection: " + scenario, () =>
           })
         expect(uploads).toEqual(["%PDF-", "file-1", "DELETE"])
         held.release()
-        yield* sessions.prompt({ sessionID: id, text: "Fresh input", resume: false })
-        expect((yield* Fiber.await(generation))._tag).toBe("Failure")
-        expect(yield* claims.listSuspended()).not.toContain(id)
-        expect((yield* sessions.prompt({ sessionID: restoredReviewer, text: "Stale" }).pipe(Effect.result))._tag).toBe(
-          "Failure",
-        )
+        expect((yield* Fiber.await(generation))._tag).toBe("Success")
       }
       // Every request stands alone, including retries, titles and summaries.
       expect(violations).toEqual([])

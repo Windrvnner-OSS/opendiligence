@@ -185,7 +185,7 @@ await Effect.gen(function* () {
     const queue = await send(chat.session + "/inbox", "GET")
     assert.deepEqual(
       queue.data.map((item: { payload: { text: string } }) => item.payload.text),
-      ["Review keep.txt", "Review old.txt"],
+      ["Review old.txt", "Review keep.txt", "Review old.txt"],
     )
     assert.deepEqual((await send(chat.session + "/message", "GET")).data, [])
     await chosen(url, room)

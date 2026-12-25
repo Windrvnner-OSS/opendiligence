@@ -111,6 +111,14 @@ fn placeholder(s: &App, selected: Option<&model::Project>) -> String {
     }
 }
 
+/// What a search that found nothing says.
+pub(super) fn no_results(s: &App) -> String {
+    if s.has_removed_projects() {
+        return opencode_i18n::t!("rune.search.removedProjects").to_owned();
+    }
+    opencode_i18n::t!("home.sessions.search.noResults", query = s.search.text.trim())
+}
+
 /// The results panel: `rounded-[12px] bg-base`, the floating elevation, 6 out from the field on
 /// every side but the bottom; `pt-9` keeps the field's room, then `pt-4` before the results.
 #[allow(clippy::too_many_arguments)]
@@ -132,7 +140,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, results: &[&Sessio
             .px(16.0)
             .pb(8.0)
             .my(6.0)
-            .child(text(opencode_i18n::t!("home.sessions.search.noResults", query = s.search.text.trim())).font(UI).color(p.muted).truncate())
+            .child(text(no_results(s)).font(UI).color(p.muted).truncate())
     } else {
         let q = s.search.text.trim();
         let fold = opencode_search::SearchFold::for_query(q);

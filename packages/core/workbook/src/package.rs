@@ -74,6 +74,17 @@ pub fn prepare(
             0
         }
     };
+    // The new headings directly beside a table or filter that has the log's own.
+    let beside = |range: CellRange| {
+        let own = |cell: &String| CellRef::parse_a1(cell).is_ok_and(|at| range.contains(at));
+        let own = batch.own.iter().any(own);
+        let new = |col| {
+            let at = CellRef::new(range.start.row, col).to_a1();
+            let change = batch.changes.iter().find(|change| change.cell == at)?;
+            (change.value.as_str()).filter(|_| own && change.before == "")
+        };
+        (range.end.col + 1..).map_while(new).collect::<Vec<_>>()
+    };
     let mut parts = unpack(file)?;
     let part = crate::part(book, id.0)?;
     let taken = taken.entry(part.clone()).or_default();
@@ -82,6 +93,15 @@ pub fn prepare(
     // Each formula for a new row: where it comes from and goes to, and its style there.
     let mut copies = Vec::new();
     for table in expected.tables.iter_mut().filter(|t| t.sheet == id) {
+        let headings = beside(table.range);
+        if !headings.is_empty() {
+            let xml = table_part(&mut parts, &table.name)?;
+            *xml = widen(std::str::from_utf8(xml)?, &headings)?.into_bytes();
+            table.range.end.col += headings.len() as u32;
+            table
+                .columns
+                .extend(headings.iter().map(|&name| name.into()));
+        }
         let end = table.range.end.row - table.totals_rows;
         let by = missing(table.range, end);
         let rows = CellRange::new(
@@ -178,14 +198,9 @@ pub fn prepare(
                 .find(|(key, _)| key == "xl/workbook.xml")
                 .context("Missing workbook")?;
             let names = &mut expected.defined_names;
-            lengthen_name(xml, names, id, "_xlnm.Print_Area", end + 1, by)?;
+            lengthen_name(xml, names, id, "_xlnm.Print_Area", end + 1, by, 0)?;
         }
-        let (_, xml) = (parts.iter_mut())
-            .find(|(key, data)| {
-                let name = format!("displayName=\"{}\"", table.name);
-                key.starts_with("xl/tables/") && String::from_utf8_lossy(data).contains(&name)
-            })
-            .context("Missing table source")?;
+        let xml = table_part(&mut parts, &table.name)?;
         // Excel marks an emptied table until it has a row.
         let text = std::str::from_utf8(xml)?.replace(" insertRow=\"1\"", "");
         for (column, col) in (text.split("tableColumn ").skip(1)).zip(table.range.start.col..) {
@@ -211,7 +226,7 @@ pub fn prepare(
                 copies.extend(source.or_else(own));
             }
         }
-        *xml = lengthen(&text, by)?.into_bytes();
+        *xml = lengthen(&text, by, 0)?.into_bytes();
         table.range.end.row += by;
     }
     for &(to, row) in &changes {
@@ -328,22 +343,25 @@ pub fn prepare(
         }
     }
     if let Some(filter) = &mut cells.auto_filter
-        && let by @ 1.. = missing(filter.range, filter.range.end.row)
+        && let by = missing(filter.range, filter.range.end.row)
+        && let wider = beside(filter.range).len() as u32
+        && by + wider > 0
     {
         let (_, xml) = (parts.iter_mut())
             .find(|(key, _)| *key == part)
             .context("Missing worksheet")?;
-        *xml = lengthen(std::str::from_utf8(xml)?, by)?.into_bytes();
+        *xml = lengthen(std::str::from_utf8(xml)?, by, wider)?.into_bytes();
         let end = filter.range.end.row;
         filter.range.end.row += by;
+        filter.range.end.col += wider;
         if let Some(raw) = &mut filter.raw_xml {
-            *raw = lengthen(raw, by)?;
+            *raw = lengthen(raw, by, wider)?;
         }
         let (_, xml) = (parts.iter_mut())
             .find(|(key, _)| key == "xl/workbook.xml")
             .context("Missing workbook")?;
         let names = &mut expected.defined_names;
-        lengthen_name(xml, names, id, "_xlnm._FilterDatabase", end, by)?;
+        lengthen_name(xml, names, id, "_xlnm._FilterDatabase", end, by, wider)?;
     }
     if !added.is_empty() {
         // Excel lists the formula cells in here and repairs a file where the list is wrong. It makes a new one.
@@ -485,6 +503,7 @@ fn lengthen_name(
     kind: &str,
     end: u32,
     by: u32,
+    wider: u32,
 ) -> Result<()> {
     let text = std::str::from_utf8(xml)?;
     let Some(name) =
@@ -503,6 +522,7 @@ fn lengthen_name(
         _ => return Ok(()),
     };
     range.end.row += by;
+    range.end.col += wider;
     // Another app can have left out this name in the file, or saved an older range.
     let owner = format!(" localSheetId=\"{}\"", sheet.0);
     let place = text.match_indices("definedName ").find_map(|(start, _)| {
@@ -621,8 +641,42 @@ pub fn lengthen_areas(
         .join(" ")
 }
 
+fn table_part<'a>(parts: &'a mut [(String, Vec<u8>)], name: &str) -> Result<&'a mut Vec<u8>> {
+    let name = format!("displayName=\"{name}\"");
+    (parts.iter_mut())
+        .find(|(key, xml)| {
+            key.starts_with("xl/tables/") && String::from_utf8_lossy(xml).contains(&name)
+        })
+        .map(|(_, xml)| xml)
+        .context("Missing table source")
+}
+
+// Adds columns with these headings to a table.
+fn widen(xml: &str, headings: &[&str]) -> Result<String> {
+    let parts = xml.split_once("tableColumns count=\"");
+    let (start, (count, columns)) = parts
+        .and_then(|(start, rest)| Some((start, rest.split_once('"')?)))
+        .context("Unclear table")?;
+    // Some apps write each tag with a prefix.
+    let prefix = start.rsplit('<').next().unwrap_or_default();
+    let (columns, end) = columns
+        .split_once(&format!("</{prefix}tableColumns>"))
+        .context("Unclear table")?;
+    let ids = (columns.split(" id=\"").skip(1)).filter_map(|id| id.split('"').next()?.parse().ok());
+    let new = (headings.iter().zip(ids.max().unwrap_or(0) + 1..))
+        .map(|(name, id): (_, u32)| {
+            let name = quick_xml::escape::escape(*name);
+            format!("<{prefix}tableColumn id=\"{id}\" name=\"{name}\"/>")
+        })
+        .collect::<String>();
+    let count = count.parse::<usize>()? + headings.len();
+    let xml =
+        format!("{start}tableColumns count=\"{count}\"{columns}{new}</{prefix}tableColumns>{end}");
+    lengthen(&xml, 0, headings.len() as u32)
+}
+
 // Lengthens the table or filter in this XML, and the filter inside a table.
-fn lengthen(xml: &str, by: u32) -> Result<String> {
+fn lengthen(xml: &str, by: u32, wider: u32) -> Result<String> {
     let mut reader = Reader::from_str(xml);
     let mut next = String::new();
     let mut copied = 0;
@@ -648,6 +702,7 @@ fn lengthen(xml: &str, by: u32) -> Result<String> {
                     .ok()
                     .context("Unclear table or filter")?;
                 range.end.row += by;
+                range.end.col += wider;
                 next += &xml[copied..from];
                 next += &range.to_a1();
                 copied = to;
