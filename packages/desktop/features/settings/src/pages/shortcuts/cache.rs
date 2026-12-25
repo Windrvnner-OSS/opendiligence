@@ -87,6 +87,21 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
     h.finish()
 }
 
+/// Commands the installed app keeps switched off: shell, worktrees, configuration files and OpenCode's feedback page.
+const SWITCHED_OFF: [&str; 11] = [
+    "session.background",
+    "prompt.mode.toggle",
+    "prompt.mode.shell",
+    "prompt.mode.normal",
+    "session.cd",
+    "session.branch.choose",
+    "session.location.select",
+    "session.location.cycle",
+    "config.reload",
+    "secret.set",
+    "feedback",
+];
+
 pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
     let overrides_ver = overrides::version();
     let locale = opencode_i18n::locale().id();
@@ -128,6 +143,9 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         let bindings = stored.or_else(|| c.chord.map(KeyBindings::from)).unwrap_or_default();
         let section = c.section.unwrap_or_else(|| group_for(c.id));
         out.push(Entry { id: c.id.to_owned(), title: c.title, section, bindings });
+    }
+    if cfg!(not(target_arch = "wasm32")) {
+        out.retain(|e| !SWITCHED_OFF.contains(&e.id.as_str()));
     }
     out.sort_unstable_by(|a, b| {
         section_index(a.section)

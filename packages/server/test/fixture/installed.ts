@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 import { NodeServices } from "@effect/platform-node"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ProxyLogin } from "@opencode/core/diligence/proxy-login"
@@ -53,6 +54,28 @@ const prompt = (name: string) => ({
   files: [{ uri: pathToFileURL(path.join(room, name)).href }],
   resume: false,
 })
+const patch = async (url: URL, body: object) => {
+  const response = await fetch(new URL("/api/experimental/config", url), {
+    method: "PATCH",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  })
+  assert.equal(response.status, 204, await response.text())
+}
+const general = { id: "gpt-5.4", providerID: "openai", variant: "high" }
+const title = { id: "gpt-6-luna", providerID: "openai" }
+/** Waits until a Location's agents have exactly the models chosen in Settings. */
+const chosen = async (url: URL, directory?: string, expected: object = { general, title }) => {
+  for (const end = Date.now() + 10_000; ; await Bun.sleep(50)) {
+    const response = await fetch(new URL("/api/agent", url), {
+      headers: directory ? { ...auth, "x-opencode-directory": encodeURIComponent(directory) } : auth,
+    })
+    const { data }: { data: { id: string; model?: object }[] } = await response.json()
+    const models = Object.fromEntries(data.flatMap((agent) => (agent.model ? [[agent.id, agent.model]] : [])))
+    if (isDeepStrictEqual(models, expected)) return
+    if (Date.now() > end) assert.deepEqual(models, expected)
+  }
+}
 const select = (...files: string[]) => ({ selection: { files, folders: [] } })
 const chat = await Effect.gen(function* () {
   receipt = Hash.sha256("wrong")
@@ -148,6 +171,17 @@ const chat = await Effect.gen(function* () {
     await send(project, "PATCH", select("keep.txt"))
     return { project, session }
   })
+  yield* Effect.promise(async () => {
+    // Settings → Roles saves to the profile, and every open deal uses the choice. A deal folder can't make one.
+    await Bun.write(path.join(room, "opencode.jsonc"), JSON.stringify({ agents: { explore: { model: "openai/deal" } } }))
+    await patch(url, { agents: { general: { model: "openai/gpt-5.4#high" }, title: { model: "openai/gpt-6-luna" } } })
+    // Nothing else a client sends can configure the app.
+    await patch(url, { shell: "/bin/other", agents: { build: { model: "openai/other" }, new: { model: "openai/other" } } })
+    for (const directory of [undefined, room]) await chosen(url, directory)
+    const [document] = await api(url)("config", "GET")
+    assert.deepEqual(Object.keys(document.info), ["agents"])
+    assert.deepEqual(Object.keys(document.info.agents).toSorted(), ["general", "title"])
+  })
   const valid = receipt
   receipt = Hash.sha256("lost")
   for (const route of routes) assert.equal(yield* request(route, auth), 403)
@@ -159,7 +193,8 @@ const chat = await Effect.gen(function* () {
 // Reopen the installed service on the same SQLite database, without ever invoking a provider.
 await Effect.gen(function* () {
   const server = yield* start(options, { onListen: () => Effect.succeed(Effect.void) })
-  const send = api(new URL(HttpServer.formatAddress(server.address)))
+  const url = new URL(HttpServer.formatAddress(server.address))
+  const send = api(url)
   yield* Effect.promise(async () => {
     await send(chat.session + "/prompt", "POST", prompt("old.txt"), 400)
     await send(chat.session + "/prompt", "POST", prompt("keep.txt"))
@@ -168,8 +203,11 @@ await Effect.gen(function* () {
     const queue = await send(chat.session + "/inbox", "GET")
     assert.deepEqual(
       queue.data.map((item: { payload: { text: string } }) => item.payload.text),
-      ["Review keep.txt", "Review old.txt"],
+      ["Review old.txt", "Review keep.txt", "Review old.txt"],
     )
     assert.deepEqual((await send(chat.session + "/message", "GET")).data, [])
+    await chosen(url, room)
+    await patch(url, { agents: { general: { model: null } } })
+    await chosen(url, room, { title })
   })
 }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise)
