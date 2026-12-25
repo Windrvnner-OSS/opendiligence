@@ -109,7 +109,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         }
         SettingsReply::ProjectPatched { field, result, notice, id } => {
             if let Some(notice) = notice {
-                host.toast_fail("Private copy not deleted".to_owned(), notice);
+                host.toast_fail("Not everything was deleted".to_owned(), notice);
             }
             if matches!(field, ProjectField::Access | ProjectField::Web | ProjectField::Workbook(_)) {
                 let st = &host.settings_pages().project;

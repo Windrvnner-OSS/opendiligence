@@ -794,7 +794,8 @@ it.live("sidecar connection: " + scenario, () =>
         })
         const denied = yield* ask(other.id, "Read pair")
         expect(denied.made).toHaveLength(2)
-        expect(JSON.stringify(denied.turn)).not.toContain("# Deal diligence")
+        // The app's own rules apply whatever skills are allowed.
+        expect(JSON.stringify(denied.turn)).toContain("# Deal diligence")
         expect(denied.last).toEqual([
           user("Read pair"),
           pair[0],

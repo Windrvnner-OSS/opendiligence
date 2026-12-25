@@ -439,7 +439,7 @@ export function prepare(
     })
     if (changed && !owed(sent!.all.get("answer", original!.row)))
       return `the reply in row ${to} changed since the sent copy`
-    if (!recorded && !writable(answer)) return `${answer} is merged or a formula`
+    if (!recorded && !writable(answer)) return Workbook.errorAt(sheet, answer) || `${answer} is merged or a formula`
     if (usable && recordedDate && recordedDate !== date) return `row ${to} has another date`
     const [ours, their] = [shown.bind(null, working), shown.bind(null, returned)]
     const [asked, listed] = [content(returned, side!.at.number), content(working, entry.at.number)]
@@ -634,7 +634,11 @@ export function prepare(
     { name: "returned copy", log: returned },
   ].flatMap(({ name, log }) => {
     const numbers = Workbook.repeated(log)
-    return numbers ? [`In the ${name}, ${numbers}`] : []
+    return [
+      ...(numbers ? [`In the ${name}, ${numbers}`] : []),
+      // Each answer of the copy that can't be read, or has no question, has its own line.
+      ...Workbook.unread(log, name === "log").map((cells) => `In the ${name}, ${cells}`),
+    ]
   })
   const separate = [
     { name: "log", log: working },
@@ -643,6 +647,11 @@ export function prepare(
     const rows = Workbook.leftOut(log)
     return rows ? [`Left out of the ${name}, as a separate table: ${rows}`] : []
   })
+  const unread = returned.others.length
+    ? [
+        `Not compared: the returned copy also has the list ${returned.others.map(Workbook.listName).join(", and the list ")}`,
+      ]
+    : []
   const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
   return {
     ...own,
@@ -653,7 +662,9 @@ export function prepare(
       ...checked.map(({ note }) => note),
       ...firmless,
       ...twice,
+      ...(working.others.length ? [`List: ${Workbook.listName(working)}`] : []),
       ...separate,
+      ...unread,
       ...others,
       ...compared,
       ...outcomes.flatMap(({ note }) => note ?? []),
