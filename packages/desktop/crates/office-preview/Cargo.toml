@@ -32,5 +32,6 @@ betteroffice-pptx = { git = "https://github.com/openooxml/betteroffice", rev = "
 betteroffice-pptx-render = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
 betteroffice-xlsx = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", default-features = false, features = ["raster", "fonts", "fonts-latin", "fonts-intl"] }
 betteroffice-xlsx-calc = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-xlsx-model = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
 betteroffice-xlsx-parse = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
 betteroffice-xlsx-render = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
