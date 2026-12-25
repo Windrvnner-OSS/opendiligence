@@ -120,7 +120,7 @@ const accepted = scenario.startsWith("north-renewal") ? new Set<string>() : unde
 let echo = false
 let truncated = false
 // A key's model list in the entered ID scenarios: names only an ID the catalog lacks, is out, or refuses.
-let keyList: "empty" | "expired" | "mixed" | "unbundled" | "outage" | "refused" | undefined = [
+let keyList: "empty" | "expired" | "mixed" | "unbundled" | "outage" | "refused" | "down" | undefined = [
   "anthropic-manual",
   "anthropic-restart",
 ].includes(scenario)
@@ -369,7 +369,9 @@ const it = testEffect(
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
           if (req.url === url && keyList === "empty")
             return Response.json({ error: { message: "Bad key: fixture-key" } }, { status: 401 })
-          if (req.url === url && keyList === "refused") return new Response(null, { status: 403 })
+          if (req.url === url && keyList === "down") throw new TypeError("fetch failed")
+          if (req.url === url && keyList === "refused")
+            return Response.json({ error: { message: "Not enabled for fixture-key" } }, { status: 403 })
           if (req.url === list && keyList === "expired") return new Response(null, { status: 401 })
           if (req.url === list && keyList === "empty") return Response.json({ data: [] })
           if (req.url === list && keyList === "mixed")
@@ -1841,13 +1843,16 @@ it.live("sidecar connection: " + scenario, () =>
       keyList = "expired"
       expect((yield* enter("openai", "gpt-other")).message).toContain("HTTP 401")
       expect(posts()).toHaveLength(0)
-      for (const state of ["unbundled", "refused", "empty"] as const) {
+      for (const state of ["unbundled", "refused", "down", "empty"] as const) {
         keyList = state
         const failure = yield* enter("openai", "gpt-other")
-        expect(failure.message).toContain(state === "empty" ? "API key" : "did not return a complete reply")
+        // The provider's own reason, without the key it repeats.
+        if (state === "refused") expect(failure.message).toContain("HTTP 403: Not enabled for [redacted]")
+        if (state === "down") expect(failure.message).toContain("Could not reach api.openai.com")
+        if (state === "empty") expect(failure.message).toContain("API key")
         expect(failure.message).not.toContain("fixture-key")
       }
-      expect(posts()).toHaveLength(3)
+      expect(posts()).toHaveLength(4)
       sent.length = 0
       expect(Installation.current()?.state).toBe("setup")
       // A listed ID the catalog lacks connects without a test, using OpenCode's normal capabilities.

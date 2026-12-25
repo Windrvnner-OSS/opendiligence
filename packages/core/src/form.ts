@@ -317,6 +317,10 @@ function validateWhen(when: Form.When, target: InputField) {
   }
 }
 
+/** Says what a field expects in its own words, when it has any. */
+const unexpected = (field: InputField, problem: string) =>
+  field.description ? `Check ${field.title ?? field.key}. ${field.description}` : `${problem}: ${field.key}`
+
 function validateField(field: InputField, value: Form.Value): string | undefined {
   if (field.type === "string") {
     if (typeof value !== "string") return `Expected string for form field: ${field.key}`
@@ -325,14 +329,14 @@ function validateField(field: InputField, value: Form.Value): string | undefined
     if (field.maxLength !== undefined && value.length > field.maxLength) return `Form field is too long: ${field.key}`
     if (field.pattern !== undefined) {
       try {
-        if (!new RegExp(field.pattern).test(value)) return `Form field does not match pattern: ${field.key}`
+        if (!new RegExp(field.pattern).test(value)) return unexpected(field, "Form field does not match pattern")
       } catch {
         return `Form field has invalid pattern: ${field.key}`
       }
     }
     if (field.format === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
       return `Expected email for form field: ${field.key}`
-    if (field.format === "uri" && !URL.canParse(value)) return `Expected URI for form field: ${field.key}`
+    if (field.format === "uri" && !URL.canParse(value)) return unexpected(field, "Expected URI for form field")
     if (field.format === "date" && !isDate(value)) return `Expected date for form field: ${field.key}`
     if (field.format === "date-time" && !isDateTime(value)) return `Expected date-time for form field: ${field.key}`
     if (field.options && !field.custom && !field.options.some((option) => option.value === value)) {

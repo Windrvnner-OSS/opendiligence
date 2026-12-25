@@ -79,6 +79,34 @@ describe("Form", () => {
     }),
   )
 
+  it.effect("says what a field expects when an answer doesn't fit", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const created = yield* service.create({
+        sessionID: "global",
+        title: "Address",
+        fields: [
+          {
+            key: "baseURL",
+            type: "string",
+            title: "Instance URL",
+            description: "Enter the HTTPS address.",
+            format: "uri",
+            pattern: "^https://\\S+$",
+          },
+          { key: "code", type: "string", pattern: "^\\d+$" },
+        ],
+      })
+      const message = (answer: Form.Answer) =>
+        service.reply({ id: created.id, answer }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        )
+      expect(yield* message({ baseURL: "http://north.example" })).toBe("Check Instance URL. Enter the HTTPS address.")
+      expect(yield* message({ code: "x" })).toBe("Form field does not match pattern: code")
+    }),
+  )
+
   it.effect("gates required fields and rejects inactive answers via when", () =>
     Effect.gen(function* () {
       const service = yield* Form.Service

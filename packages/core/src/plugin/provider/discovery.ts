@@ -60,6 +60,7 @@ type State = { readonly key: string; readonly models: readonly Listed[] }
 export class Rejected extends Schema.TaggedError<Rejected>()("GatewayDiscovery.Rejected", {
   status: Schema.Number,
   reason: Schema.optional(Schema.String),
+  body: Schema.optional(Schema.String),
 }) {
   override get message() {
     return `The gateway refused to list models (HTTP ${this.status})`
@@ -408,6 +409,7 @@ export function fetchModels(
             return yield* new Rejected({
               status: response.status,
               reason: Option.getOrUndefined(decodeRejection(text))?.error.message,
+              body: text,
             })
           }),
         ),

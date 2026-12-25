@@ -7,6 +7,7 @@ import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
 import type { Provider } from "../provider.js"
 import { Installation } from "./installation.js"
+import { Refusal } from "./refusal.js"
 import { toolNames } from "./scope.js"
 
 // Keep only local function definitions in every wire format, including
@@ -149,7 +150,11 @@ const northFile = (base: string, request: Request) =>
     : ["GET", "DELETE"].includes(request.method) && request.url.startsWith(base + "/v1/files/")
 
 const external = "external"
-const bearer = (headers: Headers) => (headers.get("authorization") ?? external).replace(/^Bearer /, "")
+/** The logins a cloud account's request carries. */
+export const logins = (headers: Headers) => [
+  (headers.get("authorization") ?? "").replace(/^Bearer /, ""),
+  headers.get("x-amz-security-token") ?? "",
+]
 
 /** Whether a request carries the saved login and no other. */
 function signed(headers: Headers, token: string, region?: string) {
@@ -161,29 +166,6 @@ function signed(headers: Headers, token: string, region?: string) {
   if (!auth || keys.length) return false
   return region ? auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes(`/${region}/`) : /^Bearer \S/.test(auth)
 }
-
-/** Removes logins from what a provider says, also where it repeats them encoded. */
-export function redact(text: string, secrets: Iterable<string>) {
-  return [...secrets]
-    .flatMap((secret) => {
-      const bytes = Buffer.from(secret)
-      // The last characters of Base64 depend on what follows, such as the colon of a Basic login.
-      const whole = bytes.subarray(0, bytes.length - (bytes.length % 3))
-      return [
-        secret,
-        JSON.stringify(secret).slice(1, -1),
-        encodeURIComponent(secret),
-        whole.toString("base64"),
-        whole.toString("base64url"),
-      ]
-    })
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length)
-    .reduce((said, form) => said.replaceAll(form, "[redacted]"), text)
-}
-
-/** An AI provider's API never answers with a web page. Something on the way, such as a web filter, does. */
-export const webPage = (response: Response) => /^text\/html\b/i.test(response.headers.get("content-type") ?? "")
 
 // Both session preparation and direct generation pass Resolved.fetch to the HTTP executor.
 // Re-read authorization here: a prepared background request can outlive its login or entitlement.
@@ -295,7 +277,7 @@ export function guarded(
           (await read(Effect.promise(Installation.verified), request.signal))
         login.throwIfAborted()
         if (request.signal.aborted || !verified) throw new Error(Installation.restore)
-        if (token === external) secrets.add(bearer(headers)).add(headers.get("x-amz-security-token") ?? "")
+        if (token === external) logins(headers).forEach((login) => secrets.add(login))
         return { token, response }
       }
       const first = await exchange(request)
@@ -327,15 +309,18 @@ export function guarded(
       const headersOut = new Headers()
       for (const name of ["content-type", "retry-after", "retry-after-ms", "x-should-retry"]) {
         const value = response.headers.get(name)
-        if (value && redact(value, secrets) === value) headersOut.set(name, value)
+        if (value && Refusal.redact(value, secrets) === value) headersOut.set(name, value)
       }
-      if ((response.status === 401 || response.status === 403) && webPage(response)) {
+      if (
+        (response.status === 401 || response.status === 403) &&
+        Refusal.webPage(response.headers.get("content-type"))
+      ) {
         await response.body?.cancel().catch(() => undefined)
         return Response.json({ error: { message: Installation.blocked } }, { status: response.status })
       }
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
       const message = await response.text().catch(() => "")
-      return new Response(redact(message, secrets), { status: response.status, headers: headersOut })
+      return new Response(Refusal.redact(message, secrets), { status: response.status, headers: headersOut })
     },
     { preconnect: send.preconnect },
   )

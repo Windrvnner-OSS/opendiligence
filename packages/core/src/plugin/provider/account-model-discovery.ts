@@ -1,8 +1,9 @@
 import { App } from "../../app.js"
 import { Installation, keyBases } from "../../diligence/installation.js"
+import { Refusal } from "../../diligence/refusal.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 
 export const accountModelsKey = (provider: string, id: string, key: string) =>
   `account-models:${provider}:${id}:${SharedCache.fingerprint(key)}`
@@ -28,6 +29,31 @@ const Page = Schema.Struct({
   has_more: Schema.optional(Schema.Boolean),
   last_id: Schema.optional(Schema.NullOr(Schema.String)),
 })
+
+const unlisted = "The address answered, but not with a list of models. Check the API base URL."
+
+const refused = Effect.fnUntraced(function* (response: HttpClientResponse.HttpClientResponse, key: string) {
+  return yield* Effect.fail(
+    Refusal.connecting({
+      status: response.status,
+      type: response.headers["content-type"],
+      body: yield* response.text.pipe(Effect.orElseSucceed(() => "")),
+      secrets: [key],
+    }),
+  )
+})
+
+/** Why a request for the list failed. The client for model requests also fails on an error status. */
+function failed(error: unknown, base: string, key: string): Effect.Effect<never, Error> {
+  if (Schema.isSchemaError(error)) return Effect.fail(new Error(unlisted))
+  if (!HttpClientError.isHttpClientError(error))
+    return Effect.fail(error instanceof Error ? error : new Error("Could not list models."))
+  if (!error.response)
+    return Effect.fail(
+      Installation.unreachable(error, `Could not reach ${new URL(base).host}. Check the address and your network.`),
+    )
+  return error.response.status === 200 ? Effect.fail(new Error(unlisted)) : refused(error.response, key)
+}
 
 // The authenticated OpenCode inference list excludes the workspace's other connected providers.
 export const accountModels = Effect.fn("AccountModels.list")(
@@ -61,13 +87,10 @@ export const accountModels = Effect.fn("AccountModels.list")(
         Installation.authorize(providerID, "key", base, key, candidate),
       ).pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError((error) =>
+        Effect.catch((error) =>
           error instanceof Rejected
-            ? Object.assign(
-                new Error(`Could not list models (HTTP ${error.status}). Check the API key and its model access.`),
-                { status: error.status },
-              )
-            : Installation.unreachable(error, "Could not list models. Check the API base URL and try again."),
+            ? Effect.fail(Refusal.connecting({ status: error.status, body: error.body, secrets: [key] }))
+            : failed(error, base, key),
         ),
       )
       return new Set(listed.filter((model) => model.chat !== false).map((model) => model.id))
@@ -92,20 +115,12 @@ export const accountModels = Effect.fn("AccountModels.list")(
         cursor ? HttpClientRequest.setUrlParam(request, parameter, cursor) : request,
       ).pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError((error) =>
-          Installation.unreachable(error, "Could not reach this provider. Check the connection and try again."),
-        ),
+        Effect.catch((error) => failed(error, base, key)),
       )
-      if (response.status !== 200)
-        return yield* Effect.fail(
-          Object.assign(
-            new Error(`Could not list models (HTTP ${response.status}). Check the API key and its model access.`),
-            { status: response.status },
-          ),
-        )
+      if (response.status !== 200) return yield* refused(response, key)
       if (providerID === "cohere") {
         const page = yield* HttpClientResponse.schemaBodyJson(CoherePage)(response).pipe(
-          Effect.mapError(() => new Error("Invalid model list.")),
+          Effect.mapError(() => new Error(unlisted)),
         )
         for (const model of page.models)
           if (!model.is_deprecated && (!model.endpoints || model.endpoints.includes("chat"))) ids.add(model.name)
@@ -117,7 +132,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
       }
       if (providerID === "google") {
         const page = yield* HttpClientResponse.schemaBodyJson(GooglePage)(response).pipe(
-          Effect.mapError(() => new Error("Invalid model list.")),
+          Effect.mapError(() => new Error(unlisted)),
         )
         const before = ids.size
         for (const model of page.models) ids.add(model.name.replace(/^models\//, ""))
@@ -126,7 +141,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
         continue
       }
       const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
-        Effect.mapError(() => new Error("Invalid model list.")),
+        Effect.mapError(() => new Error(unlisted)),
       )
       const before = ids.size
       page.data.forEach((model) => ids.add(model.id))

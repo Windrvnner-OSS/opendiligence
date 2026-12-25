@@ -5,13 +5,14 @@ import { ConfigProviderPlugin } from "../../config/plugin/provider.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { AI, AIError, ai } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Result } from "effect"
+import { Cause, Effect, Result } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation } from "../../diligence/installation.js"
 import { DiligenceSend } from "../../diligence/send.js"
+import { Refusal } from "../../diligence/refusal.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { DiligenceAccount } from "../../diligence/account.js"
 import { Integration } from "../../integration.js"
@@ -52,8 +53,10 @@ export const AccountModelsPlugin = define({
       credential: Credential.Key | Credential.External,
       model: string,
       candidate?: Installation.Connection,
-    ) =>
-      Effect.gen(function* () {
+    ) => {
+      const secrets = new Set(credential.type === "key" ? [credential.key] : [])
+      const lost = new Set<unknown>()
+      return Effect.gen(function* () {
         const baseURL = candidate?.baseURL
         if (!baseURL) return yield* Effect.fail(new Error(Installation.restore))
         const bundled = catalog?.get(provider)
@@ -112,7 +115,12 @@ export const AccountModelsPlugin = define({
               request.headers.delete("x-api-key")
               request.headers.set("authorization", authorization)
             }
-            return send(request, { redirect: "error" })
+            if (credential.type === "external")
+              DiligenceSend.logins(request.headers).forEach((login) => secrets.add(login))
+            return send(request, { redirect: "error" }).catch((error: unknown) => {
+              lost.add(error)
+              throw error
+            })
           },
           { preconnect: send.preconnect },
         )
@@ -123,7 +131,6 @@ export const AccountModelsPlugin = define({
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.timeout("20 seconds"),
-        // A provider's error can echo the key; say only what the user can act on.
         Effect.mapError((error) => {
           const reason = error instanceof AIError ? error.reason : undefined
           const status = reason?.http?.status
@@ -138,9 +145,27 @@ export const AccountModelsPlugin = define({
             return new Error(
               `Couldn't reach ${new URL(candidate.baseURL).host}. Check the account details you entered and your network.`,
             )
+          // A provider's error can repeat the login, so it is removed.
+          if (reason && status && status >= 400)
+            return Refusal.connecting({
+              status,
+              type: reason.http?.headers["content-type"],
+              body: reason.body,
+              secrets,
+              model,
+            })
+          const [failure] = lost
+          if (Cause.isTimeoutError(error))
+            return new Error(`${model} did not answer within 20 seconds. Try again later.`)
+          if (failure)
+            return Installation.unreachable(
+              failure,
+              `Could not reach ${candidate ? new URL(candidate.baseURL).host : provider}. Check the address and your network.`,
+            )
           return new Error(`${model} did not return a complete reply. Check the model ID and try again.`)
         }),
       )
+    }
     if (catalog) {
       yield* ctx.integration.transform((editor) => {
         editor.update(custom, (item) => {

@@ -227,7 +227,7 @@ fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
 
 #[inline(never)]
 fn build_failed_layout(p: &Pal, console: bool, error: String, manual: Option<El>, retry: El) -> El {
-    let words = if console { error } else { opencode_i18n::t!("provider.connect.status.failed", error = error) };
+    let words = if console { error } else { format!("Could not connect: {error}") };
     col()
         .key("connect-failed")
         .gap(20.0)

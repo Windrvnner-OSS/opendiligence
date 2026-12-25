@@ -169,3 +169,31 @@ it.effect("discovery rejects invalid credentials, redirects and malformed lists 
     }
   }),
 )
+
+it.effect("discovery names what went wrong", () =>
+  Effect.gen(function* () {
+    const message = (providerID: string, reply: () => Response) =>
+      accountModels(providerID, "synthetic").pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => Effect.sync(() => HttpClientResponse.fromWeb(request, reply()))),
+        ),
+        Effect.flip,
+        Effect.map((error) => error.message),
+      )
+    const refusal = (status: number) => () => Response.json({ error: { message: "Reason for synthetic" } }, { status })
+    // Both ways of listing: OpenCode's own reader, and the one for keys that need another header.
+    for (const providerID of ["openai", "anthropic"]) {
+      for (const status of [403, 404, 429, 500])
+        expect(yield* message(providerID, refusal(status))).toContain(`HTTP ${status}: Reason for [redacted]`)
+      expect(yield* message(providerID, refusal(500))).toContain("Try again later")
+      expect(yield* message(providerID, refusal(500))).not.toMatch(/API key|address/)
+      expect(yield* message(providerID, refusal(404))).toContain("API base URL")
+      const page = yield* message(
+        providerID,
+        () => new Response("<h1>Intranet</h1>", { headers: { "content-type": "text/html" } }),
+      )
+      expect(page).toBe("The address answered, but not with a list of models. Check the API base URL.")
+    }
+  }),
+)
