@@ -77,17 +77,21 @@ export const Plugin = {
               const archives = leftOut(
                 yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal)),
               )
-              const notes = [
-                ...(checked.since === undefined
-                  ? []
-                  : [
-                      `This deal was first checked at ${new Date(checked.since).toISOString()}. What changed before then isn't known.`,
-                    ]),
+              const first = (at: string) => `This deal was first checked ${at}. What changed before then isn't known.`
+              const since = checked.since === undefined ? undefined : new Date(checked.since)
+              const left = [
                 ...(unread.length
                   ? [`Not checked, because they are missing or can't be read: ${unread.join(", ")}.`]
                   : []),
                 ...ToolSearch.linked(links),
                 ...archives,
+              ]
+              // The user reads the time on their own clock.
+              const details = [
+                ...(since
+                  ? [first(`on ${since.toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short" })}`)]
+                  : []),
+                ...left,
               ]
               const summary =
                 unread.length || links.length
@@ -96,13 +100,17 @@ export const Plugin = {
                     ? "Archive folders not checked"
                     : undefined
               return {
-                content: JSON.stringify({ notes, changes, next: next < entries.length ? next : undefined }),
-                metadata: notes.length
+                content: JSON.stringify({
+                  notes: [...(since ? [first(`at ${since.toISOString()}`)] : []), ...left],
+                  changes,
+                  next: next < entries.length ? next : undefined,
+                }),
+                metadata: details.length
                   ? {
                       // Every check says since when changes are known, so that alone is a minor note.
                       warning: summary
-                        ? { summary, details: notes }
-                        : { summary: "Earlier changes not known", details: notes, minor: true },
+                        ? { summary, details }
+                        : { summary: "Earlier changes not known", details, minor: true },
                     }
                   : undefined,
               }

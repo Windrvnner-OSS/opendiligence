@@ -408,7 +408,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect(checked.metadata).toMatchObject({
       warning: {
         summary: "Some files not checked",
-        details: [expect.stringContaining("This deal was first checked at "), linked],
+        // The user reads a date and time, not a timestamp in UTC.
+        details: [expect.stringMatching(/^This deal was first checked on \d+ \w+ \d{4} at \d\d:\d\d\. /), linked],
       },
     })
     const initial = JSON.stringify(checked.content)
