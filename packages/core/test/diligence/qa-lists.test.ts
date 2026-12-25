@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { Replies } from "@opencode/core/diligence/qa/replies"
+import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
 
 type Sheet = Parameters<typeof Workbook.log>[0][number]
 type Cells = Record<string, string | number>
@@ -53,6 +54,38 @@ test("a title directly below a list isn't its last question", () => {
     expect(read(4, { ...joined, B9: "Tax" })).toMatchObject({ questions: [5, 6, 7], next: 9 })
   }
   expect(read(11, { ...cells, B9: "Part 2" })).toMatchObject({ title: "Part 2 / Tax" })
+})
+
+test("a last question that is read as the next title is shown in full with both lists", () => {
+  const question = "Provide every environmental permit for the northern site, with any notices since 2019."
+  const { A5, A6, B10, D12, D13, ...plain } = cells
+  const all = { ...plain, B10: question }
+  expect(WorkbookTools.page(read(4, all), "Log.xlsx", 1)?.otherLists).toEqual([{ header: 11, title: question }])
+  expect(WorkbookTools.page(read(11, all), "Log.xlsx", 1)?.title).toBe(question)
+})
+
+test("each list has its own hidden columns and no hidden rows of the others", () => {
+  // The number columns of both lists are hidden, the lower one under a name that only the app knows.
+  const { A4, A5, A6, D11, D12, D13, ...visible } = cells
+  const hidden = { A4: "No.", A5: 1, A6: 2, D11: "Number", D12: 3, D13: 4 }
+  const hiddenColumns: Sheet["hiddenColumns"] = [
+    ["A", "A"],
+    ["D", "D"],
+  ]
+  const list = (header: number) =>
+    Workbook.copy("Return.xlsx", [sheet(visible, { hidden, hiddenColumns })], undefined, columns, header)
+  expect(list(4).all.columns.number).toBe("A")
+  expect(list(11).all.columns).toMatchObject({ number: "D", question: "C", answer: "B" })
+  expect(Workbook.listed(list(4)).map(({ row }) => row)).toEqual([5, 6])
+  expect(Workbook.listed(list(11)).map(({ row, values }) => [row, values[0]])).toEqual([
+    [12, "[hidden column D] 3"],
+    [13, "[hidden column D] 4"],
+  ])
+  // Hidden content above the first list, or with a list's own title, is still listed.
+  const above: Partial<Sheet> = { hidden: { F1: "Internal", F9: "Draft" }, hiddenColumns: [["F", "F"]] }
+  expect(Workbook.listed(read(4, cells, above)).map(({ row }) => row)).toEqual([1, 5, 6])
+  expect(Workbook.listed(read(11, cells, above)).map(({ row }) => row)).toEqual([9, 12, 13])
+  expect(read(11, cells, above).title).toBe("[hidden column F] Draft / Tax")
 })
 
 test("new questions go into the free rows of their list and never into the next one", () => {

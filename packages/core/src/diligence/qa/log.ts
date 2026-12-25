@@ -152,6 +152,18 @@ type Row = ReturnType<typeof read>[number]
 const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pair.key === key)
 const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
 
+// The headings of a list that the banker's columns weren't chosen for: the chosen names, then those the app knows.
+function matched(own: Row["pairs"], known: Row["pairs"], chosen: Project.Columns) {
+  // Two columns can match a name that wasn't chosen for this list, so neither is used.
+  const single = (pairs: Row["pairs"]) =>
+    pairs.filter((pair) => pairs.every((other) => other === pair || other.key !== pair.key))
+  const named = own.some(({ key }) => key === "question") ? single(own) : []
+  const others = single(known).filter(
+    ({ key, column }) =>
+      (!named.length || chosen[key]) && !named.some((pair) => pair.key === key || pair.column === column),
+  )
+  return [...named, ...others]
+}
 // The heading rows. Each starts a list of its own: the one with the most chosen headings, and every other with a
 // Question and an Answer or Number, under the chosen names or those the app knows. Any other row that repeats the chosen
 // headings is refused.
@@ -169,16 +181,8 @@ function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: stri
     count(row) * 2 >= needed.length && (count(row) > 1 || needed.length === 1 || repeated(row))
   const known = new Map(read(sheet).map(({ row, pairs }) => [row, pairs]))
   const candidates = rows.flatMap((row) => {
-    if (row === best) return [row]
-    // Two columns can match a name that wasn't chosen for this list, so neither is used.
-    const single = (pairs: Row["pairs"]) =>
-      pairs.filter((pair) => pairs.every((other) => other === pair || other.key !== pair.key))
-    const own = has(row, "question") ? single(row.pairs) : []
-    const others = single(known.get(row.row) ?? []).filter(
-      ({ key, column }) =>
-        (!own.length || wanted.includes(key)) && !own.some((pair) => pair.key === key || pair.column === column),
-    )
-    const list = { ...row, pairs: [...own, ...others] }
+    if (row === best) return [{ ...row, other: false }]
+    const list = { ...row, pairs: matched(row.pairs, known.get(row.row) ?? [], chosen), other: true }
     return recognized(list) ? [list] : []
   })
   // Group headings can be directly above the headings.
@@ -231,7 +235,10 @@ function titled(sheet: Sheet, header: number, upper?: Row) {
     return row.length > 1 || !!inColumn(row, "answer") || /^\S*\d$/.test(number) || (i > 0 && !numbered)
   })
   const title = rows.slice(0, end < 0 ? undefined : end).reverse()
-  return { start: title[0]?.[0] ?? header, title: title.map(([, [cell]]) => `${cell!.value ?? ""}`.trim()).join(" / ") }
+  return {
+    start: title[0]?.[0] ?? header,
+    title: title.map(([row, [cell]]) => marked(sheet, cell!.col + row)).join(" / "),
+  }
 }
 
 // Only the cells that are typed and not merged.
@@ -290,13 +297,13 @@ export function lists(
     // A log saved without columns can have merged group headings, or formulas that repeat its own.
     const full = chosen ? original : typed(original, [])
     const matches = !chosen
-      ? read(evidence[i]!).filter(recognized)
+      ? read(evidence[i]!).flatMap((row) => (recognized(row) ? [{ ...row, other: false }] : []))
       : chosen.question
         ? locate(full, read(full, chosen), chosen, advice, required)
         : []
     if (matches.some(({ row }, i) => matches[i + 1]?.row === row + 1)) return []
     const titles = matches.map(({ row }, i) => titled(full, row, matches[i - 1]))
-    const parts = matches.map(({ row: header, pairs }, i) => {
+    const parts = matches.map(({ row: header, pairs, other }, i) => {
       // The next list and its title aren't part of this one.
       const next = titles[i + 1]?.start
       const sheet = next ? above(full, next) : full
@@ -315,13 +322,10 @@ export function lists(
       const questions = asked(header)
       // The other side can hide a column or row that still tells two questions apart.
       const everything = { ...sheet, cells: { ...sheet.cells, ...sheet.hidden } }
+      const heads = (chosen?: Project.Columns) => read(everything, chosen).find(({ row }) => row === header)!.pairs
+      const every = other ? matched(heads(chosen), heads(), chosen!) : heads(chosen)
       const all = access(everything, {
-        ...Object.fromEntries(
-          (i > 0 ? pairs : read(everything, chosen).find(({ row }) => row === header)!.pairs).map((pair) => [
-            pair.key,
-            pair.column,
-          ]),
-        ),
+        ...Object.fromEntries(every.map((pair) => [pair.key, pair.column])),
         ...columns,
       })
       const cover = [
@@ -350,8 +354,10 @@ export function lists(
         ),
       ].sort()
       const missing = fields.filter((key) => chosen?.[key] && !all.columns[key])
-      const { title } = titles[i]!
-      return { sheet, header, headings, columns, at, get, asked, questions, all, cover, title, next, missing }
+      const { title, start } = titles[i]!
+      // Everything above the first list belongs to it.
+      const first = i ? start : 1
+      return { sheet, header, headings, columns, at, get, asked, questions, all, cover, title, first, next, missing }
     })
     // Numbers go on over the whole sheet, unless one is used twice. Then each list has its own.
     const values = parts.map(({ all, header }) => all.filled("number", header).flatMap(({ value }) => value ?? []))
@@ -452,10 +458,13 @@ export const errorAt = (sheet: Sheet, cell: string) =>
     ? `${cell} holds a value that can't be read, such as #REF!`
     : ""
 // Every row with a question, an answer or hidden content, for the model, and what is unusual about it.
-export function listed({ sheet, header, all }: Log) {
+export function listed({ sheet, header, all, first }: Log) {
   // The hidden heading row is listed with the headings.
   const hidden = Map.groupBy(
-    Object.keys(sheet.hidden).filter((cell) => split(cell).row !== header && marked(sheet, cell)),
+    Object.keys(sheet.hidden).filter((cell) => {
+      const { row } = split(cell)
+      return row >= first && row !== header && marked(sheet, cell)
+    }),
     (cell) => split(cell).row,
   )
   const cells = [...all.filled("question", header), ...all.filled("answer", header)]
