@@ -1041,6 +1041,11 @@ it.live("sidecar connection: " + scenario, () =>
             yield* sessions.wait(id)
           } else if (text === "Retry once") yield* sessions.resume(id)
           else expect((yield* sessions.resume(id).pipe(Effect.result))._tag).toBe("Failure")
+          // The app's guard lets North's own reason through, without the login it repeats.
+          if (text === "Forbidden")
+            expect(JSON.stringify(yield* sessions.messages({ sessionID: id }))).toMatch(
+              /North's reason: Your group may not use \[(?:removed|redacted)\]\. \(MODEL_NOT_ALLOWED\)/,
+            )
           onReply = undefined
           const made = turns.slice(before)
           expect(made).toHaveLength(requestsMade)
@@ -2813,7 +2818,14 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
       { status: text === "Lost body" ? 200 : 401 },
     )
-  if (text === "Forbidden" || text === "Read pair then forbidden results") return new Response(null, { status: 403 })
+  if (text === "Forbidden" || text === "Read pair then forbidden results")
+    return Response.json(
+      {
+        error_code: "MODEL_NOT_ALLOWED",
+        message: `Your group may not use ${req.headers.get("authorization")?.replace("Bearer ", "")}.`,
+      },
+      { status: 403 },
+    )
   if (text === "Bad gateway") return new Response(null, { status: 502 })
   if (text === "Gateway timeout") return new Response(null, { status: 504 })
   if (text === "Retry once" && turns.filter((turn) => plain(turn.messages.at(-1)?.content) === text).length === 1)

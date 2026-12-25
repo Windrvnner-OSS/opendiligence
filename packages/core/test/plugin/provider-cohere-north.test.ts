@@ -897,7 +897,7 @@ for (const [name, response, message] of [
   [
     "embedded error",
     { finish_reason: "ERROR", error: { error_code: "FAILED" }, messages: [{ tool_calls: calls }] },
-    `North Chat reported an error. ${unsent}`,
+    `North Chat reported an error. ${unsent}\nNorth's reason: FAILED`,
   ],
   ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, `North Chat did not complete (TIMEOUT). ${unsent}`],
   ["lost response", new Error("connection lost"), `North's answer didn't arrive. ${unsent}`],
@@ -1013,33 +1013,128 @@ it.effect("only documented retryable rejections are retried, and a retry repeats
   }),
 )
 
-for (const status of [422, 429]) {
-  it.effect(`HTTP ${status} reveals no private detail and the next request is whatever Core prepares`, () =>
+const secret =
+  "Bearer other-login eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0123456789abcdef.c2lnbmF0dXJl0123456789abcdefghijklmn"
+for (const [name, status, body, tag, message] of [
+  [
+    "too many tokens",
+    400,
+    { error_code: "CONTEXT_LIMIT", message: "too many tokens: 70000 > 64000", is_retryable: false },
+    "ContextOverflow",
+    "This chat is too long for the model. Start a new chat to continue.\nNorth's reason: too many tokens: 70000 > 64000 (CONTEXT_LIMIT)",
+  ],
+  [
+    "a quota",
+    429,
+    { error_code: "QUOTA", message: "Monthly quota used up. Resets 1 January.", is_retryable: false },
+    "QuotaExceeded",
+    "Your North quota is used up. Ask your administrator, or wait until it resets.\nNorth's reason: Monthly quota used up. Resets 1 January. (QUOTA)",
+  ],
+  [
+    "a model that isn't allowed",
+    403,
+    { error_code: "MODEL_NOT_ALLOWED", message: "Your group may not use this model.", is_retryable: false },
+    "Authentication",
+    "North Chat failed (HTTP 403). Your account has no access to this, or a rule in North blocked it. Choose another model, change your question or ask your administrator.\nNorth's reason: Your group may not use this model. (MODEL_NOT_ALLOWED)",
+  ],
+  [
+    "a blocked answer",
+    403,
+    { error_code: "GUARDRAIL_BLOCKED", message: "The response was blocked by guardrails.", is_retryable: false },
+    "ContentFilter",
+    "North's guardrails blocked this. Change your question, or ask your administrator about the rules.\nNorth's reason: The response was blocked by guardrails. (GUARDRAIL_BLOCKED)",
+  ],
+  [
+    "an expired login",
+    401,
+    { error_code: "TOKEN_EXPIRED", message: "Your token has expired.", is_retryable: false },
+    "Authentication",
+    "North Chat failed (HTTP 401). Restore the approved account.\nNorth's reason: Your token has expired. (TOKEN_EXPIRED)",
+  ],
+  [
+    "a retired model, without a code",
+    404,
+    { message: "Model chat was retired; use chat-2" },
+    "InvalidRequest",
+    "North Chat failed (HTTP 404). Resource not found. Check the deployment and model.\nNorth's reason: Model chat was retired; use chat-2",
+  ],
+  [
+    "a code alone",
+    422,
+    { error_code: "VALIDATION_ERROR", is_retryable: false },
+    "InvalidRequest",
+    "North couldn't process this request (422). Check the selected model and request format.\nNorth's reason: VALIDATION_ERROR",
+  ],
+  [
+    "an outage",
+    500,
+    { message: "Model pool restarting", is_retryable: false },
+    "Provider",
+    `North Chat failed (HTTP 500). ${unsent}\nNorth's reason: Model pool restarting`,
+  ],
+  [
+    "a chat that became too long during the answer",
+    200,
+    {
+      ...answer,
+      finish_reason: "ERROR",
+      messages: [],
+      error: { error_code: "CONTEXT_LIMIT_EXCEEDED", message: "This conversation is too long for the model." },
+    },
+    // Not an overflow for Core, which would shorten the chat and send it again after North may have run tools.
+    "InvalidOutput",
+    "This chat is too long for the model. Start a new chat to continue.\nNorth's reason: This conversation is too long for the model. (CONTEXT_LIMIT_EXCEEDED)",
+  ],
+  [
+    "a connector",
+    200,
+    { ...answer, finish_reason: "ERROR", messages: [{ role: "assistant", error: "Sign in to 'prices' again." }] },
+    "InvalidOutput",
+    `North Chat reported an error. ${unsent}\nNorth's reason: Sign in to 'prices' again.`,
+  ],
+] as const) {
+  it.effect(`gives North's reason for ${name}, and the next request is whatever Core prepares`, () =>
     Effect.gen(function* () {
       const model = yield* language()
-      const log = recording(
-        Response.json(
-          { is_retryable: status === 429, message: "private detail", request_id: "private id" },
-          { status },
-        ),
-        Response.json(answer),
-      )
+      const log = recording(Response.json(body, { status }), Response.json(answer))
       const run = (...texts: string[]) =>
         ai
           .generate({ model, messages: texts.map((text) => Message.user(text)) })
           .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
       const failure = yield* run("one", "two").pipe(Effect.flip)
-      expect(failure.status).toBe(status)
-      expect(failure.isRetryable).toBe(status === 429)
-      if (status === 422) expect(failure.message).toMatch(/422.*selected model.*request format/i)
-      expect(JSON.stringify(failure)).not.toContain("private")
+      expect(failure.message).toBe(message)
+      expect(failure.reason._tag).toBe(tag)
+      expect(failure.isRetryable).toBeFalse()
       yield* run("one", "two", "three")
       expect(log.sent).toHaveLength(2)
-      const body = yield* Effect.promise(() => log.sent[1].json())
-      expect(standalone(body)).toEqual(["one", "two", "three"].map((content) => ({ role: "user", content })))
+      const next = yield* Effect.promise(() => log.sent[1].json())
+      expect(standalone(next)).toEqual(["one", "two", "three"].map((content) => ({ role: "user", content })))
     }),
   )
 }
+
+it.effect("shortens North's reason and shows no login, nor anything else of the reply", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const said = `Refused synthetic for ${secret}\n${"word ".repeat(200)}`
+    for (const [status, body] of [
+      [422, { message: said, request_id: "private id" }],
+      [429, { message: said, request_id: "private id" }],
+      [200, { ...answer, messages: [{ error: said }], request_id: "private id" }],
+      [502, "private id"],
+      [500, "private id"],
+    ] as const) {
+      const failure = yield* ai
+        .generate({ model, prompt: "one" })
+        .pipe(Effect.provide(AI.layer), Effect.provide(recording(Response.json(body, { status })).http), Effect.flip)
+      const shown = JSON.stringify(failure)
+      for (const hidden of ["synthetic", "other-login", "eyJzdWIi", "c2lnbmF0", "private id"])
+        expect(shown).not.toContain(hidden)
+      expect(failure.message.length).toBeLessThan(500)
+      if (status !== 500 && status !== 502) expect(failure.message).toContain("Refused [removed] for [removed]")
+    }
+  }),
+)
 
 it.effect("history cannot grant hosted access", () =>
   Effect.gen(function* () {

@@ -77,7 +77,7 @@ export const Reply = Schema.Struct({
     }),
   ),
   usage: Schema.optional(Schema.NullOr(Usage)),
-  error: Schema.optional(Schema.NullOr(Schema.Struct({ error_code: Schema.String }))),
+  error: Schema.optional(Schema.NullOr(Schema.Struct({ error_code: Schema.String, message: optionalText }))),
 })
 
 /** A tool that North runs itself, as an agent lists it and as Chat takes it. */
@@ -92,11 +92,36 @@ const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.
 const decodeFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      is_retryable: Schema.Boolean,
+      is_retryable: Schema.optional(Schema.Boolean),
+      error_code: optionalText,
+      message: optionalText,
       details: Schema.optional(Schema.Struct({ retry_after_seconds: Schema.optional(Schema.Finite) })),
     }),
   ),
 )
+
+const tooLong =
+  /context[_ ](?:limit|length|window)|(?:conversation|chat|prompt|input|context)\b.{0,40}\btoo long|too many tokens/i
+const usedUp = /quota|out of credits/i
+const guarded = /guardrail/i
+
+/**
+ * What North says about a failure, on a line of its own under the app's words. It can quote the login, so everything
+ * that could be one is taken out. It can also quote the chat, so it belongs in the chat and never in a log.
+ */
+function reported(login: string, said?: string | null, code?: string | null) {
+  const clean = (value?: string | null) =>
+    value
+      ?.replaceAll(login, "[removed]")
+      .replace(/\bBearer\s+\S+/gi, "[removed]")
+      .replace(/(?=[\w~+=-]*\d)[\w~+=-]{32,}(?:\.[\w~+=-]+)*|\beyJ[\w-]+(?:\.[\w-]+)+/g, "[removed]")
+      .replace(/\s+/g, " ")
+      .trim()
+  const text = clean(said)
+  const short = text && text.length > 300 ? text.slice(0, 300) + "…" : text
+  const reason = short && code ? `${short} (${clean(code)?.slice(0, 80)})` : short || clean(code)?.slice(0, 80)
+  return reason ? `\nNorth's reason: ${reason}` : ""
+}
 
 const invalid = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 const failed = (message: string) => new AIError({ reason: new AIError.InvalidOutput({ message }) })
@@ -183,7 +208,8 @@ const chat = Effect.fn("North.chat")(function* (
   file?: { readonly id: string; readonly media: Media.Asset },
 ) {
   const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
-  if (!baseURL || !context.apiKey) return yield* invalid("Restore the North connection before sending.")
+  const apiKey = context.apiKey
+  if (!baseURL || !apiKey) return yield* invalid("Restore the North connection before sending.")
   const choice = request.toolChoice
   const local = new Set<string>()
   const tools: object[] = []
@@ -228,8 +254,13 @@ const chat = Effect.fn("North.chat")(function* (
     : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
   const ended = (message: string) => failed(message + next)
   const lost = ended("North's answer didn't arrive.")
+  const overlong = file
+    ? "This is too long for the model."
+    : "This chat is too long for the model. Start a new chat to continue."
+  const spent = "Your North quota is used up. Ask your administrator, or wait until it resets."
+  const blocked = "North's guardrails blocked this. Change your question, or ask your administrator about the rules."
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
-    HttpClientRequest.bearerToken(context.apiKey),
+    HttpClientRequest.bearerToken(apiKey),
     HttpClientRequest.bodyJsonUnsafe(body),
     HttpClient.execute,
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
@@ -241,7 +272,7 @@ const chat = Effect.fn("North.chat")(function* (
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
         return failed(Installation.unreachable(cause.reason.cause, lost.message).message)
       if (!status || !(cause instanceof AIError)) return lost
-      // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
+      // Keep the executor's parsed delay. North can also give one in the body. Never persist the whole body or raw headers.
       const failure = Option.getOrUndefined(decodeFailure(cause.reason.body))
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
       const http = new HttpContext({ status, url: error.request.url, headers: { "x-should-retry": String(retry) } })
@@ -252,24 +283,26 @@ const chat = Effect.fn("North.chat")(function* (
             ? Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(seconds * 1000))
             : undefined))
         : undefined
+      const reason = reported(apiKey, failure?.message, failure?.error_code)
+      const says = `${failure?.error_code} ${failure?.message}`
+      if (cause.reason._tag === "ContextOverflow" || (status < 500 && status !== 429 && tooLong.test(says)))
+        return new AIError({ reason: new AIError.ContextOverflow({ http, message: overlong + reason }) })
+      if (!retry && (cause.reason._tag === "QuotaExceeded" || (status === 429 && usedUp.test(says))))
+        return new AIError({ reason: new AIError.QuotaExceeded({ http, message: spent + reason }) })
+      // North answers 403 for this too, but a login or a permission can't change it.
+      if (status === 403 && guarded.test(says))
+        return new AIError({ reason: new AIError.ContentFilter({ http, message: blocked + reason }) })
+      const about: Record<number, string> = {
+        401: " Restore the approved account.",
+        403: " Your account has no access to this, or a rule in North blocked it. Choose another model, change your question or ask your administrator.",
+        404: " Resource not found. Check the deployment and model.",
+      }
       const message =
-        status === 422
+        (status === 422
           ? "North couldn't process this request (422). Check the selected model and request format."
-          : `North Chat failed (HTTP ${status}).${status >= 500 && !retry ? next : ""}`
-      if (status === 404)
-        return new AIError({
-          reason: new AIError.InvalidRequest({
-            http,
-            message: message + " Resource not found. Check the deployment and model.",
-          }),
-        })
+          : `North Chat failed (HTTP ${status}).${about[status] ?? (status >= 500 && !retry ? next : "")}`) + reason
       if (status === 401 || status === 403)
-        return new AIError({
-          reason: new AIError.Authentication({
-            http,
-            message: message + (status === 401 ? " Restore the approved account." : " Access denied."),
-          }),
-        })
+        return new AIError({ reason: new AIError.Authentication({ http, message }) })
       if (status === 429) return new AIError({ reason: new AIError.RateLimit({ http, message, retryAfterMs }) })
       if (status >= 500)
         return new AIError({ reason: new AIError.Provider({ http, message, retryAfterMs, problem: "internal" }) })
@@ -284,7 +317,16 @@ const chat = Effect.fn("North.chat")(function* (
     Effect.mapError(() => ended("Invalid North Chat response.")),
   )
   const raw = reply.finish_reason
-  if (reply.error || reply.messages.some((m) => m.error)) return yield* ended("North Chat reported an error.")
+  const said = reply.error?.message ?? reply.messages.find((m) => m.error)?.error
+  if (reply.error || said) {
+    const code = reply.error?.error_code
+    const reason = reported(apiKey, said, code)
+    // Core shortens a chat that a provider refuses as too long and sends it again. North may have run tools by now.
+    if (tooLong.test(`${code} ${said}`)) return yield* failed(overlong + reason)
+    if (usedUp.test(`${code} ${said}`)) return yield* failed(spent + reason)
+    if (guarded.test(`${code} ${said}`)) return yield* failed(blocked + reason)
+    return yield* failed("North Chat reported an error." + next + reason)
+  }
   if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw))
     return yield* ended(
       `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,

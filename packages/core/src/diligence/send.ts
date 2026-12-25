@@ -305,8 +305,9 @@ export function guarded(
       }
       const status = response.status
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
-      // A cloud answers 403 for a model the account hasn't enabled, and only its own message says so.
-      if (status === 401 || (status === 403 && !saved.account)) {
+      // A cloud answers 403 for a model the account hasn't enabled, and only its own message says so. North
+      // documents a message for the user with every refusal, which its adapter shows without the login.
+      if (saved.providerID !== "cohere-north" && (status === 401 || (status === 403 && !saved.account))) {
         await response.body?.cancel().catch(() => undefined)
         return Response.json(
           { error: { message: Installation.credentialRecovery(saved) } },
