@@ -44,7 +44,7 @@ export const Input = Schema.Struct({
   prompt: Schema.String.annotate({ description: "The task for the subagent to perform" }),
   model: Schema.optionalKey(Schema.String).annotate({
     description: Installation.desktop
-      ? "New reviewers inherit the banker’s model. Existing reviewers retain their model. Only use an explicitly requested model on the approved connection."
+      ? "New reviewers use the model chosen for them in Settings, or else the banker’s model. Existing reviewers retain their model. Only use an explicitly requested model on the approved connection."
       : 'NEVER set this unless the user explicitly asks for a particular model or variant. It must be a chat model; image and decision models can\'t run subagents. The value is written as "providerID/modelID", or "providerID/modelID#variant" to include a variant. Do not guess the ID: look the model up with the models tool, filtering to your own provider first.',
   }),
   sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
