@@ -184,6 +184,18 @@ test("other headings right above the headings don't start a list", () => {
   expect(log).toMatchObject({ header: 4, questions: [5], others: [] })
 })
 
+test("a later list can have other headings right above its own too", () => {
+  const all = {
+    ...{ A1: "No.", B1: "Query", C1: "Reply", D1: "Status", A2: 1, B2: "Why?" },
+    ...{ A4: "Tax", B5: "Question", C5: "Answer" },
+    ...{ A6: "No.", B6: "Query", C6: "Reply", D6: "Status", A7: 2, B7: "When?" },
+  }
+  const chosen = { ...columns, question: "Query", date: null }
+  const list = (header: number) => Workbook.log([sheet(all)], "Q&A", chosen, undefined, undefined, undefined, header)
+  expect(list(1)).toMatchObject({ questions: [2], next: 4, others: [{ header: 6, title: "Tax" }] })
+  expect(list(6)).toMatchObject({ questions: [7], columns: { question: "B", answer: "C" } })
+})
+
 test("a returned copy is compared list by list, and the banker sees which one wasn't", () => {
   const copy = (list?: number) =>
     Workbook.copy("Return.xlsx", [sheet({ ...cells, C5: "Uploaded.", B12: "Attached." })], undefined, columns, list)

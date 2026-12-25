@@ -187,9 +187,11 @@ function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: stri
     const list = { ...row, pairs: matched(row.pairs, known.get(row.row) ?? [], chosen), other: true }
     return recognized(list) ? [list] : []
   })
-  // Group headings can be directly above the headings.
-  const lists = candidates.filter(
-    ({ row }) => row === best?.row || !candidates.some((other) => Math.abs(other.row - row) === 1),
+  // Group headings can be directly above the headings. The row with more of the chosen ones is the list's own.
+  const lists = candidates.filter((list) =>
+    candidates
+      .filter((other) => Math.abs(other.row - list.row) === 1)
+      .every((other) => list.row === best?.row || (other.row !== best?.row && count(list) > count(other))),
   )
   const [upper, lower] = rows.filter(
     (row) => row === best || (second(row) && !lists.some((list) => list.row === row.row)),
@@ -215,7 +217,10 @@ function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: stri
     if (pairs.some((pair) => pair.key !== key && pair.column === cell.column))
       throw new Error(`${heading} is chosen for two columns. Choose a different heading for each.`)
   }
-  return lists
+  return lists.map((list) => ({
+    ...list,
+    top: candidates.some(({ row }) => row === list.row - 1) ? list.row - 1 : list.row,
+  }))
 }
 // The part of a sheet above a row.
 const above = (sheet: Sheet, end: number): Sheet => {
@@ -230,8 +235,8 @@ const above = (sheet: Sheet, end: number): Sheet => {
     merged: sheet.merged.filter(([first]) => keep(first)),
   }
 }
-// The title above a list's headings, and the row where it starts. Between two lists, a row with one cell can also be the
-// last question of the upper one. In a numbered list, that has a number.
+// The title above a list's headings and any group headings, and the row where it starts. Between two lists, a row with
+// one cell can also be the last question of the upper one. In a numbered list, that has a number.
 function titled(sheet: Sheet, header: number, upper?: Row) {
   const column = (key: Field) => upper?.pairs.find((pair) => pair.key === key)?.column
   const cells = Object.entries({ ...sheet.cells, ...sheet.hidden })
@@ -307,12 +312,12 @@ export function lists(
     // A log saved without columns can have merged group headings, or formulas that repeat its own.
     const full = chosen ? original : typed(original, [])
     const matches = !chosen
-      ? read(evidence[i]!).flatMap((row) => (recognized(row) ? [{ ...row, other: false }] : []))
+      ? read(evidence[i]!).flatMap((row) => (recognized(row) ? [{ ...row, other: false, top: row.row }] : []))
       : chosen.question
         ? locate(full, read(full, chosen), chosen, advice, required)
         : []
     if (matches.some(({ row }, i) => matches[i + 1]?.row === row + 1)) return []
-    const titles = matches.map(({ row }, i) => titled(full, row, matches[i - 1]))
+    const titles = matches.map(({ top }, i) => titled(full, top, matches[i - 1]))
     const parts = matches.map(({ row: header, pairs, other }, i) => {
       // The next list and its title aren't part of this one.
       const next = titles[i + 1]?.start
