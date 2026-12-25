@@ -22270,9 +22270,15 @@
                   "type": "string"
                 },
                 "description": "What the user has to correct in this directory's config files, such as a variable without a value"
+              },
+              "instructions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "On the user's own directory: the instruction files and addresses being followed"
               }
             },
-            "required": ["problems"],
             "additionalProperties": false,
             "description": "Experimental: may change without compatibility guarantees."
           }

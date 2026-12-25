@@ -149,9 +149,15 @@ export class Directory extends Schema.Class<Directory>("Config.Directory")({
   type: Schema.Literal("directory"),
   path: AbsolutePath,
   experimental: Schema.Struct({
-    problems: Schema.Array(Schema.String).annotate({
-      description: "What the user has to correct in this directory's config files, such as a variable without a value",
-    }),
+    problems: Schema.Array(Schema.String)
+      .annotate({
+        description:
+          "What the user has to correct in this directory's config files, such as a variable without a value",
+      })
+      .pipe(optional),
+    instructions: Schema.Array(Schema.String)
+      .annotate({ description: "On the user's own directory: the instruction files and addresses being followed" })
+      .pipe(optional),
   })
     .annotate({ description: "Experimental: may change without compatibility guarantees." })
     .pipe(optional),

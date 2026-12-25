@@ -16,24 +16,25 @@ use crate::{list, setting_with};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnFiles {
     folder: String,
+    /// The instruction files and addresses the chats follow.
+    followed: Vec<String>,
     problems: Vec<String>,
 }
 
 impl OwnFiles {
     /// The user's folder is the lowest layer, so it comes before one an administrator manages.
     pub fn parse(entries: &[Value]) -> Option<Self> {
-        let mut folders = entries.iter().filter(|entry| entry["type"] == "directory").peekable();
-        let folder = folders.peek()?["path"].as_str()?.to_owned();
-        let problems = folders
-            .filter_map(|entry| entry["experimental"]["problems"].as_array())
-            .flatten()
-            .filter_map(|problem| problem.as_str().map(str::to_owned))
-            .collect();
-        Some(Self { folder, problems })
+        let folders: Vec<&Value> = entries.iter().filter(|entry| entry["type"] == "directory").collect();
+        let lines = |field: &str| {
+            let lists = folders.iter().filter_map(|entry| entry["experimental"][field].as_array());
+            lists.flatten().filter_map(|line| line.as_str().map(str::to_owned)).collect()
+        };
+        Some(Self { folder: folders.first()?["path"].as_str()?.to_owned(), followed: lines("instructions"), problems: lines("problems") })
     }
 }
 
-/// Reads them when the service connects, when its settings change and when the page opens.
+/// Reads them when the service connects, when its settings change, and when the page opens or
+/// the user comes back to it from editing a file.
 pub fn load(s: &mut dyn SettingsHost) {
     if cfg!(not(target_arch = "wasm32")) {
         s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadOwnFiles));
@@ -46,6 +47,12 @@ pub fn loaded(s: &mut dyn SettingsHost, next: OwnFiles, tx: &mut Tx) {
     let last = s.settings_pages_mut().own_files.replace(next.clone());
     if !next.problems.is_empty() && last.is_none_or(|last| last.problems != next.problems) {
         s.toast_fail("Check your settings file".into(), next.problems.join("\n"));
+    }
+}
+
+pub fn on_window_focus(s: &mut dyn SettingsHost) {
+    if s.settings_open() && s.settings_pages().page == super::Page::General {
+        load(s);
     }
 }
 
@@ -62,6 +69,7 @@ pub fn section<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let about = col()
         .gap(8.0)
         .child(line("Put an AGENTS.md file with your standing instructions in this folder. Every chat follows it. Your other OpenCode settings go in opencode.json. They can't change the AI provider."))
+        .children(own.followed.iter().map(|path| line(&format!("Following {path}")).color(p.text)))
         .children(own.problems.iter().map(|problem| line(problem).color(p.danger)));
     let control = button(s.reveal_label(), ButtonVariant::Neutral).on_press(|s: &mut H, _: &mut Tx| open(s)).build(&kit(p)).key("settings-own-files-open");
     let row = setting_with(p, "settings-own-files", "Your instructions and settings", about, control, false);

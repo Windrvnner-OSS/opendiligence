@@ -1365,7 +1365,8 @@ declare module "opencode:plugin" {
     type: "directory"
     path: AbsolutePath
     experimental?: {
-      problems: string[]
+      problems?: string[]
+      instructions?: string[]
     }
   }
 

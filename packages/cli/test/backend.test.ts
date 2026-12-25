@@ -3,7 +3,7 @@ import path from "node:path"
 import { realpath } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { Hash } from "@opencode/util/hash"
-import { configureEnvironment, lockProfile, officeEngine } from "../src/backend"
+import { carryOver, configureEnvironment, lockProfile, officeEngine } from "../src/backend"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
@@ -41,6 +41,23 @@ test("finds the Office engine packaged beside the service", async () => {
   expect(await officeEngine(service)).toBeUndefined()
   await Bun.write(engine, "engine")
   expect(await officeEngine(service)).toBe(await realpath(engine))
+})
+
+test("a reinstall keeps the user's instructions and names the settings it leaves behind", async () => {
+  await using dir = await tmpdir()
+  const from = path.join(dir.path, "old")
+  const own = (profile: string, name: string) => Bun.file(path.join(profile, "config", "opencode", name))
+  expect(carryOver(from, path.join(dir.path, "none"))).toEqual([])
+  await own(from, "AGENTS.md").write("Answer briefly")
+  await own(from, "opencode.json").write("{}")
+  const to = path.join(dir.path, "new")
+  expect(carryOver(from, to)).toEqual(["opencode.json"])
+  expect(await own(to, "AGENTS.md").text()).toBe("Answer briefly")
+  expect(await own(to, "opencode.json").exists()).toBe(false)
+  // A file where the new folder should be makes the copy fail.
+  const blocked = path.join(dir.path, "blocked")
+  await Bun.write(blocked, "")
+  expect(carryOver(from, blocked)).toEqual(["AGENTS.md (copying it failed)", "opencode.json"])
 })
 
 test("only one new service takes over at once from one that was killed, and none from one that runs", async () => {

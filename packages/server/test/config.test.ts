@@ -5,6 +5,7 @@ import { Config } from "@opencode/schema/config"
 import { Effect, Schema } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { eventually } from "../../core/test/lib/eventually"
 import { startServer } from "./fixture/server"
 import { AbsolutePath } from "@opencode/schema/schema"
 
@@ -56,6 +57,29 @@ it.live("returns ordered config entries for the requested directory", () =>
       throw new Error("Expected an MCP server config")
     expect(mcp["servers"]["docs"]).not.toHaveProperty("headers")
     expect(mcp["servers"]["docs"]).not.toHaveProperty("oauth")
+  }),
+)
+
+it.live("names the instruction files being followed", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-instructions-")))
+    const global = path.join(tmp.path, "global")
+    const file = path.join(global, "AGENTS.md")
+    yield* Effect.promise(() => Bun.write(file, "Answer briefly"))
+    const server = yield* startServer(global)
+    const entries = Effect.promise(() =>
+      fetch(new URL("/api/config", server.base), { headers: server.headers }).then((response) => response.json()),
+    ).pipe(Effect.map(Schema.decodeUnknownSync(Schema.Array(Config.Entry))))
+    // Plugins load in the background, and one of them finds the files.
+    const found = yield* eventually(
+      entries.pipe(
+        Effect.map((list) =>
+          list.flatMap((entry) => (entry.type === "directory" ? (entry.experimental?.instructions ?? []) : [])),
+        ),
+      ),
+      (files) => files.length > 0,
+    )
+    expect(found).toContain(file)
   }),
 )
 
@@ -127,7 +151,10 @@ it.live("sets and clears the global mcp_apps flag without replacing unrelated JS
 
     expect((yield* patch(true)).status).toBe(204)
     expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).toContain("// keep this comment")
-    expect((yield* readConfigDoc(server, config))?.info.experimental).toMatchObject({ subagent_depth: 2, mcp_apps: true })
+    expect((yield* readConfigDoc(server, config))?.info.experimental).toMatchObject({
+      subagent_depth: 2,
+      mcp_apps: true,
+    })
 
     expect((yield* patch(false)).status).toBe(204)
     expect((yield* readConfigDoc(server, config))?.info.experimental?.mcp_apps).toBe(false)

@@ -651,6 +651,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
                 }
                 s.taskbar_focused();
                 crate::notifications::seen_routed(s);
+                crate::settings::pages::own_files::on_window_focus(s);
             }
             crate::incoming::on_focus(s, focused, tx);
         })
