@@ -130,6 +130,7 @@ import { PlanPlugin } from "./plan.js"
 import { GoalPlugin } from "./goal.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
+import { McpNoticePlugin } from "./mcp-notice.js"
 import { DesktopProviders, ProviderPlugins } from "./provider.js"
 import { ProviderRefresh } from "./provider/refresh.js"
 import { GatewayDiscoveryPlugin } from "./provider/discovery.js"
@@ -353,6 +354,11 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             DealChangesTool.Plugin,
             GrepTool.Plugin,
             ReadAhead.Plugin,
+            ConfigMcpPlugin.Plugin,
+            McpCodeModeDefaultsPlugin.Plugin,
+            McpNoticePlugin.Plugin,
+            McpEventTools.Plugin,
+            McpResourceTools.Plugin,
             SkillTool.Plugin,
             SubagentTool.Plugin,
             WebFetchTool.Plugin,
@@ -366,6 +372,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             ConfigAgentPlugin.Plugin,
             ConfigSkillPlugin.CompatibilityPlugin,
             ConfigSkillPlugin.Plugin,
+            McpSkillPlugin.Plugin,
             // A project cannot redefine the installation’s providers, model URLs or SDK packages.
             ConfigPolicyPlugin.Plugin,
             ConfigObservers.toolOutput,

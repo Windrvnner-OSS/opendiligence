@@ -14,6 +14,7 @@ import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
 import { NonNegativeInt } from "../../schema.js"
 import { toolFailure } from "../runtime.js"
+import { ToolSearch } from "../search.js"
 
 const name = "deal_changes"
 
@@ -35,7 +36,7 @@ export const Plugin = {
           name,
           options: { codemode: false },
           description:
-            "Only when asked for changes, list the last locally observed change per path since tracking began. Times are observations, including offline changes detected on reopening. Use next as offset for another page. Newly accessible files may predate access. Verify revisions by reading current evidence.",
+            "Only when asked for changes, list the last locally observed change per path since tracking began. Times are observations, including offline changes detected on reopening. Use next as offset for another page. Newly accessible files may predate access. Verify revisions by reading current evidence. Tell the user what the notes say.",
           input: Schema.Struct({ offset: Schema.optional(NonNegativeInt) }),
           execute: (input, call) =>
             Effect.gen(function* () {
@@ -49,29 +50,62 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "Only the current deal is available on request." })
               const requester = Permission.invocation(call)
               yield* permission.assert({ action: name, resources: ["*"], ...requester })
-              const found = yield* refresh
-              const entries = found.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
-              const offset = input.offset ?? 0
-              const page = entries.slice(offset, offset + 100)
-              const changes = []
-              for (const item of page) {
-                const absolute = path.resolve(scope.root, item.path)
+              const checked = yield* refresh
+              // Decided from the path alone, so it also works for files that are missing and for links.
+              const readable = Effect.fnUntraced(function* (file: string) {
+                const absolute = path.resolve(scope.root, file)
                 const source = yield* access.resolve({ path: absolute })
                 if (
                   source.environment.id !== Environment.localID ||
                   source.absolute !== absolute ||
                   source.externalDirectory
                 )
-                  continue
-                if (!(yield* permission.allows({ action: "read", resources: [source.resource], ...requester })))
-                  continue
-                changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
-              }
+                  return false
+                return yield* permission.allows({ action: "read", resources: [source.resource], ...requester })
+              })
+              const entries = checked.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
+              const offset = input.offset ?? 0
+              const page = entries.slice(offset, offset + 100)
+              const changes = (yield* Effect.filter(page, (item) => readable(item.path))).map((item) => ({
+                path: item.path,
+                change: item.change,
+                observedAt: new Date(item.at).toISOString(),
+              }))
+              const unread = yield* Effect.filter(checked.unread, readable)
+              const links = yield* Effect.filter(checked.links, readable)
               const next = offset + page.length
-              const [skipped] = leftOut(
-                yield* Effect.promise((signal) => DealChanges.count(scope, found.archives, signal)),
+              const archives = leftOut(
+                yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal)),
               )
-              return { content: JSON.stringify({ changes, next: next < entries.length ? next : undefined, skipped }) }
+              const notes = [
+                ...(checked.since === undefined
+                  ? []
+                  : [
+                      `This deal was first checked at ${new Date(checked.since).toISOString()}. What changed before then isn't known.`,
+                    ]),
+                ...(unread.length
+                  ? [`Not checked, because they are missing or can't be read: ${unread.join(", ")}.`]
+                  : []),
+                ...ToolSearch.linked(links),
+                ...archives,
+              ]
+              const summary =
+                unread.length || links.length
+                  ? "Some files not checked"
+                  : archives.length
+                    ? "Archive folders not checked"
+                    : undefined
+              return {
+                content: JSON.stringify({ notes, changes, next: next < entries.length ? next : undefined }),
+                metadata: notes.length
+                  ? {
+                      // Every check says since when changes are known, so that alone is a minor note.
+                      warning: summary
+                        ? { summary, details: notes }
+                        : { summary: "Earlier changes not known", details: notes, minor: true },
+                    }
+                  : undefined,
+              }
             }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
         }),
       )

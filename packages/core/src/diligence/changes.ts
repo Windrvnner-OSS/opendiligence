@@ -36,6 +36,10 @@ const Inventory = Schema.Struct({
   files: Schema.Array(Schema.String),
   folders: Schema.Array(Schema.String),
   entries: Schema.Array(Entry),
+  // When the deal was first checked. Older inventories don't have it.
+  since: Schema.optionalKey(Schema.Number),
+  // Selected files and folders that the last check couldn't read.
+  unread: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 const decode = Schema.decodeUnknownSync(Inventory)
 export const key = (project: Project.Current) => JSON.stringify(["deal_changes", project.id, project.directory])
@@ -45,7 +49,10 @@ export const inventory = Effect.fn("DealChanges.inventory")(function* (kv: KV.In
 })
 
 // Folder contents from the last scan, keyed by selected path, with the folder's own times.
-type Listings = Map<string, { stamp: string; names: readonly string[]; archives: readonly string[] }>
+type Listings = Map<
+  string,
+  { stamp: string; names: readonly string[]; archives: readonly string[]; links: readonly string[] }
+>
 
 // Only metadata goes into the deal's local inventory. Directory traversal never follows links.
 // With `reuse`, a folder whose own times are unchanged since the last scan is not listed again,
@@ -53,30 +60,38 @@ type Listings = Map<string, { stamp: string; names: readonly string[]; archives:
 async function scan(scope: Diligence.Scope, signal: AbortSignal, listings: Listings, reuse: boolean) {
   const seen = new Map<string, string>()
   const visited = new Set<string>()
+  const unread: string[] = []
+  const links: string[] = []
   // Selected names are checked against the grant. Their contents come from listing them, which
   // never follows a link: links are neither files nor folders to lstat.
   const pending: { file: string; absolute?: string }[] = [...scope.folders, ...scope.files].map((file) => ({ file }))
   while (pending.length && !signal.aborted) {
     await Promise.all(
       pending.splice(-16).map(async (item) => {
-        const absolute = item.absolute ?? (await Diligence.resolveRead(scope, item.file).catch(() => undefined))
-        if (!absolute) return
-        const stat = await fs.lstat(absolute, { bigint: true }).catch(() => undefined)
-        if (stat?.isFile()) seen.set(item.file, Environment.stampOf(stat))
-        if (!stat?.isDirectory()) return
+        const absolute =
+          item.absolute ??
+          (await Diligence.resolveRead(scope, item.file).catch((error: unknown) => {
+            if (error instanceof Diligence.LinkError) return error
+          }))
+        if (absolute instanceof Diligence.LinkError) return void links.push(item.file)
+        const stat = absolute && (await fs.lstat(absolute, { bigint: true }).catch(() => undefined))
+        if (!absolute || !stat) return void unread.push(item.file)
+        if (stat.isFile()) seen.set(item.file, Environment.stampOf(stat))
+        if (!stat.isDirectory()) return
         visited.add(item.file)
         const stamp = `${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`
         const cached = listings.get(item.file)
         const listing = reuse && cached?.stamp === stamp ? cached : await list(absolute)
-        if (!listing) return
+        if (!listing) return void unread.push(item.file)
         listings.set(item.file, { ...listing, stamp })
+        links.push(...listing.links.map((name) => item.file + "/" + name))
         for (const name of listing.names)
           pending.push({ file: item.file + "/" + name, absolute: path.join(absolute, name) })
       }),
     )
   }
   for (const folder of listings.keys()) if (!visited.has(folder)) listings.delete(folder)
-  return seen
+  return { seen, unread: unread.sort(), links: links.sort() }
 }
 
 async function list(absolute: string) {
@@ -88,6 +103,7 @@ async function list(absolute: string) {
       child.isDirectory() ? !isArchiveFolder(child.name) : child.isFile() && !isScratchFile(child.name),
     ),
     archives: names((child) => child.isDirectory() && isArchiveFolder(child.name)),
+    links: names((child) => child.isSymbolicLink() && !isScratchFile(child.name)),
   }
 }
 
@@ -114,6 +130,25 @@ export async function count(scope: Diligence.Scope, archives: readonly string[],
   return new Map(archives.map((folder, index) => [folder, counts[index]] as const).filter(([, count]) => count !== 0))
 }
 
+const withoutArchives = (scope: Diligence.Scope) => ({
+  ...scope,
+  folders: scope.folders.filter((name) => !isArchiveFolder(name)),
+})
+
+// The links that the last check of each open deal found, so that a search doesn't list every folder again.
+const found = new Map<string, { readonly scope: Diligence.Scope; readonly links: readonly string[] }>()
+
+/** The links in this file or folder of a deal. Links are not followed, so a search leaves out what they lead to. */
+export const links = Effect.fn("DealChanges.links")(function* (scope: Diligence.Scope, input: string) {
+  const last = found.get(Diligence.selectionKey(scope.projectId, scope.root))
+  const all =
+    last && isDeepStrictEqual([last.scope.files, last.scope.folders], [scope.files, scope.folders])
+      ? last.links
+      : (yield* Effect.promise((signal) => scan(withoutArchives(scope), signal, new Map(), false))).links
+  const folder = path.relative(scope.root, path.resolve(scope.root, input)).replaceAll(path.sep, "/")
+  return all.filter((link) => !folder || link === folder || link.startsWith(folder + "/"))
+})
+
 function selected(selection: Pick<Diligence.Scope, "files" | "folders">, file: string) {
   const separator = file.indexOf("/")
   return separator < 0 ? selection.files.includes(file) : selection.folders.includes(file.slice(0, separator))
@@ -127,6 +162,9 @@ function compare(
 ) {
   const previous = new Map(old?.entries.map((item) => [item.path, item]))
   const entries: (typeof Entry.Type)[] = []
+  // The files of a folder that was never read may have been there all along.
+  const within = (file: string, folder: string) => (file + "/").startsWith(folder + "/")
+  const unknown = old?.unread?.filter((folder) => !old.entries.some((entry) => within(entry.path, folder)))
   for (const [path, stamp] of seen) {
     const before = previous.get(path)
     previous.delete(path)
@@ -138,7 +176,13 @@ function compare(
       entries.push({ path, ...before.last })
       continue
     }
-    const change = !old ? null : !selected(old, path) ? "newly_accessible" : before ? "revised" : "added"
+    const change = !old
+      ? null
+      : !selected(old, path) || unknown?.some((folder) => within(path, folder))
+        ? "newly_accessible"
+        : before
+          ? "revised"
+          : "added"
     entries.push({ path, stamp, at, change })
   }
   // Missing within a grant is reportable. Dropped grants must lose their paths entirely.
@@ -163,6 +207,8 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
   const updates = yield* Queue.sliding<void>(1)
   const lock = yield* Semaphore.make(1)
   const listings: Listings = new Map()
+  const id = Diligence.selectionKey(project.id, project.directory)
+  yield* Effect.addFinalizer(() => Effect.sync(() => found.delete(id)))
 
   const subscribe = Effect.fnUntraced(function* (scope: Diligence.Scope) {
     const names = [...scope.files, ...scope.folders]
@@ -174,7 +220,7 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
       targets.push({ type: "entries", path: scope.root, names })
       for (const folder of scope.folders) {
         const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, folder).catch(() => undefined))
-        if (absolute) targets.push({ type: "directory", path: absolute })
+        if (absolute) targets.push({ type: "directory", path: absolute, root: scope.root })
       }
     }
     const next = new Map(targets.map((target) => [JSON.stringify(target), target]))
@@ -195,24 +241,30 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
   })
 
   // A request for changes lists every folder again. Background checks reuse unchanged listings.
+  // Nothing comes back if the selection changed meanwhile.
   const check = (reuse: boolean) =>
     lock.withPermit(
       Effect.gen(function* () {
         const current = yield* Diligence.current(db, project.id, project.directory)
-        const folders = current.folders.filter((name) => !isArchiveFolder(name))
+        const scope = withoutArchives(current)
+        const { folders } = scope
         const files = [...current.files]
-        const scope = { ...current, folders }
         yield* subscribe(scope)
         const old = yield* inventory(kv, project)
-        const none = { entries: [], archives: current.folders.filter(isArchiveFolder) }
-        if (!old && !files.length && !folders.length) return none
-        const seen = yield* Effect.promise((signal) => scan(scope, signal, listings, reuse))
-        const entries = compare(old, scope, seen, yield* Clock.currentTimeMillis)
-        const next = { files, folders, entries }
-        if (!isDeepStrictEqual(current, yield* Diligence.current(db, project.id, project.directory))) return none
+        const skipped = current.folders.filter(isArchiveFolder)
+        if (!old && !files.length && !folders.length)
+          return { entries: [], since: undefined, unread: [], links: [], archives: skipped }
+        const { seen, unread, links } = yield* Effect.promise((signal) => scan(scope, signal, listings, reuse))
+        const now = yield* Clock.currentTimeMillis
+        const entries = compare(old, scope, seen, now)
+        // An older inventory's earliest observation is from its first check.
+        const since = old?.since ?? (old?.entries ?? []).reduce((first, entry) => Math.min(first, entry.at), now)
+        const next = { files, folders, entries, since, unread }
+        if (!isDeepStrictEqual(current, yield* Diligence.current(db, project.id, project.directory))) return
         if (!isDeepStrictEqual(old, next)) yield* kv.set(key(project), next)
+        found.set(id, { scope: current, links })
         const inside = [...listings].flatMap(([folder, { archives }]) => archives.map((name) => folder + "/" + name))
-        return { entries, archives: [...none.archives, ...inside] }
+        return { entries, since, unread, links, archives: [...skipped, ...inside] }
       }),
     )
 
@@ -230,5 +282,5 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
   // Alerts alone miss a colleague's edit on a network share, which may send none.
   // Check file times on a timer as well.
   yield* update.pipe(Effect.repeat(Schedule.spaced("30 seconds")), Effect.forkScoped({ startImmediately: true }))
-  return check(false)
+  return check(false).pipe(Effect.repeat({ until: (result) => result !== undefined }))
 })

@@ -55,7 +55,7 @@ it.live("Atlas sees only selected folders", () =>
       if (!process.env.DILIGENCE_FIXTURES) await Bun.write(path.join(beacon, "Q&A/Log.xlsx"), "Beacon")
       await fs.symlink(beacon, path.join(root, "VDR/outside"), "junction")
     })
-    const empty = { projectId: "Atlas", root, folders: [], files: [], revision: "1" }
+    const empty = { projectId: "Atlas", root, folders: [], files: [], logs: [], revision: "1" }
     expect(yield* glob(empty)).toEqual([])
     const atlas = { ...empty, folders: ["VDR", "Q&A"] }
     const hits = yield* glob(atlas)
@@ -118,7 +118,7 @@ test.skipIf(process.platform !== "win32")("a project folder opened in another ca
   const parent = await fs.realpath(tmp.path)
   await Bun.write(path.join(parent, "Atlas", "VDR", "Model.xlsx"), "model")
   const root = path.join(parent, "atlas")
-  const scope = { projectId: "Atlas", root, folders: ["VDR"], files: [], revision: "1" }
+  const scope = { projectId: "Atlas", root, folders: ["VDR"], files: [], logs: [], revision: "1" }
   expect(await Diligence.resolveRead(scope, "VDR/Model.xlsx")).toBe(path.join(root, "VDR", "Model.xlsx"))
   expect(await Diligence.resolveRead(scope, "VDR")).toBe(path.join(root, "VDR"))
 })
@@ -165,11 +165,11 @@ it.live("web access is off until set, and survives changes to files and the log"
     expect(on?.revision).toBe(initial?.revision)
     expect((yield* set({ files, folders: ["VDR"] }))?.experimental).toEqual({ web: true })
     const qa = { file: "Log.xlsx", sheet: "Questions", create: false }
-    expect((yield* set({ files, folders: ["VDR"], experimental: { qa } }))?.experimental).toMatchObject({
-      qa,
+    expect((yield* set({ files, folders: ["VDR"], experimental: { qa: [qa] } }))?.experimental).toMatchObject({
+      qa: [qa],
       web: true,
     })
-    expect((yield* set({ files, folders: ["VDR"], experimental: { qa: null } }))?.experimental).toEqual({ web: true })
+    expect((yield* set({ files, folders: ["VDR"], experimental: { qa: [] } }))?.experimental).toEqual({ web: true })
     const saved = (yield* projects.list()).find((p) => p.id === project.id)
     expect(saved?.selection?.experimental).toEqual({ web: true })
     const off = yield* set({ files, folders: ["VDR"], experimental: { web: false } })
@@ -178,7 +178,7 @@ it.live("web access is off until set, and survives changes to files and the log"
   }),
 )
 
-it.live("one writable log per project survives access additions and replaces the prior sheet", () =>
+it.live("a writable log survives access additions, and another one can take its place", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const dir = yield* tmpdirScoped()
@@ -188,23 +188,24 @@ it.live("one writable log per project survives access additions and replaces the
     const second = { file: files[249]!, sheet: "Requests", create: false }
     const set = (selection: NonNullable<Project.UpdateInput["selection"]>) =>
       projects.update({ projectID: project.id, selection })
-    const original = yield* set({ files, folders: [], experimental: { qa: first } })
-    const replaced = yield* set({ files, folders: [], experimental: { qa: second } })
-    expect(replaced.selection?.experimental?.qa).toMatchObject(second)
-    expect(replaced.selection?.experimental?.qa?.revision).not.toBe(original.selection?.experimental?.qa?.revision)
+    const original = yield* set({ files, folders: [], experimental: { qa: [first] } })
+    const replaced = yield* set({ files, folders: [], experimental: { qa: [second] } })
+    expect(replaced.selection?.experimental?.qa).toMatchObject([second])
+    const revision = (project: Project.Info) => project.selection?.experimental?.qa?.[0]?.revision
+    expect(revision(replaced)).not.toBe(revision(original))
     expect(replaced.selection?.revision).toBe(original.selection?.revision)
     expect(replaced.selection?.files).toEqual(files)
     const expanded = yield* set({ files, folders: ["VDR"] })
     expect(expanded.selection?.experimental?.qa).toEqual(replaced.selection?.experimental?.qa)
     const saved = (yield* projects.list()).find((p) => p.id === project.id)
     expect(saved?.selection?.experimental?.qa).toEqual(replaced.selection?.experimental?.qa)
-    const other = yield* set({ files, folders: ["VDR"], experimental: { qa: { ...second, sheet: "Answers" } } })
-    expect(other.selection?.experimental?.qa?.sheet).toBe("Answers")
-    expect(other.selection?.experimental?.qa?.revision).not.toBe(replaced.selection?.experimental?.qa?.revision)
-    const cleared = yield* set({ files, folders: ["VDR"], experimental: { qa: null } })
+    const other = yield* set({ files, folders: ["VDR"], experimental: { qa: [{ ...second, sheet: "Answers" }] } })
+    expect(other.selection?.experimental?.qa).toMatchObject([{ sheet: "Answers" }])
+    expect(revision(other)).not.toBe(revision(replaced))
+    const cleared = yield* set({ files, folders: ["VDR"], experimental: { qa: [] } })
     expect(cleared.selection?.experimental).toBeUndefined()
     expect(cleared.selection?.files).toEqual(files)
-    yield* set({ files, folders: ["VDR"], experimental: { qa: second } })
+    yield* set({ files, folders: ["VDR"], experimental: { qa: [second] } })
     const revoked = yield* set({ files: files.slice(0, -1), folders: ["VDR"] })
     expect(revoked.selection?.experimental).toBeUndefined()
   }),
@@ -221,7 +222,10 @@ it.live("saveLog refuses when the log setting changed meanwhile", () =>
     const log = { file: "Log.xlsx", sheet: "Requests", create: false }
     const set = (qa: typeof log | null) =>
       projects
-        .update({ projectID: project.id, selection: { files: [log.file], folders: [], experimental: { qa } } })
+        .update({
+          projectID: project.id,
+          selection: { files: [log.file], folders: [], experimental: { qa: qa ? [qa] : [] } },
+        })
         .pipe(Effect.andThen(scope))
     const other = { ...log, sheet: "Answers" }
     for (const [before, meanwhile] of [
@@ -238,7 +242,7 @@ it.live("saveLog refuses when the log setting changed meanwhile", () =>
     // Restore finds its backup by the revision, so a new column map keeps it.
     const mapped = { ...log, columns: Template.columns }
     expect(yield* Diligence.saveLog(kv, yield* scope, mapped)).toBe(revision)
-    expect((yield* scope).qa).toEqual({ ...mapped, revision })
+    expect((yield* scope).logs).toEqual([{ ...mapped, revision }])
   }),
 )
 
@@ -268,4 +272,9 @@ test("Rune sidecar enforces project access", async () => {
 test("the installed app loads the user's own files and none from a deal folder", async () => {
   await using app = await installation()
   await runInstalled(app.file, ["./test/diligence/own-files.ts"])
+}, 300_000)
+
+test("the installed app connects the user's own MCP servers and none from a deal folder", async () => {
+  await using app = await installation({ credentialID: "cred_fixture" })
+  await runInstalled(app.file, ["./test/diligence/own-mcp.ts"])
 }, 300_000)
