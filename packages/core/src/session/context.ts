@@ -253,7 +253,9 @@ const layer = Layer.effect(
         const hint =
           scope.files.length || scope.folders.length
             ? "Use read on . to list the selected files and folders."
-            : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
+            : Diligence.hasDeal(scope.projectId)
+              ? "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
+              : "This chat has no deal folder. For file requests, ask the user to start a new chat and choose the deal's folder."
         const instructions = agent.info.instructions
         const skill = Skill.available(yield* skills.list(), policy).find((item) => item.id === "diligence")
         const system = SessionSystemPrompt.make(

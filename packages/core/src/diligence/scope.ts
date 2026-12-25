@@ -115,9 +115,12 @@ const revised = (old: StoredSelection["qa"], log: Log) =>
     ? { ...old, ...log }
     : { ...log, revision: crypto.randomUUID() }
 
+/** Whether chats in this project have a deal folder, and so Project Settings. */
+export const hasDeal = (projectId: string) => !projectId.startsWith("scratch-") && projectId !== Project.ID.global
+
 export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
-  const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
+  const value = hasDeal(projectId) ? yield* get(db, key) : undefined
   return { projectId, root, ...(storedSelection(value) ?? { folders: [], files: [], revision: key }) }
 })
 
@@ -157,13 +160,14 @@ export const removed = "This file was removed from the deal, or was never added 
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
 
+export const outsideSelection = "Outside selection"
 export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const absolute = path.resolve(scope.root, input)
   const relative = path.relative(scope.root, absolute)
   const [first] = relative.split(path.sep)
   const folder = scope.folders.includes(first!)
-  if (!folder && !scope.files.includes(relative)) throw new Error("Outside selection")
-  if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
+  if (!folder && !scope.files.includes(relative)) throw new Error(outsideSelection)
+  if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error(outsideSelection)
   const stat = await fs.lstat(absolute)
   if (
     !(stat.isFile() || (kind !== "file" && stat.isDirectory())) ||
@@ -171,7 +175,7 @@ export async function resolveRead(scope: Scope, input: string, kind?: "file") {
     // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
     comparablePathKey(await fs.realpath(absolute)) !== comparablePathKey(absolute)
   )
-    throw new Error("Outside selection")
+    throw new Error(outsideSelection)
   return absolute
 }
 
