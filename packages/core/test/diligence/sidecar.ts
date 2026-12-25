@@ -400,6 +400,10 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const latest = yield* call("deal_changes", {})
     expect(JSON.stringify(latest.metadata)).toContain(linked)
     expect(JSON.stringify(latest.metadata)).not.toContain("denied.txt")
+    // That there are such files is said, as in a search.
+    const unnamed = "Read permission unavailable for one or more files."
+    expect(latest.metadata).toMatchObject({ warning: { details: expect.arrayContaining([unnamed]) } })
+    expect(checked.metadata).not.toMatchObject({ warning: { details: expect.arrayContaining([unnamed]) } })
     const search = yield* call("grep", { pattern: "Excluded" })
     expect(search.metadata).toMatchObject({
       warning: {

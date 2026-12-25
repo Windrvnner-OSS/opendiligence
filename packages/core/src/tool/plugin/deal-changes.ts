@@ -73,6 +73,9 @@ export const Plugin = {
               }))
               const unread = yield* Effect.filter(checked.unread, readable)
               const links = yield* Effect.filter(checked.links, readable)
+              const denied =
+                changes.length + unread.length + links.length <
+                page.length + checked.unread.length + checked.links.length
               const next = offset + page.length
               const archives = leftOut(
                 yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal)),
@@ -87,10 +90,11 @@ export const Plugin = {
                   ? [`Not checked, because they are missing or can't be read: ${unread.join(", ")}.`]
                   : []),
                 ...ToolSearch.linked(links),
+                ...(denied ? ["Read permission unavailable for one or more files."] : []),
                 ...archives,
               ]
               const summary =
-                unread.length || links.length
+                unread.length || links.length || denied
                   ? "Some files not checked"
                   : archives.length
                     ? "Archive folders not checked"
