@@ -70,6 +70,7 @@ const withoutFiles = [
   "automation_resume",
   "automation_update",
   "question",
+  "skill",
 ]
 
 // Hold a real read after bytes have arrived, before they reach the tool result.
@@ -257,6 +258,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "grep",
         "read",
         "recalculate_workbook",
+        "skill",
       ])
       const invoke = (name: string, input: unknown) =>
         snapshot.tools.execute({
@@ -295,7 +297,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     for (const choice of ["build", "plan"]) {
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
-        ...withoutFiles.slice(0, -1),
+        ...withoutFiles.filter((name) => name.startsWith("automation_")),
         "deal_changes",
         "financial_model",
         "glob",
@@ -303,6 +305,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "question",
         "read",
         "recalculate_workbook",
+        "skill",
         "subagent",
       ])
     }

@@ -46,7 +46,7 @@ impl MentionsHost for App {
     }
 
     fn mention_skill_visible(&self, id: &str) -> bool {
-        // Native Core already applies diligence and rejects skill attachments.
+        // Every deal chat already follows diligence.
         !crate::dirs::installed() || id != "diligence"
     }
 

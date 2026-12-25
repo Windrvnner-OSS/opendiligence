@@ -57,7 +57,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
-const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook"]
+const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook", "skill"]
 const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
@@ -2758,6 +2758,7 @@ const withoutFiles = [
   "automation_resume",
   "automation_update",
   "question",
+  "skill",
 ]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
 const violations: string[] = []

@@ -43,18 +43,20 @@ test("finds the Office engine packaged beside the service", async () => {
   expect(await officeEngine(service)).toBe(await realpath(engine))
 })
 
-test("a reinstall keeps the user's instructions and names the settings it leaves behind", async () => {
+test("a reinstall keeps the user's instructions and skills, and names the settings it leaves behind", async () => {
   await using dir = await tmpdir()
   const from = path.join(dir.path, "old")
   const own = (profile: string, name: string) => Bun.file(path.join(profile, "config", "opencode", name))
   expect(await carryOver(from, path.join(dir.path, "none"))).toEqual([])
   await own(from, "AGENTS.md").write("Answer briefly")
+  await own(from, "skills/fees/SKILL.md").write("Check fees")
   await own(from, "opencode.json").write('{ "shell": "/bin/zsh" }')
   // Settings → Roles writes this file. The user never made it, so it isn't named.
   await own(from, "opencode.jsonc").write('{ "agents": { "title": { "model": "openai/small" } } }')
   const to = path.join(dir.path, "new")
   expect(await carryOver(from, to)).toEqual(["opencode.json"])
   expect(await own(to, "AGENTS.md").text()).toBe("Answer briefly")
+  expect(await own(to, "skills/fees/SKILL.md").text()).toBe("Check fees")
   expect(await own(to, "opencode.json").exists()).toBe(false)
   await own(from, "opencode.jsonc").write('{ "agents": { "title": { "model": "openai/small", "prompt": "Short" } } }')
   expect(await carryOver(from, to)).toEqual(["opencode.json", "opencode.jsonc"])
@@ -62,7 +64,11 @@ test("a reinstall keeps the user's instructions and names the settings it leaves
   // A file where the new folder should be makes the copy fail.
   const blocked = path.join(dir.path, "blocked")
   await Bun.write(blocked, "")
-  expect(await carryOver(from, blocked)).toEqual(["AGENTS.md (copying it failed)", "opencode.json"])
+  expect(await carryOver(from, blocked)).toEqual([
+    "AGENTS.md (copying it failed)",
+    "skills (copying it failed)",
+    "opencode.json",
+  ])
 })
 
 test("only one new service takes over at once from one that was killed, and none from one that runs", async () => {

@@ -76,6 +76,16 @@ export const Plugin = {
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
 
+    // A deal chat may also read the files that belong to one of the user's skills.
+    const ownSkill = Effect.fnUntraced(function* (file: string) {
+      if (Skill.isUri(file)) return true
+      if (!isAbsolute(file)) return false
+      return (yield* skills.list()).some((skill) => {
+        const location = Skill.locate(skill)
+        return location._tag === "disk" && FSUtil.contains(location.directory, path.resolve(file))
+      })
+    })
+
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
@@ -92,7 +102,7 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
-              if (scoped) {
+              if (scoped && !(yield* ownSkill(input.path))) {
                 const scope = yield* scoped(context.sessionID)
                 const absolute = path.resolve(scope.root, input.path)
                 // The app saves the full text of a long web page. Only the chat that opened the page can read it.

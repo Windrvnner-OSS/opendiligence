@@ -261,12 +261,14 @@ export const toolNames = [
   "financial_model",
   "recalculate_workbook",
   "webfetch",
+  "skill",
 ] as const
 
 export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(
     toolNames.filter((name) => {
+      if (name === "skill") return true
       if (name === "question" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
       if (name === "subagent") return selected && !reviewer

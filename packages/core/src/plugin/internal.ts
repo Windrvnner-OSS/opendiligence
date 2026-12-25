@@ -353,6 +353,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             DealChangesTool.Plugin,
             GrepTool.Plugin,
             ReadAhead.Plugin,
+            SkillTool.Plugin,
             SubagentTool.Plugin,
             WebFetchTool.Plugin,
           ]
@@ -366,6 +367,8 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             // A project cannot redefine the installation’s providers, model URLs or SDK packages.
             ConfigPolicyPlugin.Plugin,
             ConfigObservers.toolOutput,
+            ConfigSkillPlugin.CompatibilityPlugin,
+            ConfigSkillPlugin.Plugin,
           ]
         : post,
     ),
