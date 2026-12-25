@@ -237,7 +237,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
             options.include_formatting = Some(false);
             options.max_blocks = Some(MAX_BLOCKS_LIMIT);
             options.max_bytes = Some(MAX_BYTES_LIMIT);
-            let bytes = &docx::undirected(bytes);
+            let bytes = &docx::corrected(bytes);
             let written = with_written_changes(bytes);
             if written.is_some() {
                 text.note("Tracked changes unresolved".into());
