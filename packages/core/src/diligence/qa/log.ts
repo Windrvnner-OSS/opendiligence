@@ -314,14 +314,18 @@ export function lists(
   const found = book.flatMap((original, i) => {
     if (name && original.name !== name) return []
     if (name && original.visibility !== "visible") throw new Error(hidden[original.visibility])
-    // A log saved without columns can have merged group headings, or formulas that repeat its own.
-    const full = chosen ? original : typed(original, [])
     const matches = !chosen
       ? read(evidence[i]!).flatMap((row) => (recognized(row) ? [{ ...row, several: false, top: row.row }] : []))
       : chosen.question
-        ? locate(full, read(full, chosen), chosen, advice, required)
+        ? locate(original, read(original, chosen), chosen, advice, required)
         : []
     if (matches.some(({ row }, i) => matches[i + 1]?.row === row + 1)) return []
+    // A log saved without columns can have merged group headings, or formulas that repeat its own.
+    const headed = original.merged.filter(([first]) => {
+      const { row } = split(first)
+      return matches.some((match) => row === match.row || row === match.row - 1)
+    })
+    const full = chosen ? original : { ...original, cells: typed({ ...original, merged: headed }, []).cells }
     const titles = matches.map(({ top }, i) => titled(full, top, matches[i - 1]))
     const parts = matches.map(({ row: header, pairs, several }, i) => {
       // The next list and its title aren't part of this one.

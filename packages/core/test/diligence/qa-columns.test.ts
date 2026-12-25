@@ -279,6 +279,24 @@ test("a merged heading isn't added again to a log without a map", () => {
   )
 })
 
+test("a merged answer in a log without a map is read", () => {
+  const cells = {
+    A1: "Number",
+    B1: "Question",
+    C1: "Answer",
+    A2: 1,
+    B2: "Provide the lease.",
+    C2: "See VDR 2",
+    D2: null,
+  }
+  const working = Workbook.log([{ ...sheet, merged: [["C2", "D2"]], cells }], sheet.name)
+  expect(Workbook.unread(working)).toEqual([])
+  const change = { edits: [{ cell: "C2", value: "See VDR 3" }] }
+  expect(Workbook.prepare({ working }, change, "2026-12-22").changes).toMatchObject([
+    { cell: "C2", before: "See VDR 2", value: "See VDR 3" },
+  ])
+})
+
 test.each([
   ["merged", { merged: grouped.merged }],
   ["a formula", { merged: grouped.merged.slice(1), formulas: [["A1"]] }],
