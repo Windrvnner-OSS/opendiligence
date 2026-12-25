@@ -575,7 +575,7 @@ test("an unavailable Archive prevents replacement and retains the previous Resto
   const saved = await save("first")
   fs.renameSync(dir, path.join(temp.path, "moved"))
   fs.writeFileSync(dir, "occupied")
-  await expect(save("second")).rejects.toThrow("Archive")
+  await expect(save("second")).rejects.toThrow('A file named "Archive" is in the way.')
   expect(fs.readFileSync(dest, "utf8")).toBe("first")
   expect(fs.readFileSync(dir, "utf8")).toBe("occupied")
   fs.unlinkSync(dir)
@@ -621,8 +621,14 @@ test("restore says that the Archive copy is gone or was edited, and works once i
   fs.renameSync(dir, path.join(temp.path, "moved"))
   expect(await restore()).toBe("archive-missing")
   fs.renameSync(path.join(temp.path, "moved"), dir)
-  fs.writeFileSync(copy, "COLLEA")
+  for (const text of ["COLLEA", ""]) {
+    fs.writeFileSync(copy, text)
+    expect(await restore()).toBe("archive-changed")
+  }
+  fs.writeFileSync(copy, original)
+  fs.linkSync(copy, copy + ".linked")
   expect(await restore()).toBe("archive-changed")
+  fs.unlinkSync(copy + ".linked")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
   // Newer edits matter more than what happened to the copy.
   fs.writeFileSync(dest, "COLLEAGU")
