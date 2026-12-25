@@ -404,6 +404,7 @@ impl Server {
     /// with optional workspace directory scope, filtered custom headers, and explicit timeout.
     /// Returns `Ok((status, json, text))` for any HTTP response (including non-2xx statuses) or
     /// `Err(message)` on transport failure.
+    #[allow(clippy::too_many_arguments)]
     pub fn plugin_request(
         &self,
         method: &'static str,
