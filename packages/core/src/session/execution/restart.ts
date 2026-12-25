@@ -140,7 +140,6 @@ export const layer = (options?: Options) =>
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
 
       const wake = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-        if (Diligence.desktop && !(yield* Diligence.scopeFor(db, sessionID))) return
         const owner = yield* store.get(sessionID)
         if (owner && !owner.revert) yield* execution.wake(sessionID)
       })
@@ -1222,14 +1221,6 @@ export const layer = (options?: Options) =>
           for (const background of allPending) {
             const recovery = background.recovery
             const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
-            if (
-              Diligence.desktop &&
-              recovery.kind === "subagent" &&
-              (!(yield* Diligence.scopeFor(db, owner)) || !(yield* Diligence.scopeFor(db, recovery.childSessionID)))
-            ) {
-              yield* jobs.completeBackground(background.notificationID)
-              continue
-            }
             const dead =
               (yield* isDeadWorkerTree(owner)) ||
               (recovery.kind === "subagent" && (yield* isDeadWorkerTree(recovery.childSessionID)))
@@ -1241,16 +1232,6 @@ export const layer = (options?: Options) =>
           const deadSessions = new Map<SessionSchema.ID, SessionSchema.Info>()
           for (const sessionID of yield* store.listSuspended()) {
             if (active.has(sessionID)) continue
-            // A grant removal may have committed just before the service died,
-            // before its cancellation reached every reviewer.
-            if (Diligence.desktop && !(yield* Diligence.scopeFor(db, sessionID))) {
-              yield* bus.publish(
-                SessionEvent.Execution.Interrupted,
-                { sessionID, reason: "user" },
-                { commit: (seq) => store.release(sessionID, seq) },
-              )
-              continue
-            }
             if (!(yield* isDeadWorkerTree(sessionID))) continue
             const session = yield* store.get(sessionID)
             if (session) deadSessions.set(sessionID, session)
