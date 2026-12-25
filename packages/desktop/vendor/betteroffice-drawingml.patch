@@ -36,6 +36,7 @@
 # - The table with the values below a chart (`c:dTable`) is drawn (`src/chart/geometry/table.rs`).
 # - On an axis along dates, each category stands at its date (`src/chart/parse/dates.rs`, `src/chart/geometry/dates.rs`),
 #   and the last label below a chart has room.
+# - A label that is a number has the format of its own cell, such as 2024A and 2025E.
 # `Cargo.toml` names what it takes from the workspace.
 #
 # To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
@@ -4771,7 +4772,7 @@ index 0000000..5cf2032
 +        .collect()
 +}
 diff --git a/src/chart/parse.rs b/src/chart/parse.rs
-index 4e92d80..ad0f085 100644
+index 4e92d80..3a4e5e9 100644
 --- a/src/chart/parse.rs
 +++ b/src/chart/parse.rs
 @@ -1,11 +1,17 @@
@@ -4922,7 +4923,7 @@ index 4e92d80..ad0f085 100644
          legend: parse_legend(chart_space),
          series,
          axes,
-@@ -161,10 +252,104 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+@@ -161,10 +252,114 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
          text: parse_text_properties(child(chart_space, "txPr")),
          title_text: title.and_then(parse_title_text),
          fill: parse_fill(child(chart_space, "spPr")),
@@ -4959,7 +4960,8 @@ index 4e92d80..ad0f085 100644
 +    }
 +}
 +
-+/// Categories that are numbers, such as dates, in the number format of their axis.
++/// Categories that are numbers, such as dates, in the number format of their axis,
++/// or each in the one of its own cell, such as `2024A` and `2025E`.
 +fn format_categories<E: ChartXml>(
 +    plot_area: &E,
 +    chart: &E,
@@ -4972,16 +4974,25 @@ index 4e92d80..ad0f085 100644
 +                .is_some_and(|id| group.axis_ids.iter().any(|own| own == id))
 +    });
 +    for (element, series) in children(chart, "ser").zip(&mut group.series) {
-+        let kept = || kept_format(element, "cat");
-+        let Some(code) = axis.map_or_else(kept, |axis| axis_format(axis, kept)) else {
++        let Some(cache) = child(element, "cat").and_then(number_cache) else {
 +            continue;
 +        };
-+        if child(element, "cat").and_then(number_cache).is_none() {
-+            continue;
-+        }
-+        for label in &mut series.categories {
-+            if let Ok(value) = label.parse() {
-+                *label = format_as_cell(value, &code, dates);
++        let mut own = std::collections::HashMap::new();
++        let mut kept = || {
++            let formats = children(cache, "pt").take(MAX_POINTS).enumerate();
++            own.extend(formats.filter_map(|(place, point)| {
++                let code = decode_xstring(point.attribute(None, "formatCode")?);
++                Some((point_index_attr(point, place), code))
++            }));
++            kept_format(element, "cat")
++        };
++        let code = match axis {
++            Some(axis) => axis_format(axis, kept),
++            None => kept(),
++        };
++        for (index, label) in series.categories.iter_mut().enumerate() {
++            if let (Some(code), Ok(value)) = (own.get(&index).or(code.as_ref()), label.parse()) {
++                *label = format_as_cell(value, code, dates);
 +            }
 +        }
 +    }
@@ -5027,7 +5038,7 @@ index 4e92d80..ad0f085 100644
  /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
  /// plot from the frame edges — the mode PowerPoint writes and the one this
  /// layout can honour without re-deriving the axis gutters.
-@@ -392,20 +577,47 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
+@@ -392,20 +587,47 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
      else {
          return Vec::new();
      };
@@ -5087,7 +5098,7 @@ index 4e92d80..ad0f085 100644
  fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<f64> {
      let Some(parent) = parent else {
          return Vec::new();
-@@ -417,7 +629,10 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
+@@ -417,7 +639,10 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
      let mut next = 0;
      let entries = take_points(children(cache, "pt"), budget, |point| {
          let text = decode_xstring(&child(point, "v")?.descendant_text());
@@ -5099,7 +5110,7 @@ index 4e92d80..ad0f085 100644
          let index = point_index_attr(point, next);
          next = index.saturating_add(1);
          Some((index, value))
-@@ -462,10 +677,82 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
+@@ -462,10 +687,82 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
      text_from_rich_text(child(series, "tx"))
  }
  
@@ -5186,7 +5197,7 @@ index 4e92d80..ad0f085 100644
  }
  
  /// A series or point the deck gives no `c:spPr` is drawn in the theme's
-@@ -524,7 +811,12 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
+@@ -524,7 +821,12 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
              .map(|index| ChartPoint {
                  index: Some(index as f64),
                  explosion: None,
@@ -5200,7 +5211,7 @@ index 4e92d80..ad0f085 100644
              }),
      );
      budget.spend_points(points.len() - before);
-@@ -541,6 +833,7 @@ fn parse_series<E: ChartXml>(
+@@ -541,6 +843,7 @@ fn parse_series<E: ChartXml>(
  ) -> Vec<ChartSeries> {
      let cap = budget.series_cap();
      let varies = paints_points(chart);
@@ -5208,7 +5219,7 @@ index 4e92d80..ad0f085 100644
      let series = children(chart, "ser")
          .enumerate()
          .take(cap)
-@@ -552,23 +845,29 @@ fn parse_series<E: ChartXml>(
+@@ -552,23 +855,29 @@ fn parse_series<E: ChartXml>(
              let marker_symbol =
                  val_attr(marker.and_then(|value| child(value, "symbol"))).map(str::to_owned);
              let marker_size = parse_number(val_attr(marker.and_then(|value| child(value, "size"))));
@@ -5247,7 +5258,7 @@ index 4e92d80..ad0f085 100644
                          .or_else(|| series_fill.clone())
                          .unwrap_or_else(|| match point_index {
                              Some(point_index) if varied => {
-@@ -576,6 +875,19 @@ fn parse_series<E: ChartXml>(
+@@ -576,6 +885,19 @@ fn parse_series<E: ChartXml>(
                              }
                              _ => accent_color(point, index),
                          }),
@@ -5267,7 +5278,7 @@ index 4e92d80..ad0f085 100644
                  })
              });
              let uses_x_as_category = category.is_none() && x_value.is_some();
-@@ -592,21 +904,19 @@ fn parse_series<E: ChartXml>(
+@@ -592,21 +914,19 @@ fn parse_series<E: ChartXml>(
                  name: parse_series_name(series),
                  categories,
                  values,
@@ -5298,7 +5309,7 @@ index 4e92d80..ad0f085 100644
                  axis_ids: (!axis_ids.is_empty()).then(|| axis_ids.to_vec()),
                  points: (!points.is_empty()).then_some(points),
                  grouping: grouping.map(str::to_owned),
-@@ -618,13 +928,15 @@ fn parse_series<E: ChartXml>(
+@@ -618,13 +938,15 @@ fn parse_series<E: ChartXml>(
                      size: marker_size,
                      color: marker_color,
                  }),
@@ -5316,7 +5327,7 @@ index 4e92d80..ad0f085 100644
              }
          })
          .collect::<Vec<_>>();
-@@ -765,9 +1077,18 @@ fn parse_legend<E: ChartXml>(chart_space: &E) -> Option<ChartLegend> {
+@@ -765,9 +1087,18 @@ fn parse_legend<E: ChartXml>(chart_space: &E) -> Option<ChartLegend> {
  fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
      let scaling = child(axis, "scaling");
      let crosses = val_attr(child(axis, "crosses"));
@@ -5336,7 +5347,7 @@ index 4e92d80..ad0f085 100644
          min: parse_number(val_attr(scaling.and_then(|value| child(value, "min")))),
          max: parse_number(val_attr(scaling.and_then(|value| child(value, "max")))),
          labels: None,
-@@ -818,6 +1139,28 @@ fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
+@@ -818,6 +1149,28 @@ fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
      }
  }
  
@@ -5365,7 +5376,7 @@ index 4e92d80..ad0f085 100644
  /// The fill declared directly on a `c:spPr`, ignoring the one its `a:ln` carries.
  /// A fill whose colours do not all resolve is `Unsupported`, never absent.
  fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
-@@ -827,9 +1170,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -827,9 +1180,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
      }
      if let Some(solid) = child(properties, "solidFill") {
          return Some(
@@ -5376,7 +5387,7 @@ index 4e92d80..ad0f085 100644
          );
      }
      if let Some(gradient) = child(properties, "gradFill") {
-@@ -837,7 +1178,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -837,7 +1188,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
              .into_iter()
              .flat_map(|stops| children(stops, "gs"))
              .take(MAX_GRADIENT_STOPS)
@@ -5385,7 +5396,7 @@ index 4e92d80..ad0f085 100644
              .collect();
          return Some(match colors {
              Some(colors) if !colors.is_empty() => ChartFill::Gradient { colors },
-@@ -846,8 +1187,8 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -846,8 +1197,8 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
      }
      if let Some(pattern) = child(properties, "pattFill") {
          return Some(ChartFill::Pattern {
@@ -5396,7 +5407,7 @@ index 4e92d80..ad0f085 100644
          });
      }
      ["blipFill", "grpFill"]
-@@ -859,12 +1200,29 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -859,12 +1210,29 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
  /// Stops read from one `a:gsLst`; the schema allows at most ten.
  const MAX_GRADIENT_STOPS: usize = 10;
  
@@ -5427,7 +5438,7 @@ index 4e92d80..ad0f085 100644
      })
  }
  
-@@ -926,12 +1284,35 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
+@@ -926,12 +1294,35 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
          })
          .take(MAX_AXIS_IDS)
          .collect::<Vec<_>>();
@@ -5465,7 +5476,7 @@ index 4e92d80..ad0f085 100644
          series,
          axis_ids,
          vary_colors: varies_by_point(chart),
-@@ -961,6 +1342,33 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
+@@ -961,6 +1352,33 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
      }
  }
  

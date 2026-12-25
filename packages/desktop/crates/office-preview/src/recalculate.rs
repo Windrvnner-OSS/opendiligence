@@ -278,14 +278,20 @@ fn fill(expr: &mut Expr) {
 
 /// The filled cells of `Sheet!A1` or `Sheet!A1:C3`.
 pub(crate) fn cells(book: &WorkbookModel, address: &str) -> Result<Vec<At>> {
-    let (sheet, range) = address.rsplit_once('!').with_context(|| format!("Write {address} as Sheet!A1."))?;
-    let sheet = sheet.strip_prefix('\'').and_then(|sheet| sheet.strip_suffix('\'')).map_or(sheet.to_owned(), |sheet| sheet.replace("''", "'"));
-    let (id, found) = book.sheet_by_name(&sheet).with_context(|| format!("No sheet \"{sheet}\" in this workbook."))?;
-    let range = CellRange::parse_a1(&range.to_ascii_uppercase()).map_err(|_| anyhow!("Write {address} as Sheet!A1."))?;
+    let (id, found, range) = place(book, address)?;
     let filled = found.iter_cells().filter(|(_, stored)| stored.formula.is_some() || stored.value != CellValue::Empty);
     let cells: Vec<At> = filled.filter(|(cell, _)| range.contains(*cell)).map(|(cell, _)| (id, cell)).collect();
     ensure!(!cells.is_empty(), "{address} is empty in this workbook.");
     Ok(cells)
+}
+
+/// The sheet and the cells at `Sheet!A1` or `Sheet!A1:C3`.
+pub(crate) fn place<'a>(book: &'a WorkbookModel, address: &str) -> Result<(SheetId, &'a Sheet, CellRange)> {
+    let (sheet, range) = address.rsplit_once('!').with_context(|| format!("Write {address} as Sheet!A1."))?;
+    let sheet = sheet.strip_prefix('\'').and_then(|sheet| sheet.strip_suffix('\'')).map_or(sheet.to_owned(), |sheet| sheet.replace("''", "'"));
+    let (id, found) = book.sheet_by_name(&sheet).with_context(|| format!("No sheet \"{sheet}\" in this workbook."))?;
+    let range = CellRange::parse_a1(&range.to_ascii_uppercase()).map_err(|_| anyhow!("Write {address} as Sheet!A1."))?;
+    Ok((id, found, range))
 }
 
 fn change(book: &WorkbookModel, address: &str, to: &Value) -> Result<(At, CellValue)> {

@@ -96,11 +96,7 @@ pub(super) fn place_by_date<'a, E: ChartXml>(
             }
             .write();
         }
-        found.push(Dated {
-            id,
-            format,
-            shift,
-        });
+        found.push(Dated { id, format, shift });
     }
     found
 }

@@ -285,7 +285,8 @@ fn fill_blanks<E: ChartXml>(chart_space: &E, groups: &mut [ChartPlotGroup]) {
     }
 }
 
-/// Categories that are numbers, such as dates, in the number format of their axis.
+/// Categories that are numbers, such as dates, in the number format of their axis,
+/// or each in the one of its own cell, such as `2024A` and `2025E`.
 fn format_categories<E: ChartXml>(
     plot_area: &E,
     chart: &E,
@@ -298,16 +299,25 @@ fn format_categories<E: ChartXml>(
                 .is_some_and(|id| group.axis_ids.iter().any(|own| own == id))
     });
     for (element, series) in children(chart, "ser").zip(&mut group.series) {
-        let kept = || kept_format(element, "cat");
-        let Some(code) = axis.map_or_else(kept, |axis| axis_format(axis, kept)) else {
+        let Some(cache) = child(element, "cat").and_then(number_cache) else {
             continue;
         };
-        if child(element, "cat").and_then(number_cache).is_none() {
-            continue;
-        }
-        for label in &mut series.categories {
-            if let Ok(value) = label.parse() {
-                *label = format_as_cell(value, &code, dates);
+        let mut own = std::collections::HashMap::new();
+        let mut kept = || {
+            let formats = children(cache, "pt").take(MAX_POINTS).enumerate();
+            own.extend(formats.filter_map(|(place, point)| {
+                let code = decode_xstring(point.attribute(None, "formatCode")?);
+                Some((point_index_attr(point, place), code))
+            }));
+            kept_format(element, "cat")
+        };
+        let code = match axis {
+            Some(axis) => axis_format(axis, kept),
+            None => kept(),
+        };
+        for (index, label) in series.categories.iter_mut().enumerate() {
+            if let (Some(code), Ok(value)) = (own.get(&index).or(code.as_ref()), label.parse()) {
+                *label = format_as_cell(value, code, dates);
             }
         }
     }
