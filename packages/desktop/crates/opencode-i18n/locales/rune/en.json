@@ -356,6 +356,7 @@
   "rune.scale.tooLarge": "Too large to display here ({{size}})",
   "rune.search.draft": "Draft",
   "rune.search.progress": "{{searched}} of {{total}} files",
+  "rune.search.removedProjects": "No results found. To find chats of a removed project, add its folder again.",
   "rune.search.partial": "Partial results while history is being indexed",
   "rune.sections.archive": "Archive {{count}} sessions",
   "rune.sections.clearSelection": "Clear selection",
