@@ -66,6 +66,7 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
   | {
       kind: "proposed"
       proposal: string
+      manual: boolean
       sheet: string
       changes: WorkbookEngine.Batch["changes"]
       notes: string[]
@@ -98,13 +99,16 @@ const descriptions = [
   "Before drafting questions of your own, pass evidence with the bound log to run grep over the selection. It says how many matches there are and which files have more or couldn't be read. Look further with grep where needed, and tell the banker about files that couldn't be read. Read the sources and check all pages. Cite answers privately. Draft only unresolved points. Add a question that the banker dictates without a search.",
   "Use question to clarify versions, deal, target, file roles, sheets and ambiguous columns. If the banker asks for a Q&A log and none is set, search for one and propose it with qa_select. If there is none, offer to create one. If a log is already set, leave it. The banker can change it in Project Settings.",
   "For a returned copy, inspect it with the log, and with the last sent version when available. The app then matches every reply with its row and asks the banker about the unclear ones.",
-  "Report the counts privately, and every reply that wasn't copied with its reason. Flag internal or hidden content. Never copy it into a request.",
+  "Report the counts privately, and every reply that wasn't copied with its reason. Flag internal or hidden content. Never copy it into a request. If an answer or a log entry uses hidden content, say where it comes from, such as hidden row 3 or hidden column F.",
   "Keep partial replies open. Ask only for missing evidence. Use the returned copy's number only when unambiguous in a follow-up for the other side.",
 ].join(" ")
 
 export function page(log: Log, file: string, start: number | undefined) {
   if (start === undefined) return undefined
-  const rowNumbers = log.questions.filter((n) => n >= start)
+  const left = Workbook.listed(log).filter(({ row }) => row >= start)
+  const hidden = Object.keys(log.sheet.hidden)
+    .filter((cell) => cell.replace(/^\D+/, "") === `${log.header}`)
+    .map((cell) => [cell.replace(/\d+$/, ""), Workbook.marked(log.sheet, cell)])
   return {
     file,
     old: inArchive(file) || undefined,
@@ -112,20 +116,11 @@ export function page(log: Log, file: string, start: number | undefined) {
     deal: log.cover,
     internal: log.sheet.internal,
     header: log.header,
-    headings: Object.fromEntries(log.headings.map((cell) => [cell.col, cell.value])),
-    columns: log.columns,
-    rows: rowNumbers
-      .slice(0, 35)
-      .map((n) => [
-        n,
-        log.get("number", n),
-        log.get("question", n),
-        log.get("reference", n),
-        log.get("answer", n),
-        log.get("date", n),
-        log.get("status", n),
-      ]),
-    next: rowNumbers[35],
+    headings: Object.fromEntries([...log.headings.map((cell) => [cell.col, cell.value]), ...hidden]),
+    columns: log.all.columns,
+    repeated: Workbook.capital(Workbook.repeated(log)) || undefined,
+    rows: left.slice(0, 35).map(({ row, values, note }) => [row, ...values, ...(note ? [note] : [])]),
+    next: left[35]?.row,
   }
 }
 
@@ -407,7 +402,7 @@ export const Plugin = {
           input: Inspect,
           description:
             descriptions +
-            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date and status. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
+            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date, status and, if the row is unusual, a note. Text from a hidden row or column has a mark in front, such as [hidden row 3]. repeated names the question numbers that are used more than once. Tell the banker, and name such a question by its row and text too. Tell the banker about hidden rows and columns, cells that can't be read and rows without a text question, and count them separately. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)
@@ -440,7 +435,8 @@ export const Plugin = {
                 return response({
                   old: inArchive(input.candidate) || undefined,
                   sheets: sheets.map((s) => {
-                    const entries = Object.entries(s.cells).sort(
+                    const hidden = Object.keys(s.hidden).map((cell) => [cell, Workbook.marked(s, cell)] as const)
+                    const entries = [...Object.entries(s.cells), ...hidden].sort(
                       ([a], [b]) => parseInt(a.replace(/^\D+/, "")) - parseInt(b.replace(/^\D+/, "")),
                     )
                     return {
@@ -550,7 +546,7 @@ export const Plugin = {
           options: { codemode: false },
           input: Schema.Struct({ inspection: Schema.NonEmptyString, ...Workbook.Proposal.fields }),
           description:
-            "Prepare a private batch without saving. For a returned copy supply only inspection. The app matches every reply itself, asks the banker about the unclear ones and lists those it doesn't copy. For direct requests use edits at exact A1 cells or append questions. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change status only if instructed. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Questions don't need a Number or Status column, but you may offer to add one. If the sheet's headings have it under another name, tell the banker to choose it in Project Settings. If a column without a heading (null) could be it, ask the banker. If not, name its field in headings (raised is Date of Question, date is Response Date). Tell the banker what the notes and sources in the result say.",
+            "Prepare a private batch without saving. For a returned copy supply only inspection. The app matches every reply itself, asks the banker about the unclear ones and lists those it doesn't copy. For direct requests use edits at exact A1 cells or append questions. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change a filled question, answer, date or status only if the banker asks for it. An empty value clears the cell. The approval shows the old and the new value. A corrected or cleared answer keeps its date unless you change that too. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Questions don't need a Number or Status column, but you may offer to add one. If the sheet's headings have it under another name, tell the banker to choose it in Project Settings. If a column without a heading (null) could be it, ask the banker. If not, name its field in headings (raised is Date of Question, date is Response Date). Tell the banker what the notes and sources in the result say.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
@@ -583,6 +579,13 @@ export const Plugin = {
               current.set(call.sessionID, {
                 kind: "proposed",
                 proposal,
+                // Auto Accept can't answer for a new log, or for a filled cell that changes. A status changes all the time.
+                manual:
+                  logs.create ||
+                  batch.changes.some(
+                    ({ cell, before }) =>
+                      `${before}`.trim() !== "" && Workbook.split(cell).col !== logs.working.columns.status,
+                  ),
                 scope,
                 pins,
                 sheet: batch.sheet,
@@ -623,7 +626,7 @@ export const Plugin = {
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
-                  ...(target.create && { metadata: { required: true } }),
+                  ...(state.manual && { metadata: { required: true } }),
                   resources: [
                     target.file,
                     `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create from the standard template · Use as the Q&A log" : ""}`,
