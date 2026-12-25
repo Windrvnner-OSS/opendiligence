@@ -137,7 +137,11 @@ export const layer = (options?: Options) =>
           if (listening) return Effect.void
           listening = true
           return Effect.gen(function* () {
-            const updates = yield* watcher.subscribe({ path: input.file, type: "file" })
+            const updates = yield* watcher.subscribe({
+              path: input.file,
+              type: "file",
+              root: input.location.directory,
+            })
             yield* Stream.runForEach(updates, () => compare(true))
           }).pipe(
             Effect.catchCauseIf(
