@@ -59,6 +59,39 @@ it.live("returns ordered config entries for the requested directory", () =>
   }),
 )
 
+it.live("announces and names the instruction files being followed", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-instructions-")))
+    const global = path.join(tmp.path, "global")
+    const file = path.join(global, "AGENTS.md")
+    yield* Effect.promise(() => Bun.write(file, "Answer briefly"))
+    const server = yield* startServer(global)
+    const events = new URL("/api/event", server.base)
+    events.searchParams.set("types", "instruction-discovery.updated")
+    const stream = yield* Effect.promise(() => fetch(events, { headers: server.headers }))
+    const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader()
+    yield* Effect.addFinalizer(() => Effect.promise(() => reader.cancel()))
+    const followed = Effect.promise(() =>
+      fetch(new URL("/api/config", server.base), { headers: server.headers }).then((response) => response.json()),
+    ).pipe(
+      Effect.map(Schema.decodeUnknownSync(Schema.Array(Config.Entry))),
+      Effect.map((entries) =>
+        entries.flatMap((entry) => (entry.type === "directory" ? (entry.experimental?.instructions ?? []) : [])),
+      ),
+    )
+    // The first request starts the location. A plugin then finds the file in the background.
+    yield* followed
+    yield* Effect.promise(async () => {
+      for (let text = ""; !text.includes('"instruction-discovery.updated"'); ) {
+        const chunk = await reader.read()
+        if (chunk.done) throw new Error("The event stream ended without the update")
+        text += chunk.value
+      }
+    })
+    expect(yield* followed).toContain(file)
+  }),
+)
+
 it.live("updates the global shell without replacing unrelated JSONC", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-shells-")))
@@ -127,7 +160,10 @@ it.live("sets and clears the global mcp_apps flag without replacing unrelated JS
 
     expect((yield* patch(true)).status).toBe(204)
     expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).toContain("// keep this comment")
-    expect((yield* readConfigDoc(server, config))?.info.experimental).toMatchObject({ subagent_depth: 2, mcp_apps: true })
+    expect((yield* readConfigDoc(server, config))?.info.experimental).toMatchObject({
+      subagent_depth: 2,
+      mcp_apps: true,
+    })
 
     expect((yield* patch(false)).status).toBe(204)
     expect((yield* readConfigDoc(server, config))?.info.experimental?.mcp_apps).toBe(false)
