@@ -1,7 +1,7 @@
 export * as DiligenceSend from "./send.js"
 import { Zstd } from "#zstd"
 import type { LanguageModel } from "@opencode/ai/effect"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Result, Schema, SchemaIssue } from "effect"
 import { Integration } from "../integration.js"
 import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
@@ -21,7 +21,7 @@ const tool = Schema.Union([
 ])
 const absent = Schema.optionalKey(Schema.Never)
 const request = <S extends Schema.Decoder<unknown>>(tool: S) =>
-  Schema.decodeUnknownOption(
+  Schema.decodeUnknownResult(
     Schema.fromJsonString(
       Schema.Struct({
         model: Schema.optionalKey(Schema.String),
@@ -43,7 +43,7 @@ const north = request(
 
 // GenerateContent puts the model in the URL. Accept the native function declaration
 // format, rejecting hosted tools even when mixed into a local declaration group.
-const gemini = Schema.decodeUnknownOption(
+const gemini = Schema.decodeUnknownResult(
   Schema.fromJsonString(
     Schema.Struct({
       contents: Schema.Array(Schema.Unknown),
@@ -79,7 +79,7 @@ const gemini = Schema.decodeUnknownOption(
 )
 
 // Converse also puts the model in the URL. Its hosted tools are `systemTool` entries, which match neither shape.
-const converse = Schema.decodeUnknownOption(
+const converse = Schema.decodeUnknownResult(
   Schema.fromJsonString(
     Schema.Struct({
       messages: Schema.Array(Schema.Unknown),
@@ -99,13 +99,23 @@ const converse = Schema.decodeUnknownOption(
 
 type Catalog = { readonly info: Provider.Info; readonly models: readonly Model.Info[] } | undefined
 
-export function validBody(model: LanguageModel, body: string) {
-  if (model.api.name === "generate-content") return Option.isSome(gemini(body))
-  if (model.api.name === "converse") return Option.isSome(converse(body))
-  const request = Option.getOrUndefined(model.api.name === "cohere-north" ? north(body) : decode(body))
-  if (request && inPath(model)) return request.model === undefined || request.model === model.id
-  return request?.model === model.id
+export const refusal = "x-opendiligence-refusal"
+const format = SchemaIssue.makeFormatterStandardSchemaV1()
+
+const refused = (result: Result.Result<unknown, Schema.SchemaError>) =>
+  Result.isFailure(result) ? format(result.failure.issue).issues[0]?.path?.map(String).join(".") || "body" : undefined
+
+/** The part of a request that the check doesn't accept, by name only: its value can hold deal text. */
+export function refusedPart(model: LanguageModel, body: string) {
+  if (model.api.name === "generate-content") return refused(gemini(body))
+  if (model.api.name === "converse") return refused(converse(body))
+  const request = model.api.name === "cohere-north" ? north(body) : decode(body)
+  if (Result.isFailure(request)) return refused(request)
+  const named = request.success.model
+  if (named !== model.id && !(inPath(model) && named === undefined)) return "model"
 }
+
+export const validBody = (model: LanguageModel, body: string) => refusedPart(model, body) === undefined
 
 // Vertex serves partner models at `…/models/<model>:streamRawPredict`.
 const inPath = (model: LanguageModel) =>
@@ -238,8 +248,18 @@ export function guarded(
         : file
           ? await request.clone().arrayBuffer()
           : await request.clone().text()
-      if (typeof body === "string" && !validBody(model, body))
-        throw new Error("Choose a model available on the saved connection.")
+      const part = typeof body === "string" ? refusedPart(model, body) : undefined
+      // Every attempt would end the same way, and a thrown error counts as a network failure that is tried again.
+      if (part)
+        return Response.json(
+          {
+            error: {
+              message: `OpenDiligence stopped this request because of a part it doesn't allow: ${part}. Nothing was sent. Try another model. If that doesn't help, the app needs an update.`,
+            },
+          },
+          // The provider's own headers are filtered below, so only this refusal carries this one.
+          { status: 400, headers: { [refusal]: "true" } },
+        )
       const exchange = async (request: Request) => {
         login.throwIfAborted()
         const token = await read(authorized, request.signal)

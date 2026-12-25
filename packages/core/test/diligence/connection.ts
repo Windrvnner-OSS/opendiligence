@@ -1652,10 +1652,21 @@ it.live("sidecar connection: " + scenario, () =>
         )
       const local = { functionDeclarations: [{ name: "read" }] }
       const count = sent.length
-      expect((yield* send(endpoint, { ...local, googleSearch: {} }).pipe(Effect.result))._tag).toBe("Failure")
-      expect((yield* send(endpoint, { functionDeclarations: [{ name: "shell" }] }).pipe(Effect.result))._tag).toBe(
-        "Failure",
-      )
+      const search = yield* send(endpoint, { ...local, googleSearch: {} })
+      expect(search.status).toBe(400)
+      expect(yield* Effect.promise(() => search.text())).toContain("tools.0.googleSearch")
+      expect((yield* send(endpoint, { functionDeclarations: [{ name: "shell" }] })).status).toBe(400)
+      // The refusal names an unknown part without its value, and isn't tried again.
+      const unknown = yield* ai
+        .generate({
+          model: resolved.model,
+          http: { fetch: resolved.fetch, body: { store: "secret value" } },
+          prompt: "Reply OK",
+        })
+        .pipe(Effect.provide(AI.layer), Effect.flip)
+      expect(unknown.isRetryable).toBeFalse()
+      expect(unknown.message).toContain("a part it doesn't allow: store. Nothing was sent.")
+      expect(JSON.stringify(unknown)).not.toContain("secret value")
       expect((yield* send(endpoint.replace(gemini, "other"), local).pipe(Effect.result))._tag).toBe("Failure")
       expect((yield* send(endpoint.replace(google, gateway), local).pipe(Effect.result))._tag).toBe("Failure")
       expect(sent).toHaveLength(count)
@@ -1839,8 +1850,8 @@ it.live("sidecar connection: " + scenario, () =>
       expect(JSON.parse(json).model).toBe("gpt-5.5")
       const altered = yield* Effect.tryPromise(() =>
         resolved.fetch!(url, { method: "POST", headers: post.headers, body: zstdCompressSync('{"model":"other"}') }),
-      ).pipe(Effect.result)
-      expect(altered._tag).toBe("Failure")
+      )
+      expect(altered.status).toBe(400)
       expect(sent.filter((r) => r.method === "POST")).toHaveLength(1)
       yield* credentials.remove(saved.credentialID)
       const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID })
@@ -2544,6 +2555,24 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* SubagentTool.resolveModelRef(models, "cohere-north/Team/Trial:V2")).id).toBe(entered.id)
       const session = yield* sessions.create({ location, model: (yield* resolver.resolveModel(entered)).ref })
       expect(yield* (yield* SessionContext.Service).selectTitle(session)).toBeDefined()
+      // North's own errors are replaced, but the app's refusal says what it stopped.
+      const resolved = yield* resolver.resolveModel(entered)
+      const count = sent.length
+      const stopped = yield* ai
+        .generate({
+          model: resolved.model,
+          http: { fetch: resolved.fetch },
+          prompt: "Reply OK",
+          tools: [
+            new ToolDefinition({ name: "unknown_tool", description: "Unknown", inputSchema: { type: "object" } }),
+          ],
+        })
+        .pipe(Effect.provide(AI.layer), Effect.flip)
+      expect(stopped.isRetryable).toBeFalse()
+      expect(stopped.message).toContain(
+        "OpenDiligence stopped this request because of a part it doesn't allow: tools.0",
+      )
+      expect(sent).toHaveLength(count)
       // A second ID from Settings: a blank reply is refused, an explicit retry adds it.
       const add = (model: string) => integrations.connection.addModel({ integrationID: north, model })
       blankReply = true
@@ -2696,8 +2725,9 @@ it.live("sidecar connection: " + scenario, () =>
           headers: { authorization: "Bearer fixture-key" },
           body: JSON.stringify({ model: resolved.model.id, tools: [tool] }),
         }),
-      ).pipe(Effect.result)
-      expect(result._tag).toBe("Failure")
+      )
+      expect(result.status).toBe(400)
+      expect(yield* Effect.promise(() => result.text())).toContain("Nothing was sent")
     }
     expect(sent).toHaveLength(beforeTools)
     const rejected = yield* Effect.promise(() =>
@@ -2713,12 +2743,10 @@ it.live("sidecar connection: " + scenario, () =>
     })
     const altered = { ...choices[0], settings: { baseURL: "https://elsewhere.example" } }
     expect((yield* resolver.resolveModel(altered).pipe(Effect.result))._tag).toBe("Failure")
-    for (const bad of [
-      send(resolved, url + "/other"),
-      send(resolved, url, "alternate"),
-      send(resolved, url, "fixture-key", choices[1].id),
-    ])
+    for (const bad of [send(resolved, url + "/other"), send(resolved, url, "alternate")])
       expect((yield* bad.pipe(Effect.result))._tag).toBe("Failure")
+    // `posts` below shows that this wasn't sent.
+    expect((yield* send(resolved, url, "fixture-key", choices[1].id)).status).toBe(400)
     expect((yield* send(resolved, url, "fixture-key", resolved.model.id, true).pipe(Effect.result))._tag).toBe(
       "Failure",
     )

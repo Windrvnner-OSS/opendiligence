@@ -12,6 +12,7 @@ import {
 import { Effect, Option, Schedule, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { Installation } from "../../diligence/installation.js"
+import { DiligenceSend } from "../../diligence/send.js"
 import { send } from "./cohere-north-auth.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
@@ -236,6 +237,8 @@ const chat = Effect.fn("North.chat")(function* (
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
         return failed(Installation.unreachable(cause.reason.cause, uncertain).message)
       if (!status || !(cause instanceof AIError)) return failed("North Chat delivery is uncertain.")
+      // The app's own refusal, written for the user. Nothing was sent.
+      if (error.response?.headers[DiligenceSend.refusal]) return cause
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const failure = Option.getOrUndefined(decodeFailure(cause.reason.body))
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
