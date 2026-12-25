@@ -1,5 +1,6 @@
 export * as DealChanges from "./changes.js"
 
+import type { Dirent } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Project } from "@opencode/schema/project"
@@ -44,7 +45,7 @@ export const inventory = Effect.fn("DealChanges.inventory")(function* (kv: KV.In
 })
 
 // Folder contents from the last scan, keyed by selected path, with the folder's own times.
-type Listings = Map<string, { stamp: string; names: readonly string[] }>
+type Listings = Map<string, { stamp: string; names: readonly string[]; archives: readonly string[] }>
 
 // Only metadata goes into the deal's local inventory. Directory traversal never follows links.
 // With `reuse`, a folder whose own times are unchanged since the last scan is not listed again,
@@ -66,10 +67,11 @@ async function scan(scope: Diligence.Scope, signal: AbortSignal, listings: Listi
         visited.add(item.file)
         const stamp = `${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`
         const cached = listings.get(item.file)
-        const names = reuse && cached?.stamp === stamp ? cached.names : await list(absolute)
-        if (!names) return
-        listings.set(item.file, { stamp, names })
-        for (const name of names) pending.push({ file: item.file + "/" + name, absolute: path.join(absolute, name) })
+        const listing = reuse && cached?.stamp === stamp ? cached : await list(absolute)
+        if (!listing) return
+        listings.set(item.file, { ...listing, stamp })
+        for (const name of listing.names)
+          pending.push({ file: item.file + "/" + name, absolute: path.join(absolute, name) })
       }),
     )
   }
@@ -79,12 +81,37 @@ async function scan(scope: Diligence.Scope, signal: AbortSignal, listings: Listi
 
 async function list(absolute: string) {
   const children = await fs.readdir(absolute, { withFileTypes: true }).catch(() => undefined)
-  return children
-    ?.filter(
-      (child) =>
-        (child.isFile() && !isScratchFile(child.name)) || (child.isDirectory() && !isArchiveFolder(child.name)),
+  if (!children) return
+  const names = (keep: (child: Dirent) => boolean) => children.filter(keep).map((child) => child.name)
+  return {
+    names: names((child) =>
+      child.isDirectory() ? !isArchiveFolder(child.name) : child.isFile() && !isScratchFile(child.name),
+    ),
+    archives: names((child) => child.isDirectory() && isArchiveFolder(child.name)),
+  }
+}
+
+/** How many documents each Archive folder has. None for a folder that can't be read whole. */
+export async function count(scope: Diligence.Scope, archives: readonly string[], signal: AbortSignal) {
+  const files = async (absolute: string): Promise<number> => {
+    signal.throwIfAborted()
+    const children = await fs.readdir(absolute, { withFileTypes: true })
+    const folders = children.filter((child) => child.isDirectory())
+    const inside = await Promise.all(folders.map((child) => files(path.join(absolute, child.name))))
+    return inside.reduce(
+      (total, count) => total + count,
+      children.filter((child) => child.isFile() && !isScratchFile(child.name)).length,
     )
-    .map((child) => child.name)
+  }
+  const counts = await Promise.all(
+    archives.map((folder) =>
+      Diligence.resolveRead(scope, folder)
+        .then(files)
+        .catch(() => undefined),
+    ),
+  )
+  // An empty folder has nothing that was left out.
+  return new Map(archives.map((folder, index) => [folder, counts[index]] as const).filter(([, count]) => count !== 0))
 }
 
 function selected(selection: Pick<Diligence.Scope, "files" | "folders">, file: string) {
@@ -177,13 +204,15 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
         const scope = { ...current, folders }
         yield* subscribe(scope)
         const old = yield* inventory(kv, project)
-        if (!old && !files.length && !folders.length) return []
+        const none = { entries: [], archives: current.folders.filter(isArchiveFolder) }
+        if (!old && !files.length && !folders.length) return none
         const seen = yield* Effect.promise((signal) => scan(scope, signal, listings, reuse))
         const entries = compare(old, scope, seen, yield* Clock.currentTimeMillis)
         const next = { files, folders, entries }
-        if (!isDeepStrictEqual(current, yield* Diligence.current(db, project.id, project.directory))) return []
+        if (!isDeepStrictEqual(current, yield* Diligence.current(db, project.id, project.directory))) return none
         if (!isDeepStrictEqual(old, next)) yield* kv.set(key(project), next)
-        return entries
+        const inside = [...listings].flatMap(([folder, { archives }]) => archives.map((name) => folder + "/" + name))
+        return { entries, archives: [...none.archives, ...inside] }
       }),
     )
 

@@ -124,6 +124,8 @@ export const read = Effect.fn("ReadTool.read")(function* (
   input: AbsolutePath,
   resource: string,
   page: PageInput = {},
+  // Up to this many bytes, a text file is returned whole instead of as a page.
+  whole = 0,
 ) {
   const virtual = resource.startsWith("skill://")
   const first = yield* files.read(input, { offset: 0, length: FIRST_CHUNK }).pipe(
@@ -157,14 +159,15 @@ export const read = Effect.fn("ReadTool.read")(function* (
     }
   }
 
-  const paged = first.info.size > MAX_READ_BYTES || isExcerpt(page)
+  const paged = first.info.size > Math.max(MAX_READ_BYTES, whole) || isExcerpt(page)
   if (!paged) {
-    if (first.bytes.includes(0)) return yield* new BinaryFileError({ resource })
-    const content = new TextDecoder().decode(first.bytes)
+    const { bytes } = first.bytes.length < first.info.size ? yield* readFile(files, input, resource) : first
+    if (bytes.includes(0)) return yield* new BinaryFileError({ resource })
+    const content = new TextDecoder().decode(bytes)
     const lines = content.split("\n")
     // A final separator ends the last physical line; keep it in whole-file content.
     const count = lines.at(-1) === "" ? lines.length - 1 : lines.length
-    if (count <= MAX_READ_LINES && Buffer.byteLength(content) <= MAX_READ_BYTES)
+    if (whole || (count <= MAX_READ_LINES && Buffer.byteLength(content) <= MAX_READ_BYTES))
       return { type: "text" as const, content, offset: 1, lineCount: count }
   }
 

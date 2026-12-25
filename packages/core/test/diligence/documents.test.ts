@@ -83,9 +83,9 @@ function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
 
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
 // fixture.
-// Cells with s="1" take the first of the number formats, and so on.
+// Cells with s="1" take the first of the number formats, and so on. A name without rows is a chart sheet.
 function workbook(
-  sheets: ReadonlyArray<readonly [string, string]>,
+  sheets: ReadonlyArray<readonly [string, string?]>,
   names = "",
   calculation = "",
   formats: readonly string[] = [],
@@ -94,11 +94,12 @@ function workbook(
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
   const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
   const type = "application/vnd.openxmlformats-officedocument.spreadsheetml"
-  const each = (part: (index: number, name: string) => string) => sheets.map(([name], i) => part(i + 1, name)).join("")
+  const each = (part: (index: number, name: string, kind: string) => string) =>
+    sheets.map(([name, rows], i) => part(i + 1, name, rows === undefined ? "chartsheet" : "worksheet")).join("")
   return zip([
     [
       "[Content_Types].xml",
-      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${each((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${type}.worksheet+xml"/>`)}</Types>`,
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${each((i, _, kind) => `<Override PartName="/xl/${kind}s/sheet${i}.xml" ContentType="${type}.${kind}+xml"/>`)}</Types>`,
     ],
     [
       "_rels/.rels",
@@ -110,18 +111,19 @@ function workbook(
     ],
     [
       "xl/_rels/workbook.xml.rels",
-      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}<Relationship Id="rId0" Type="${office}/styles" Target="styles.xml"/></Relationships>`,
+      `<Relationships xmlns="${relationships}">${each((i, _, kind) => `<Relationship Id="rId${i}" Type="${office}/${kind}" Target="${kind}s/sheet${i}.xml"/>`)}<Relationship Id="rId0" Type="${office}/styles" Target="styles.xml"/></Relationships>`,
     ],
     [
       "xl/styles.xml",
       `<styleSheet xmlns="${main}"><numFmts>${formats.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join("")}</numFmts><cellXfs><xf/>${formats.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join("")}</cellXfs></styleSheet>`,
     ],
-    ...sheets.map(
-      ([, rows], i) =>
-        [
-          `xl/worksheets/sheet${i + 1}.xml`,
-          `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
-        ] as const,
+    ...sheets.map(([, rows], i) =>
+      rows === undefined
+        ? ([`xl/chartsheets/sheet${i + 1}.xml`, `<chartsheet xmlns="${main}"/>`] as const)
+        : ([
+            `xl/worksheets/sheet${i + 1}.xml`,
+            `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
+          ] as const),
     ),
   ])
 }
@@ -391,7 +393,7 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
 )
 
 // Stands in for an Office engine that takes long: each run waits for `release`.
-const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42") {
+const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42", warnings: string[] = []) {
   const proc = yield* AppProcess.Service
   const release = yield* Deferred.make<void>()
   const state = { runs: 0 }
@@ -402,7 +404,7 @@ const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42") {
       return {
         command: "engine",
         exitCode: 0,
-        stdout: Buffer.from(JSON.stringify([[["Model!A1", value]], [], dated])),
+        stdout: Buffer.from(JSON.stringify([[["Model!A1", value]], warnings, dated])),
         stderr: Buffer.alloc(0),
         stdoutTruncated: false,
         stderrTruncated: false,
@@ -428,6 +430,21 @@ it.live("finishes and keeps a slow workbook after the search that started it giv
       expect((yield* Fiber.join(next)).lines).toEqual([["Model!A1", "42"]])
       expect((yield* extract).lines).toEqual([["Model!A1", "42"]])
       expect(engine.state.runs).toBe(1)
+    }),
+  ),
+)
+
+it.live("names everything that could not be read in a document, however much", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const warnings = Array.from({ length: 12 }, (_, index) => `Sheet${index + 1}: Not supported`)
+      const engine = yield* slowEngine(false, "42", warnings)
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/model.xlsx")
+      yield* files.write(file, new Uint8Array([1]))
+      yield* engine.release
+      const doc = yield* Documents.extract(engine.proc, files, file, "model.xlsx")
+      expect(doc.notice).toBe(`Partial review of model.xlsx: ${warnings.join(", ")}`)
     }),
   ),
 )
@@ -911,6 +928,19 @@ it.live("recognizes Office files it cannot read and refuses them clearly", () =>
   }),
 )
 
+office("names every sheet it can't read exactly, and gives one reason once", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/charts.xlsx")
+    const charts = ["Paragraph 01", "Paragraph 02", "Chart 3"]
+    const rows = '<row r="1"><c r="A1"><v>1</v></c></row>'
+    yield* files.write(file, workbook([["Model", rows], ...charts.map((name) => [name] as const)]))
+    const doc = yield* Documents.extract(proc, files, file, "charts.xlsx")
+    expect(doc.notice?.split(charts.join(", "))).toHaveLength(2)
+  }),
+)
+
 it.live("says when a workbook's format is too old to read", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -1257,6 +1287,25 @@ office("names every sheet of a binary workbook it could not read, however many",
     ])
     expect(doc.notice).toStartWith(
       "Partial review of lost-sheets.xlsb: Sheets that could not be read, or only in part: Assumptions, P&L, Balance Sheet, Cash Flow, Debt, DCF, LBO, Comps, Returns, Sensitivities",
+    )
+  }),
+)
+
+office("names every place in a Word document it could not read, with neighbours together", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/contract.docx")
+    const missing =
+      '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF a</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+    const lost = new Set([1, 3, 4, 5, 6, 8, 10, 12, 13])
+    const body = Array.from({ length: 14 }, (_, index) =>
+      lost.has(index + 1) ? missing : `<w:p><w:r><w:t>Clause</w:t></w:r></w:p>`,
+    )
+    yield* files.write(file, word(body.join(""), []))
+    const doc = yield* Documents.extract(proc, files, file, "contract.docx")
+    expect(doc.notice).toBe(
+      "Partial review of contract.docx: Cross-references or other fields without saved text: Paragraph 1, 3–6, 8, 10, 12–13",
     )
   }),
 )
