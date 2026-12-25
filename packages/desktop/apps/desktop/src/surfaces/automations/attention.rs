@@ -85,6 +85,9 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
         }
         _ => return,
     };
+    if matches!(event, Event::Ended) {
+        answered(s, session);
+    }
     if !matches!(event, Event::Enqueued(_)) && !s.kernel.slots.untracked(&AUTOMATIONS).runs.contains_key(session) {
         return;
     }
@@ -94,6 +97,29 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
     if matches!(work, Work::Queued(queued) if queued.is_empty()) {
         runs.remove(session);
     }
+}
+
+/// The list can be half a minute old, so what it says about `session` ends with the run.
+fn answered(s: &mut App, session: &str) {
+    let server = crate::servers::runtime::active(s).clone();
+    let stale = |row: &AutomationInfo| {
+        row.replying && matches!(&row.action, AutomationAction::Prompt { to: AutomationTarget::Session(id), .. } if id == session)
+    };
+    if !s.kernel.slots.untracked(&AUTOMATIONS).servers.get(&server).is_some_and(|srv| srv.rows.iter().any(stale)) {
+        return;
+    }
+    if let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&server) {
+        srv.rows.iter_mut().filter(|row| stale(row)).for_each(|row| row.replying = false);
+    }
+}
+
+/// Events were missed, so a run may have ended unseen: the server's list says which chats still answer one.
+pub fn resync(s: &mut App) {
+    if !s.kernel.slots.untracked(&AUTOMATIONS).runs.is_empty() {
+        s.kernel.slots.get_mut(&AUTOMATIONS).runs.clear();
+    }
+    let server = crate::servers::runtime::active(s).clone();
+    super::source::invalidate_commands(s, &server, None, true);
 }
 
 /// The automation that `session`, or the chat it belongs to, is running for. A run that began before the app saw its
