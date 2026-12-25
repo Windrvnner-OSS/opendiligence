@@ -7,7 +7,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 ## What's new
 
 - **Recalculate a model.** Ask what happens when inputs of an Excel model change. The app recalculates the model in memory with the model's own formulas, after comparing its results with the ones Excel saved. Your file isn't changed. This is new and has not been tried in a chat with a live AI provider yet.
-- **Web access.** The assistant can open web pages and show web pictures in its replies, if you turn this on for a project in **Project Settings → Web access**. It is off by default. It can't search the web. Each site sees the full address, which can contain details from your documents. Only the first part of a long page is read, up to 50 KB or 2,000 lines.
+- **Web access.** The assistant can open web pages and show web pictures in its replies, if you turn this on for a project in **Project Settings → Web access**. It is off by default. It can't search the web. Each site sees the full address, which can contain details from your documents.
 - **Large deals.** A search covers every selected file and shows how far it is. The app reads documents in the background and keeps their text on your computer, so later searches are faster. Removing the deal deletes that text.
 - **Better matches.** A search ignores capitals and treats straight and curly quotes, dashes and spaces alike. A match in a workbook shows its whole row.
 - **Word files.** Clause numbers, cross-references, table rows, text boxes and tracked changes are now read.
