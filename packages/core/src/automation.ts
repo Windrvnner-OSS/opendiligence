@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, desc, eq, gt, isNotNull, isNull, lte, min, or, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, isNotNull, isNull, like, lte, min, or, type SQL } from "drizzle-orm"
 import {
   absurd,
   Cause,
@@ -415,14 +415,14 @@ const layer = Layer.effect(
                 : Effect.succeed(undefined),
             ),
           )
-      const idle =
-        message &&
-        (yield* find(
-          message.sessionID,
+      const idleAfter = (at: { sessionID: SessionSchema.ID; seq: number }) =>
+        find(
+          at.sessionID,
           asc(SessionMessageTable.seq),
           eq(SessionMessageTable.type, "idle"),
-          gt(SessionMessageTable.seq, message.seq),
-        ))
+          gt(SessionMessageTable.seq, at.seq),
+        )
+      const idle = message && (yield* idleAfter(message))
       if (idle?.type === "idle")
         return idle.outcome === "failed" && (lastOutcome === "fired" || lastOutcome === "late")
           ? { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
@@ -439,9 +439,22 @@ const layer = Layer.effect(
       const sessionID = message?.sessionID ?? waiting?.sessionID
       if (!sessionID) return shown
       const latest = yield* find(sessionID, desc(SessionMessageTable.seq))
+      // The chat may still answer the run before the waiting one, or something else.
+      const earlier = message
+        ? undefined
+        : yield* db
+            .select({ sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
+            .from(SessionMessageTable)
+            .where(
+              and(eq(SessionMessageTable.session_id, sessionID), like(SessionMessageTable.id, `msg_${record.id}_%`)),
+            )
+            .orderBy(desc(SessionMessageTable.seq))
+            .get()
+            .pipe(Effect.orDie)
+      const replying = message !== undefined || (earlier !== undefined && !(yield* idleAfter(earlier)))
       return {
         ...shown,
-        replyingSessionID: sessionID,
+        ...(replying && { replyingSessionID: sessionID }),
         problem:
           shown.problem ?? (latest?.type === "assistant" && latest.retry ? ("provider-retrying" as const) : undefined),
       }

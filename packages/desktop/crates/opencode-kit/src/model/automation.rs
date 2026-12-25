@@ -131,7 +131,7 @@ pub struct AutomationInfo {
     pub last_output: Option<String>,
     /// True while a shell command or code run is in progress on the server (`opencode#68521`).
     pub running: bool,
-    /// The chat that still has to answer the last prompt run's message.
+    /// The chat that is answering a prompt run.
     pub replying_session_id: Option<String>,
     pub problem: Option<AutomationProblem>,
     pub time: AutomationTime,
