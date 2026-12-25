@@ -68,7 +68,7 @@ const begin = (qa: { file: string; sheet: string; create: boolean } | null) =>
       slug: "create",
       version: "test",
     })
-    yield* Diligence.bind(db, sessionID, project.id, project.canonical)
+    yield* Diligence.bind(db, sessionID)
     const scope = yield* Diligence.check(db, sessionID)
     const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file, true))).pin]
     const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from("approved")))
