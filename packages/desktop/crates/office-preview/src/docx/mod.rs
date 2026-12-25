@@ -7,6 +7,7 @@ mod fonts;
 mod images;
 mod paint;
 mod scene;
+mod tabs;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -52,9 +53,13 @@ impl Docx {
         let pictures = charts::as_pictures(&bytes).unwrap_or_default();
         let file = &bytes;
         let bytes = pictures.as_deref().unwrap_or(file);
-        let mut request = layout_request(bytes)?;
         let engine = EngineSession::new(0x0056_454c_4c4f);
         seed_from_docx(engine.doc(), bytes).map_err(anyhow::Error::msg)?;
+        let package = package(bytes)?;
+        tabs::set_stops(engine.doc(), &package)?;
+        let mut request = region_layout_request(&package, 24.0);
+        request["measurement"] = measurement(&package);
+        drop(package);
         let requirements: Value = serde_json::from_str(&engine.layout_font_requirements_json(&request.to_string()).map_err(anyhow::Error::msg)?)?;
         let wants_cjk = requirements.as_array().into_iter().flatten().flat_map(|r| r["scripts"].as_array().into_iter().flatten()).any(|s| s.as_str().is_some_and(cjk_requested));
         struct MeasureFontsGuard;
@@ -228,13 +233,10 @@ fn for_each_page(engine: &EngineSession, font_chains: &BTreeMap<String, Vec<u32>
 }
 
 /// What BetterOffice needs to know to lay out the document: its sections, notes, styles, theme and settings.
-fn layout_request(bytes: &[u8]) -> Result<Value> {
+fn package(bytes: &[u8]) -> Result<Value> {
     let mut package = parse_docx_s9_wire(bytes, S9ParseOptions::default())?.document.package;
-    // These can be large, and the request doesn't need them.
+    // These can be large, and the layout reads them from the document.
     package.document.content.clear();
     package.media_entries.clear();
-    let package = serde_json::to_value(package)?;
-    let mut request = region_layout_request(&package, 24.0);
-    request["measurement"] = measurement(&package);
-    Ok(request)
+    Ok(serde_json::to_value(package)?)
 }
