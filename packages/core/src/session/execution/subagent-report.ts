@@ -25,7 +25,6 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly current?: (id: SessionSchema.ID) => Effect.Effect<boolean>
   readonly store: Pick<
     SessionStore.Interface,
     "get" | "lastAssistantAfter" | "turnFinalAssistantsAfter" | "release"
@@ -166,7 +165,6 @@ export const make = (deps: Deps) => {
   })
 
   const hasInactiveWorkerAncestor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-    if (deps.current && !(yield* deps.current(sessionID))) return true
     const seen = new Set<SessionSchema.ID>()
     let current: SessionSchema.ID | undefined = sessionID
     while (current !== undefined && !seen.has(current)) {
@@ -189,7 +187,6 @@ export const make = (deps: Deps) => {
     if (
       !(yield* deps.store.get(parentID)) ||
       CodeModeAgents.isStopping(report.recovery.childSessionID) ||
-      (deps.current && !(yield* deps.current(report.recovery.childSessionID))) ||
       (yield* hasInactiveWorkerAncestor(parentID))
     ) {
       yield* deps.jobs.completeBackground(report.notificationID)

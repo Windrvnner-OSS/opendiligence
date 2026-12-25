@@ -184,7 +184,7 @@ export type Note =
 export const unavailable = (file: string): Note => ({
   kind: "unread",
   file,
-  text: "It changed or became unavailable.",
+  text: "It changed, became unavailable or was removed from the deal.",
 })
 
 // Nearly every deal has these. Any other warning means that a search can miss text.

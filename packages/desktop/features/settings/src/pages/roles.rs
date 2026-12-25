@@ -54,12 +54,16 @@ impl BuiltinSubagent {
     pub fn title(self) -> &'static str {
         match self {
             Self::General => t!("settings.roles.subagent.general.title"),
+            // The installed app's name for this agent.
+            Self::Explore if cfg!(not(target_arch = "wasm32")) => "Research",
             Self::Explore => t!("settings.roles.subagent.explore.title"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::General if cfg!(not(target_arch = "wasm32")) => "Model used by helpers that investigate a deal question",
+            Self::Explore if cfg!(not(target_arch = "wasm32")) => "Model used by helpers that locate documents and trace sources",
             Self::General => t!("settings.roles.subagent.general.description"),
             Self::Explore => t!("settings.roles.subagent.explore.description"),
         }
@@ -577,10 +581,6 @@ pub(super) fn installed(s: &dyn SettingsHost) -> bool {
 
 /// Settings > Roles (`SettingsRoles`, `roles.tsx`): subagents section + background tasks section.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    if installed(s) {
-        let header = super::header(p, t!("settings.roles.title"), "Choose the model in each chat. This installation does not use role defaults.");
-        return page_with(p, "settings-roles-page", header, col(), true);
-    }
     let server = &s.settings_pages().server.key;
     let subagents = s.settings_pages().roles.subagents(server);
     let mut body = col().key("settings-roles").w_full().gap(32.0);
