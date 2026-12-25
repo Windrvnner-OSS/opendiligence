@@ -405,7 +405,7 @@ mod dialog {
             if has_data { " unless you tick the box below" } else { "" },
         ));
         let verification = wide(
-            "Also delete all my data: chats, saved document text, the app's own copies of Q&A logs, settings and login, including those of earlier installations. Deal folders and the Q&A logs in them stay.",
+            "Also delete all my data: chats, saved document text, the app's own copies of Q&A logs, settings, login and your own instructions (AGENTS.md), including those of earlier installations. Deal folders and the Q&A logs in them stay.",
         );
         let label = wide("Uninstall");
         let buttons = [TASKDIALOG_BUTTON { nButtonID: UNINSTALL, pszButtonText: label.as_ptr() }];
