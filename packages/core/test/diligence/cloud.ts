@@ -429,6 +429,25 @@ it.live(name, () =>
     expect(scenario.urls[0].startsWith(saved.baseURL) || scenario.urls[1].startsWith(saved.baseURL)).toBeTrue()
     expect(yield* credentials.all()).toHaveLength(1)
 
+    // Models this sign-in can't use are named, with the reason, both in Settings and when one is added by hand.
+    const notice = integrations
+      .get(providerID)
+      .pipe(Effect.map((info) => (info?.metadata?.installation as { modelList?: string } | undefined)?.modelList))
+    if (name === "vertex-key") {
+      const text = yield* eventually(notice, (text) => text !== undefined)
+      expect(text).toContain("need a Google sign-in")
+      expect(text).toContain("Claude")
+      expect(text).not.toContain("couldn't be loaded")
+      const count = sent.length
+      const refused = yield* integrations.connection
+        .addModel({ integrationID: providerID, model: "claude-opus-5@default" })
+        .pipe(Effect.flip)
+      expect(refused.message).toContain("needs a Google sign-in")
+      expect(sent).toHaveLength(count)
+    }
+    if (name === "vertex-adc")
+      expect(yield* eventually(notice, (text) => text !== undefined)).toContain("not from europe-west4")
+
     const tools = [
       ToolDefinition.make({ name: "read", description: "Read a selected file", inputSchema: { type: "object" } }),
     ]

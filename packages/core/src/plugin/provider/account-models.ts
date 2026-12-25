@@ -31,6 +31,35 @@ import { ProviderRefresh } from "./refresh.js"
 const compatible = "@opencode/ai/providers/openai-compatible"
 const custom = "custom"
 const Ids = Schema.Array(Schema.String)
+
+const keyOnVertex = (saved: Installation.Connection) => saved.providerID === "google-vertex" && saved.method === "key"
+
+const keyNeedsSignIn = "These models need a Google sign-in and can't be used with an API key"
+
+/** Names the chat models an account's sign-in can't use, and why. */
+function leftOut(
+  item: DiligenceAccount.CatalogItem,
+  saved: Installation.Connection,
+  found: ReadonlyMap<string, string>,
+  errors: ReadonlyMap<string, Error>,
+) {
+  const missing = item.models.filter((model) => model.enabled && Model.isChat(model) && !found.has(model.id))
+  const reasons = Map.groupBy(missing, (model) => {
+    const error = errors.get(model.id)
+    if (keyOnVertex(saved) && (!error || error instanceof ModelResolver.ModelConfigurationError)) return keyNeedsSignIn
+    if (error) return `These models couldn't be loaded (${error.message})`
+    if (saved.account?.location)
+      return `Google serves these models only from other locations, not from ${saved.account.location}`
+    return "These models need account details that this sign-in doesn't have"
+  })
+  const lines = Array.from(
+    reasons,
+    ([reason, models]) => `${reason}: ${[...new Set(models.map((model) => model.name))].join(", ")}.`,
+  )
+  if (reasons.has(keyNeedsSignIn))
+    lines.push("To use the models that need a Google sign-in, reinstall OpenDiligence and choose that sign-in.")
+  return lines.join(" ")
+}
 const customName = "Custom provider (OpenAI-compatible)"
 
 function selected() {
@@ -54,8 +83,9 @@ export const AccountModelsPlugin = define({
       credential: Credential.Key | Credential.External,
       model: string,
       candidate?: Installation.Connection,
-    ) =>
-      Effect.gen(function* () {
+    ) => {
+      let sent = false
+      return Effect.gen(function* () {
         const baseURL = candidate?.baseURL
         if (!baseURL) return yield* Effect.fail(new Error(Installation.restore))
         const bundled = catalog?.get(provider)
@@ -84,7 +114,6 @@ export const AccountModelsPlugin = define({
           candidate.account ? (language.api.baseURL ?? address) : address,
           language,
         )
-        let sent = false
         const fetch: typeof globalThis.fetch = Object.assign(
           async (input: Request | URL | string, init?: RequestInit) => {
             const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
@@ -129,6 +158,13 @@ export const AccountModelsPlugin = define({
         Effect.mapError((error) => {
           const reason = error instanceof AIError ? error.reason : undefined
           const status = reason?.http?.status
+          if (!sent && candidate) {
+            if (keyOnVertex(candidate) && catalog?.get(provider)?.models.some((m) => (m.modelID ?? m.id) === model))
+              return new Error(`${model} needs a Google sign-in and can't be used with an API key. Nothing was sent.`)
+            return new Error(
+              `OpenDiligence can't use ${model} on this connection. Nothing was sent.${reason ? "" : ` ${error.message}`}`.trim(),
+            )
+          }
           if (credential.type === "external" && (reason?._tag === "Authentication" || status === 401))
             return new Error(Installation.credentialRecovery({ method: "external" }))
           if (status === 401) return new Error("Authentication failed. Check your API key and reconnect.")
@@ -143,6 +179,7 @@ export const AccountModelsPlugin = define({
           return new Error(`${model} did not return a complete reply. Check the model ID and try again.`)
         }),
       )
+    }
     if (catalog) {
       yield* ctx.integration.transform((editor) => {
         editor.update(custom, (item) => {
@@ -253,11 +290,23 @@ export const AccountModelsPlugin = define({
           const saved = Installation.current()?.connection
           const item = saved?.account && catalog?.get(integrationID)
           if (saved && item) {
-            const found = yield* ModelResolver.accountModels(DiligenceAccount.fill(item, saved), credential)
+            const errors = new Map<string, Error>()
+            const found = yield* ModelResolver.accountModels(
+              DiligenceAccount.fill(item, saved),
+              credential,
+              (models, error) => models.forEach((model) => errors.set(model.id, error)),
+            )
+            const message = leftOut(item, saved, found, errors)
+            if (message) yield* Effect.logWarning(message)
             const ids = new Set(
               item.models.flatMap((model) => (found.has(model.id) ? [model.modelID ?? model.id] : [])),
             )
-            return { connection, value: { connection, ids, manual: yield* ManualModels.list(kv) }, poll: false }
+            return {
+              connection,
+              value: { connection, ids, manual: yield* ManualModels.list(kv) },
+              poll: false,
+              failure: message ? { message, retry: false, partial: true } : undefined,
+            }
           }
           if (credential?.type !== "key") return { connection, value: undefined }
           const listed = yield* cache

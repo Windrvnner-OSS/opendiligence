@@ -5,8 +5,11 @@ import { Effect, Option, Result, Schema } from "effect"
 import type { KV } from "../kv.js"
 import { Installation } from "./installation.js"
 
-/** Why the list couldn't be refreshed. After an outage the app asks again sooner than usual. */
-export type Failure = { readonly message: string; readonly retry: boolean }
+/**
+ * Why the list couldn't be refreshed. After an outage the app asks again sooner than usual. `partial` says that the list
+ * is current, but lacks the models the message names.
+ */
+export type Failure = { readonly message: string; readonly retry: boolean; readonly partial?: boolean }
 
 /** The provider refused the login, so what it listed before may no longer be allowed. */
 export const refused = (error: Error) => "status" in error && (error.status === 401 || error.status === 403)
@@ -53,9 +56,10 @@ export const current = () => problem
 
 /** Returns whether the reason changed. */
 export function report(failure: Failure | undefined) {
-  const next =
-    failure &&
-    `The current model list couldn't be loaded. ${failure.message}${failure.retry ? " OpenDiligence tries again every minute." : ""}`
+  const next = failure?.partial
+    ? failure.message
+    : failure &&
+      `The current model list couldn't be loaded. ${failure.message}${failure.retry ? " OpenDiligence tries again every minute." : ""}`
   if (next === problem) return false
   problem = next
   return true

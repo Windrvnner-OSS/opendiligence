@@ -575,10 +575,14 @@ const causeMessage = (cause: unknown): string | undefined => {
   return causeMessage(cause.cause)
 }
 
-/** Each chat model an account's sign-in can use, with the address OpenCode's provider code gives it. */
+/**
+ * Each chat model an account's sign-in can use, with the address OpenCode's provider code gives it. `failed` learns why
+ * the others can't be used.
+ */
 export const accountModels = Effect.fn("ModelResolver.accountModels")(function* (
   item: DiligenceAccount.CatalogItem,
   credential: Credential.Value | undefined,
+  failed?: (models: readonly Info[], error: Effect.Error<ReturnType<typeof fromCatalogModel>>) => void,
 ) {
   const kinds = Map.groupBy(
     item.models.filter((model) => model.enabled && Model.isChat(model)),
@@ -598,6 +602,7 @@ export const accountModels = Effect.fn("ModelResolver.accountModels")(function* 
         return root === undefined ? [] : models.map((model) => [model.id, root] as const)
       }),
       // Some of a provider's packages reject a kind of sign-in, such as Claude on Vertex with an API key.
+      Effect.tapError((error) => Effect.sync(() => failed?.(models, error))),
       Effect.orElseSucceed(() => []),
     ),
   )
