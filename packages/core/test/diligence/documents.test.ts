@@ -1756,6 +1756,36 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ['TEXT(F20,"0,000.0")', "1,520.5", "1,520.5", "1,520.5", "1,520.5", "1,520.5"],
   ["VLOOKUP(C20,CHOOSE({1,2},K1:K5,I1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
   ["SUM(IF(B20>20,CHOOSE(B20-23,A1:E1,A2:E2)))", 0, 17.5, 0, 0, 0],
+  // Of a choice among ranges, functions get the whole range, and an error if it fails.
+  ["SUM(IFNA(CHOOSE(IF(B20>20,NA(),2),A1:E1,A2:E2),0))", 17.5, 0, 17.5, 17.5, 17.5],
+  ["SUM(IFERROR(CHOOSE(B20-19,A1:E1,A2:E2),7))", 150, 7, 7, 150, 150],
+  ["SUMPRODUCT(--ISERROR(CHOOSE(B20-19,A1:E1,A2:E2)))", 0, 1, 1, 0, 0],
+  ["COUNT(CHOOSE(B20-19,A1:E1,A2:E2))", 5, 0, 0, 5, 5],
+  ["COUNTA(CHOOSE(B20-19,A1:E1,A2:D2))", 5, 1, 1, 5, 5],
+  ["SUM(CHOOSE(B20-19,A1:E1,A2:E2))", 150, "#VALUE!", "#VALUE!", 150, 150],
+  ["SUMPRODUCT(CHOOSE(IF(B20>20,2,1),A1:E1,A2:E2)*A3:E3)", 3500, 425, 3500, 3500, 3500],
+  ["SUM(CHOOSE(IF(B20>20,2,1),A1:E1*2,A2:B2*2))", 300, 8, 300, 300, 300],
+  ["SUM(CHOOSE(INDEX(A1:E1,2)/10,A1:E1,A2:E2))*B20", 350, 437.5, 87.5, 350, 350],
+  [
+    "_xlfn.LET(_xlpm.n,B20-18,_xlpm.x,CHOOSE(_xlpm.n,A1:E1,A2:E2),SUM(_xlpm.x))",
+    17.5,
+    "#VALUE!",
+    "#VALUE!",
+    17.5,
+    17.5,
+  ],
+  ["IFERROR(INDEX(IF(B20>20,A1:E1,A2:E2),3),0)", 3.5, 30, 3.5, 3.5, 3.5],
+  ["VLOOKUP(C20,IF(SUM(A1:E1)>B20,K1:L5,I1:J5),2,FALSE)", 40, 40, 40, 30, 40],
+  ['SUMIF(IF(B20>20,K1:K5,K2:K6),"b*",IF(B20>20,I1:I5,J1:J5))', 1.5, 20, 1.5, 1.5, 1.5],
+  ["SUM(OFFSET(CHOOSE(IF(B20>20,2,1),A1,A2),0,0,1,D20))", 60, 7.5, 60, 60, 60],
+  ["SUM(A1:IF(B20>20,E1,C1))", 60, 150, 60, 60, 60],
+  // Each value of a list picks its own.
+  ["SUMPRODUCT(CHOOSE((A1:E1>B20)+1,A1:E1,A2:E2))", 43.5, 43.5, 17.5, 43.5, 43.5],
+  ["SUMPRODUCT(CHOOSE(A5:E5/10-1,B20,C1))", 120, 135, 75, 120, 120],
+  ['SUM(IF(K1:K5="cherry",I1:J5))+B20', 53.5, 58.5, 38.5, 53.5, 53.5],
+  ["SUM(IF(A1:E1>B20,A1:E3,0))", 193.5, 193.5, 317.5, 193.5, 193.5],
+  ['SUM(IF(K1:K5="cherry",I1:J5/(K1:K5="cherry"),0))', 33.5, 33.5, 33.5, 33.5, 33.5],
+  ['SUM(_xlfn.SWITCH(C20,"banana",A1:E1,"c*",A2:E2))', 150, 150, 150, 17.5, "#N/A"],
   // A list picks cell by cell, whatever its shape, and one cell counts for the whole column.
   ["SUM(CHOOSE({1;2},I1:I2,J1:J2))*B20", 250, 312.5, 62.5, 250, 250],
   ["SUM(IF({1;0},I1:I2,J1:J2))*B20", 250, 312.5, 62.5, 250, 250],
@@ -1848,7 +1878,7 @@ office("shows what Excel would calculate, with the formula from the file, in a w
     expect(doc.notice).toContain(calculated)
     misread.forEach(([text, saved], i) => {
       const result = shown(doc, `Data!${misreadAt(i)}`)!
-      expect(result).toEndWith(` [formula =${text.replace("_xlfn.", "")}; verify result]`)
+      expect(result).toEndWith(` [formula =${text.replaceAll(/_xl(fn|pm)\./g, "")}; verify result]`)
       const got = result.slice(0, result.indexOf(" ["))
       if (typeof saved === "number") return expect(Number(got)).toBeCloseTo(saved, 9)
       expect(got).toBe(String(saved).replace(/^(true|false)$/, (value) => value.toUpperCase()))

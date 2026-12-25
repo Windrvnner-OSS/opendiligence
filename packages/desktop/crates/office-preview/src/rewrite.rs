@@ -17,6 +17,11 @@ const LONGEST: usize = 32_768;
 const OF_NUMBERS: [&str; 21] = [
     "ABS", "CEILING", "EVEN", "EXP", "FLOOR", "FV", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PMT", "POWER", "PV", "ROUND", "ROUNDDOWN", "ROUNDUP", "SQRT", "TRUNC",
 ];
+/// Functions that the engine only has for cells, not for the values that `IF` gives.
+const OF_CELLS: [&str; 28] = [
+    "AVERAGEIF", "AVERAGEIFS", "COLUMN", "COLUMNS", "CONCAT", "CONCATENATE", "COUNTA", "COUNTBLANK", "COUNTIF", "COUNTIFS", "HLOOKUP", "INDEX", "LOOKUP", "MATCH", "MAXIFS", "MINIFS",
+    "OFFSET", "RANK", "RANK.AVG", "RANK.EQ", "ROW", "ROWS", "SUMIF", "SUMIFS", "TEXTJOIN", "VLOOKUP", "XLOOKUP", "XMATCH",
+];
 
 /// Each formula in `book` that the engine reads differently from Excel, written for the engine.
 pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)> {
@@ -80,6 +85,13 @@ impl Cells<'_> {
         match expr {
             Expr::ArrayLiteral { .. } => true,
             Expr::Name { .. } => !matches!(self.meaning(expr), Some(Expr::Ref { .. })),
+            Expr::FuncCall { name, .. } if ["AND", "AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "OR", "SUM", "SUMPRODUCT"].contains(&bare(name)) => false,
+            Expr::FuncCall { name, args, .. } if ["HLOOKUP", "MATCH", "VLOOKUP"].contains(&bare(name)) => args.first().is_some_and(|key| self.several(key)),
+            // A place in a table is one cell, unless it names a whole row or column.
+            Expr::FuncCall { name, args, .. } if bare(name) == "INDEX" && args.len() > 1 => {
+                let line = args.len() == 2 && self.shape(&args[0]).is_none_or(|(rows, columns)| rows > 1 && columns > 1);
+                line || args[1..].iter().any(|place| zero(place) || self.several(place))
+            }
             _ => reference(expr) || children(&mut expr.clone()).iter().any(|part| self.several(part)),
         }
     }
@@ -87,7 +99,8 @@ impl Cells<'_> {
     /// How many rows and columns it has, as far as the formula tells: those of what it is calculated from.
     fn shape(&self, expr: &Expr) -> Option<(u32, u32)> {
         match self.meaning(expr).as_ref().unwrap_or(expr) {
-            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Ref { .. } => Some((1, 1)),
+            expr if !self.several(expr) => Some((1, 1)),
+            Expr::Name { .. } => None,
             Expr::Range { range: CellRange { start, end }, .. } => Some((end.row - start.row + 1, end.col - start.col + 1)),
             Expr::ColumnRange { range, .. } => Some((u32::MAX, range.end - range.start + 1)),
             Expr::ArrayLiteral { cols, values } => Some(((values.len() / cols) as u32, *cols as u32)),
@@ -153,7 +166,10 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
 }
 
 fn correct(formula: &mut Expr, cells: &Cells) {
-    visit(formula, &mut |expr| replace(expr, |expr| choice_outside(expr, cells)));
+    visit(formula, &mut |expr| {
+        replace(expr, |expr| choice(expr, cells));
+        replace(expr, |expr| choice_outside(expr, cells).map(|expr| choice(&expr, cells).unwrap_or(expr)));
+    });
     visit(formula, &mut |expr| {
         replace(expr, |expr| {
             // How many of its parts have to be numbers.
@@ -177,15 +193,52 @@ fn correct(formula: &mut Expr, cells: &Cells) {
     });
 }
 
-/// `SUM(CHOOSE(n,A1:A9,B1:B9))` as `CHOOSE(n,SUM(A1:A9),SUM(B1:B9))`: the engine's `CHOOSE` gives one cell, not a range.
-fn choice_outside(expr: &Expr, cells: &Cells) -> Option<Expr> {
-    match expr {
-        Expr::FuncCall { name, .. } if !["CHOOSE", "IF", "IFERROR"].contains(&bare(name)) => {}
-        Expr::Binary { .. } => {}
-        _ => return None,
+/// `CHOOSE(n,A1:A9,B1:B9)` as `IF(TRUNC(n)-1,IF(TRUNC(n)-2,CHOOSE(0,0),B1:B9),A1:A9)`. The engine's `CHOOSE` and `SWITCH`
+/// read and give one value, its `IF` several.
+fn choice(expr: &Expr, cells: &Cells) -> Option<Expr> {
+    let Expr::FuncCall { name, args, .. } = expr else { return None };
+    let [test, choices @ ..] = &args[..] else { return None };
+    if !args.iter().any(|arg| cells.several(arg)) || args.len() * expr.to_formula().len() > LONGEST {
+        return None;
     }
+    // The engine's `IF` gives no more rows and columns than its test has, so the test gets those of each choice.
+    let fits = |choice: &&Expr| matches!((cells.shape(test), cells.shape(choice)), (Some((rows, columns)), Some((least_rows, least_columns))) if least_rows <= rows && least_columns <= columns);
+    let widened = || {
+        let mut larger = choices.iter().filter(|choice| cells.several(test) && cells.several(choice) && !fits(choice));
+        larger.try_fold(test.clone(), |test, choice| form("TEST+0*ISERROR(CHOICE)", &[("TEST", &test), ("CHOICE", choice)]))
+    };
+    match (bare(name), test) {
+        ("CHOOSE" | "IF", Expr::ArrayLiteral { cols, values }) if let Some(columns) = beside(bare(name), *cols, values, choices, cells) => Some(columns),
+        ("IF", _) => {
+            let args = [&[widened()?], choices].concat();
+            (args[0] != *test).then(|| Expr::func_call("IF", args))
+        }
+        ("CHOOSE", _) => {
+            let at = widened()?;
+            // A place that no choice has.
+            let missing = Expr::func_call("CHOOSE", vec![Expr::Number(0.0), Expr::Number(0.0)]);
+            choices.iter().enumerate().rev().try_fold(missing, |rest, (before, choice)| {
+                form("IF(TRUNC(AT)-PLACE,REST,PICKED)", &[("AT", &at), ("PLACE", &Expr::Number((before + 1) as f64)), ("REST", &rest), ("PICKED", choice)])
+            })
+        }
+        ("SWITCH", at) if !cells.several(at) => {
+            let cases = choices.chunks_exact(2);
+            let other = cases.remainder().first().cloned().unwrap_or(Expr::func_call("NA", vec![]));
+            cases.rev().try_fold(other, |rest, case| form("IF(AT=KEY,PICKED,REST)", &[("AT", at), ("KEY", &case[0]), ("PICKED", &case[1]), ("REST", &rest)]))
+        }
+        _ => None,
+    }
+}
+
+/// `INDEX(IF(n=1,A1:A9,B1:B9),2)` as `IF(n=1,INDEX(A1:A9,2),INDEX(B1:B9,2))`, for what the engine only does with cells.
+fn choice_outside(expr: &Expr, cells: &Cells) -> Option<Expr> {
+    let of_one = match expr {
+        Expr::FuncCall { name, .. } if OF_CELLS.contains(&bare(name)) => ["COLUMN", "OFFSET", "ROW"].contains(&bare(name)),
+        Expr::RangeJoin { .. } => true,
+        _ => return None,
+    };
     let mut outer = expr.clone();
-    let at = children(&mut outer).iter().position(|child| chooses_range(child, cells))?;
+    let at = children(&mut outer).iter().position(|child| chooses_cells(child, of_one, cells))?;
     let Expr::FuncCall { name, mut args, .. } = children(&mut outer)[at].clone() else { return None };
     if bare(&name) == "IF" && args.len() == 2 {
         args.push(Expr::Bool(false));
@@ -197,20 +250,22 @@ fn choice_outside(expr: &Expr, cells: &Cells) -> Option<Expr> {
     for choice in &mut args[1..] {
         let mut inner = outer.clone();
         *children(&mut inner)[at] = choice.clone();
+        // `A1:B9` as the range that it is now.
+        if matches!(inner, Expr::RangeJoin { .. }) {
+            inner = parse_formula(&inner.to_formula()).ok()?;
+        }
         replace(&mut inner, |expr| choice_outside(expr, cells));
         *choice = inner;
     }
     Some(Expr::func_call(name, args))
 }
 
-/// A `CHOOSE` among ranges, or an `IF` with one in it.
-fn chooses_range(expr: &Expr, cells: &Cells) -> bool {
+/// Picks one of its choices, and not just a value: a range, or also a single cell if that counts (`of_one`).
+fn chooses_cells(expr: &Expr, of_one: bool, cells: &Cells) -> bool {
     let Expr::FuncCall { name, args, .. } = expr else { return false };
-    match (bare(name), &args[..]) {
-        ("CHOOSE", [at, choices @ ..]) => !matches!(at, Expr::ArrayLiteral { .. }) && choices.iter().any(|choice| reference(choice) || chooses_range(choice, cells)),
-        ("IF", [test, choices @ ..]) => !cells.several(test) && choices.iter().any(|choice| chooses_range(choice, cells)),
-        _ => false,
-    }
+    let [test, choices @ ..] = &args[..] else { return false };
+    let counts = |choice: &Expr| cells.several(choice) || of_one && matches!(choice, Expr::Ref { .. }) || chooses_cells(choice, of_one, cells);
+    ["CHOOSE", "IF"].contains(&bare(name)) && !cells.several(test) && choices.iter().any(counts)
 }
 
 /// Excel gives 0 for a formula that ends by subtracting nearly the same amount, such as `1.333+1.225-1.333-1.225`.
@@ -278,11 +333,6 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             let values = columns.into_iter().map(|column| Expr::func_call("INDEX", vec![column, found.clone()]));
             Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(values).collect()))
         }
-        ("CHOOSE" | "IF", [Expr::ArrayLiteral { cols, values }, choices @ ..]) => beside(function, *cols, values, choices, cells).or_else(|| {
-            let names = (0..choices.len()).map(|at| format!("x_{at}")).collect::<Vec<_>>().join(",");
-            let pick = form(&format!("LAMBDA(pick,{names},{function}(pick,{names}))"), &[])?;
-            Some(Expr::func_call("MAP", [args, &[pick]].concat()))
-        }),
         ("XMATCH", [key, table, mode, search @ ..]) if reference(table) && number(mode) == Some(2.0) => {
             let form_text = format!("IF(ISNUMBER(KEY),XMATCH(KEY,CELLS,0,SEARCH),{})", FOUND.replace(",,2)", ",,2,SEARCH)"));
             form(&form_text, &[("KEY", key), ("CELLS", table), ("SEARCH", search.first().unwrap_or(&Expr::Number(1.0)))])
@@ -318,8 +368,8 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
     }
 }
 
-/// The columns that `CHOOSE({1,2},A1:A9,B1:B9)` or `IF({1,0},A1:A9,B1:B9)` puts side by side. Any other shape has to be picked
-/// cell by cell, and so does a single cell next to a column, because it counts for each row.
+/// The columns that `CHOOSE({1,2},A1:A9,B1:B9)` or `IF({1,0},A1:A9,B1:B9)` puts side by side. A single cell
+/// next to a column is not one of them, because it counts for each row.
 fn beside(function: &str, cols: usize, values: &[Expr], choices: &[Expr], cells: &Cells) -> Option<Expr> {
     let shapes: Vec<_> = choices.iter().filter_map(|choice| cells.shape(choice)).collect();
     let fits = |&(rows, columns): &(u32, u32)| (columns == 1 || columns as usize == cols) && (rows > 1) == (shapes[0].0 > 1);
