@@ -1849,6 +1849,8 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ["SUM(VLOOKUP(C20,CHOOSE({1,2,3},K1:K5,J1:J5,I1:I5),{2,3},FALSE))", 22.5, 22.5, 22.5, 33.5, 22.5],
   ["SUM(VLOOKUP(K1:K2,CHOOSE({1,2},K1:K5,L1:L5),2,FALSE))+B20", 110, 115, 95, 110, 110],
   ["SUM(LOOKUP({10,30},A1:E1,A2:E2))*B20", 100, 125, 25, 100, 100],
+  ['SUM(MATCH({"a*",20},A1:A5,0))+B20', 29, 34, 14, 29, 29],
+  ['SUM(MATCH({"?ate","b*"},K1:K5,0))+B20', 26, 31, 11, 26, 26],
   ['SUM(_xlfn.SWITCH(C20,"banana",A1:E1,"c*",A2:E2))', 150, 150, 150, 17.5, "#N/A"],
   // A list picks cell by cell, whatever its shape, and one cell counts for the whole column.
   ["SUM(CHOOSE({1;2},I1:I2,J1:J2))*B20", 250, 312.5, 62.5, 250, 250],

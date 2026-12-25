@@ -443,13 +443,13 @@ fn place(key: &str, text: &str, from: &str) -> String {
     format!("IF(SEARCH(\"\",{text},{from}),XLOOKUP(\"x\"&{key}&\"*\",IF({count}<{from},\"\",\"x\"&MID({text},{count},LEN({text}))),{count},VALUE(\"x\"),2))")
 }
 
-/// `with` for a key that holds such a sign, and `without` for any other.
+/// `with` for a key that holds such a sign, and `without` for any other, also within one list of keys.
 fn wildcards(key: &Expr, with: &str, without: &str, parts: &[(&str, &Expr)]) -> Option<Expr> {
     let with = with.replace("FOUND", FOUND);
     let text = match key {
         Expr::Text(text) if text.contains(['*', '?', '~']) => with,
         Expr::Text(_) | Expr::Number(_) | Expr::Bool(_) => return None,
-        _ => format!("IF(SUMPRODUCT(--ISNUMBER(FIND({{\"*\",\"?\",\"~\"}},KEY)))>0,{with},{without})"),
+        _ => format!("IF(ISNUMBER(FIND(\"*\",KEY))+ISNUMBER(FIND(\"?\",KEY))+ISNUMBER(FIND(\"~\",KEY)),{with},{without})"),
     };
     form(&text, &[parts, &[("KEY", key)]].concat())
 }
