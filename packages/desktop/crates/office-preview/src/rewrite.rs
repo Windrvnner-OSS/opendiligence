@@ -697,7 +697,7 @@ fn form(pattern: &str, parts: &[(&str, &Expr)]) -> Option<Expr> {
 }
 
 /// Runs `act` on every part of `expr`, the innermost first.
-fn visit(expr: &mut Expr, act: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn visit(expr: &mut Expr, act: &mut dyn FnMut(&mut Expr)) {
     children(expr).into_iter().for_each(|child| visit(child, act));
     act(expr);
 }
@@ -718,7 +718,7 @@ fn replace(expr: &mut Expr, with: impl Fn(&Expr) -> Option<Expr>) {
 }
 
 /// The name without the prefix that Excel saves for a newer function.
-fn bare(name: &str) -> &str {
+pub(crate) fn bare(name: &str) -> &str {
     let name = name.trim_start_matches("_xlfn.").trim_start_matches("_XLFN.");
     name.trim_start_matches("_xlws.").trim_start_matches("_XLWS.")
 }

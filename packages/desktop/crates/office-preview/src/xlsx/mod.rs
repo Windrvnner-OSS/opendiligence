@@ -16,8 +16,10 @@ use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, S
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
+use xlsx_calc::graph::UnevaluatedCell;
 
 use crate::fonts::{FontPacks, cjk_text};
+use crate::recalculate::{RANDOM, found};
 use crate::rewrite::rewritten;
 use crate::shared::PageScene;
 
@@ -108,10 +110,30 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
         ops.push(Op::SetCell { sheet, at, cell: CellState { formula: Some(formula), ..CellState::from(stored) } });
     }
     let options = CalculationOptions { now_serial };
+    workbook.set_rand_seed(RANDOM);
     // Changed formulas calculate the whole workbook.
-    let result = if workbook.apply_ops(ops, options)?.applied { workbook.last_calculation().clone() } else { workbook.recalculate_all(options) };
+    let mut result = if workbook.apply_ops(ops, options)?.applied { workbook.last_calculation().clone() } else { workbook.recalculate_all(options) };
+    // Formulas such as `INDIRECT` can come before the cells they find. Once they all hold their results, any order is right.
+    let unevaluated = result.unevaluated_cells.iter().map(|cell| UnevaluatedCell { sheet: cell.address.sheet, cell: cell.address.cell, functions: cell.functions.clone() });
+    let found = found(workbook.model(), unevaluated.collect(), now_serial)?;
+    let mut moving = found.is_none();
+    if let Some(found) = found.filter(|found| !found.is_empty()) {
+        let ops = found.iter().filter_map(|((sheet, at), value)| {
+            let stored = workbook.model().sheets[sheet.0 as usize].cell(*at)?;
+            Some(Op::SetCell { sheet: *sheet, at: *at, cell: CellState { value: value.clone(), ..CellState::from(stored) } })
+        });
+        workbook.apply_ops(ops.collect(), options)?;
+        // One of these can also find a cell that an array formula fills, which only got its result now.
+        for _ in 0..=found.len() {
+            result = workbook.recalculate_all(options);
+            if result.changed.is_empty() {
+                break;
+            }
+        }
+        moving = !result.changed.is_empty();
+    }
     // One that did not settle puts a circular cell at 0, and everything that reads it follows.
-    if result.budget_exhausted || !result.cycle_cells.is_empty() || !result.limited_cells.is_empty() {
+    if moving || result.budget_exhausted || !result.cycle_cells.is_empty() || !result.limited_cells.is_empty() {
         return Ok((Workbook::open_for_read(bytes)?, Results::Unsettled, Originals::new()));
     }
     Ok((workbook, Results::Calculated, originals))

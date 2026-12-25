@@ -2337,6 +2337,184 @@ office("looks up a list of places in tables as large as those of a model", () =>
   }),
 )
 
+// The engine calculates sheets in order, so everything on the first one comes before the cells that it finds by calculation.
+const found = (inputs: { growth: number; years: number }) => {
+  const revenue = [1, 2, 3, 4, 5].map((year) => 1000 * (1 + inputs.growth) ** (year - 1))
+  const some = revenue.slice(0, inputs.years).reduce((sum, value) => sum + value, 0)
+  const all = revenue.reduce((sum, value) => sum + value, 0)
+  return [
+    ["B1", `INDIRECT("'"&Inputs!B2&"'!F3")`, revenue[4]!],
+    ["B2", "B1*8", revenue[4]! * 8],
+    ["B3", `SUM(INDIRECT(Inputs!B2&"!B3:F3"))`, all],
+    ["B4", "SUM(OFFSET(Base!B3,0,0,1,Inputs!B3))", some],
+    ["B5", "SUM(Case)", all],
+    ["B6", "SUM(Base!B3:F3)", all],
+    // Each cell finds the one below it, so they are calculated in the wrong order from top to bottom.
+    ...Array.from(
+      { length: 30 },
+      (_, i) => [`C${i + 1}`, `OFFSET(C${i + 1},Inputs!B4,0)+1`, revenue[4]! + 30 - i] as const,
+    ),
+    ["C31", "B1", revenue[4]!],
+  ] as const
+}
+const finding = (saved: boolean) => {
+  const at = (cell: string, text: string, value: number) =>
+    saved ? formula(cell, escaped(text), value) : `<c r="${cell}"><f>${escaped(text)}</f></c>`
+  const cells = found({ growth: 0.05, years: 3 })
+  const years = ["C", "D", "E", "F"]
+  return [
+    [
+      "Summary",
+      Array.from({ length: 31 }, (_, i) =>
+        row(i + 1, ...cells.filter(([cell]) => cell.slice(1) === String(i + 1)).map((cell) => at(...cell))),
+      ).join(""),
+    ],
+    [
+      "Inputs",
+      row(1, number("B1", 0.05)) + row(2, label("B2", "Base")) + row(3, number("B3", 3)) + row(4, number("B4", 1)),
+    ],
+    [
+      "Base",
+      row(
+        3,
+        number("B3", 1000),
+        ...years.map((column, i) => at(`${column}3`, `${["B", ...years][i]}3*(1+Inputs!$B$1)`, 1000 * 1.05 ** (i + 1))),
+      ),
+    ],
+  ] as const
+}
+const caseName = '<definedName name="Case">INDIRECT(Inputs!$B$2&amp;"!B3:F3")</definedName>'
+
+office("calculates the cells that INDIRECT and OFFSET lead to first", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      finding(true),
+      [[["Inputs!B1", 0.1]], [["Inputs!B3", 2]]],
+      ["Summary!B1:C31"],
+      caseName,
+    )
+    expect(result).toMatchObject({ formulas: 41, matching: 41, different: { count: 0 }, notCalculated: { count: 0 } })
+    ;[found({ growth: 0.1, years: 3 }), found({ growth: 0.05, years: 2 })].forEach((expected, index) =>
+      expected.forEach(([cell, , value]) =>
+        expect(result.scenarios[index].results[`Summary!${cell}`]).toBeCloseTo(value, 6),
+      ),
+    )
+    // The same without saved results. A random number is never the same twice, which must not keep the rest from settling.
+    const [summary, ...others] = finding(false)
+    const random = row(40, '<c r="A40"><f>RAND()</f></c>')
+    const doc = yield* extractWorkbook("model.xlsx", [[summary[0], summary[1] + random], ...others], caseName)
+    expect(doc.notice).toContain(calculated)
+    found({ growth: 0.05, years: 3 }).forEach(([cell, , value]) =>
+      expect(Number.parseFloat(shown(doc, `Summary!${cell}`) ?? "")).toBeCloseTo(value, 3),
+    )
+  }),
+)
+
+office("follows a circular model that INDIRECT reads", () =>
+  Effect.gen(function* () {
+    const summary = ["Summary", row(1, formula("A1", 'INDIRECT("Model!B"&amp;4)*2', 12000 / 9))] as const
+    const result = yield* recalculate([summary, ...debtModel], [[["Inputs!B1", 1100]]], ["Summary!A1"])
+    expect(result).toMatchObject({ formulas: 7, matching: 7, notCalculated: { count: 0 } })
+    expect(result.scenarios[0].results["Summary!A1"]).toBeCloseTo(11200 / 9, 6)
+  }),
+)
+
+office("finds cells that an array formula fills, in a workbook without results", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractWorkbook("model.xlsx", [
+      [
+        "Summary",
+        row(1, '<c r="A1"><f>INDIRECT("Data!B"&amp;3)*2</f></c>', '<c r="B1"><f>INDIRECT("A"&amp;1)+1</f></c>'),
+      ],
+      [
+        "Data",
+        row(
+          1,
+          number("A1", 1),
+          '<c r="B1"><f t="array" ref="B1:B3">INDIRECT("C1:C"&amp;3)*10</f></c>',
+          '<c r="C1"><f>A1+1</f></c>',
+        ) +
+          row(2, '<c r="C2"><f>C1+1</f></c>') +
+          row(3, '<c r="C3"><f>C2+1</f></c>'),
+      ],
+    ])
+    expect(
+      ["Data!B1", "Data!B2", "Data!B3", "Summary!A1", "Summary!B1"].map((at) => Number.parseFloat(shown(doc, at)!)),
+    ).toEqual([20, 30, 40, 80, 81])
+  }),
+)
+
+office("gives no old figure for a formula that INDIRECT leads back to itself", () =>
+  Effect.gen(function* () {
+    const problem = { problem: expect.stringContaining("INDIRECT") }
+    const rows = [
+      // B1 finds B4. With 2 in A1 it finds B2, which reads B1.
+      row(
+        1,
+        number("A1", 4),
+        formula("B1", 'INDIRECT("B"&amp;A1)', 5),
+        formula("C1", 'INDIRECT("C"&amp;2)+A2', 5),
+        number("D1", 7),
+      ),
+      // Each round adds A2 to C1 again. Interest on a balance that includes it, in D2, settles.
+      row(
+        2,
+        number("A2", 1),
+        formula("B2", "B1", 5),
+        formula("C2", "C1", 5),
+        formula("D2", 'INDIRECT("D"&amp;3)*0.1', 100 / 9),
+      ),
+      row(3, formula("B3", "B2*10", 50), formula("C3", "D1*2", 14), formula("D3", "D2+100", 1000 / 9)),
+      row(4, number("B4", 5)),
+    ]
+    const result = yield* recalculate(
+      [["Model", rows.join("")]],
+      [[["Model!A1", 2]], [["Model!D1", 8]]],
+      ["Model!B1:B3", "Model!C1:C3", "Model!D2:D3"],
+    )
+    expect(result).toMatchObject({ formulas: 8, matching: 6, different: { count: 0 }, notCalculated: { count: 2 } })
+    expect(result.outputs.filter((output: { problem?: string }) => output.problem)).toEqual([
+      { cell: "Model!C1", saved: 5, ...problem },
+      { cell: "Model!C2", saved: 5, ...problem },
+    ])
+    expect(result.scenarios[0].results).toMatchObject({
+      "Model!B1": null,
+      "Model!B2": null,
+      "Model!B3": null,
+      "Model!C3": 14,
+    })
+    expect(result.scenarios[1].results).toMatchObject({ "Model!B1": 5, "Model!B3": 50, "Model!C3": 16 })
+    result.scenarios.forEach((scenario: { results: Record<string, number> }) =>
+      expect(scenario.results["Model!D3"]).toBeCloseTo(1000 / 9, 6),
+    )
+    // In a file that the app calculates itself, the text says that it could not, also if the cells only repeat themselves.
+    for (const [text, change] of [
+      ['INDIRECT("B"&amp;2)+A1', 1],
+      ['INDIRECT("B"&amp;2)', 5],
+    ] as const) {
+      const doc = yield* extractFile(
+        "model.xlsx",
+        workbook(
+          [["Model", row(1, number("A1", change), formula("B1", text, 5)) + row(2, formula("B2", "B1", 5))]],
+          "",
+          '<calcPr fullCalcOnLoad="1"/>',
+        ),
+      )
+      expect(doc.notice).toContain("The app could not calculate this workbook")
+    }
+    // A function that the engine doesn't have is no such case.
+    const macro = yield* extractWorkbook("model.xlsx", [
+      [
+        "Model",
+        row(1, number("A1", 1), '<c r="B1"><f>INDIRECT("A"&amp;1)+1</f></c>') +
+          row(2, formula("B2", "MacroIRR(INDIRECT(&quot;A&quot;&amp;1))", 0.2)),
+      ],
+    ])
+    expect(shown(macro, "Model!B1")).toStartWith("2 [formula")
+    expect(shown(macro, "Model!B2")).toStartWith("0.2 [formula")
+  }),
+)
+
 office("refuses what it cannot do and says why", () =>
   Effect.gen(function* () {
     const refused = (change: readonly [string, string | number | boolean], output = "Model!B1", sheets = debtModel) =>
