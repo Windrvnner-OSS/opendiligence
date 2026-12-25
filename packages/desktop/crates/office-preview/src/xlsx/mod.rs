@@ -5,22 +5,29 @@
 pub(crate) mod addresses;
 mod charts;
 pub mod copy;
+mod drawings;
 mod links;
 mod rows;
 mod scene;
 mod text;
 
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow};
 use betteroffice_xlsx::{CalculationOptions, CellRef, CellValue, SheetId, Viewport, Workbook};
-use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
+use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope, XlsxExportSheet};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
+use vello::kurbo::{Affine, Point, Rect, Vec2};
+use vello::peniko::Fill;
 
 use crate::colors;
 use crate::fonts::{FontPacks, cjk_text};
 use crate::shared::PageScene;
+
+use drawings::Drawings;
 
 pub use betteroffice_xlsx::GridMeta;
 pub use links::{HyperlinkRegion, link_location, link_url};
@@ -31,6 +38,10 @@ pub struct Xlsx {
     pub sheets: Vec<String>,
     /// The workbook holds Chinese, Japanese or Korean text.
     pub wants_cjk: bool,
+    /// The workbook and the fonts for its drawings, if it has any.
+    source: Option<(Vec<u8>, FontPacks)>,
+    /// The drawings of the sheet that shows, or why they can't.
+    drawings: RefCell<Option<(usize, Rc<Result<Drawings, String>>)>>,
 }
 
 /// A range of cells, zero-based and inclusive: top, left, bottom, right (`CellRange`).
@@ -144,13 +155,16 @@ impl Xlsx {
         let bytes = geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let bytes = colors::resolve(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let (mut workbook, _) = open_workbook(&bytes, now_serial)?;
-        if let Ok(Cow::Owned(bytes)) = charts::complete(&bytes, &workbook) {
-            (workbook, _) = open_workbook(&bytes, now_serial)?;
+        let bytes = charts::complete(&bytes, &workbook).unwrap_or(Cow::Borrowed(&bytes));
+        if let Cow::Owned(bytes) = &bytes {
+            (workbook, _) = open_workbook(bytes, now_serial)?;
         }
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
-        let wants_cjk = has_cjk_content(&workbook);
+        let drawings = unzip_parts_where(&bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part.starts_with("xl/drawings/drawing")).unwrap_or_default();
+        let wants_cjk = has_cjk_content(&workbook) || drawings.iter().any(|(_, data)| cjk_text(&String::from_utf8_lossy(data)));
+        let source = (!drawings.is_empty()).then(|| (bytes.into_owned(), packs.clone()));
         let fonts = text::SheetFonts::new(packs.clone());
-        Ok(Xlsx { workbook, fonts, sheets, wants_cjk })
+        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, source, drawings: RefCell::default() })
     }
 
     pub fn layout(&mut self, sheet: usize) -> Result<SheetLayout> {
@@ -165,6 +179,22 @@ impl Xlsx {
             scroll_y: f64::from(info.initial_scroll_y),
             ..SheetLayout::default()
         };
+        if let Ok(drawings) = &*self.drawings(sheet) {
+            // Room to scroll past the last one, as past the last cell.
+            let end = drawings.end + (64.0, 20.0);
+            (layout.width, layout.height) = (layout.width.max(end.x), layout.height.max(end.y));
+        }
+        if let Some(exported) = self.exported(sheet) {
+            layout.used = exported.used_range.as_deref().and_then(parse_range);
+            layout.merges = exported.merges.iter().filter_map(|m| anchor_range(&m.anchor)).collect();
+            layout.hidden_rows = spans(&exported.hidden_rows, false);
+            layout.hidden_cols = spans(&exported.hidden_columns, true);
+        }
+        Ok(layout)
+    }
+
+    /// What a sheet holds besides its cells.
+    fn exported(&self, sheet: usize) -> Option<XlsxExportSheet> {
         // One cell is enough: the lists before the cells are complete however soon the export
         // stops (`spreadsheet.worker.ts` `layout`).
         let options = XlsxExportOptions {
@@ -173,15 +203,25 @@ impl Xlsx {
             include_defined_names: Some(false),
             ..XlsxExportOptions::default()
         };
-        if let Ok(Ok(export)) = self.workbook.export_structured(&options)
-            && let Some(exported) = export.content.sheets.first()
-        {
-            layout.used = exported.used_range.as_deref().and_then(parse_range);
-            layout.merges = exported.merges.iter().filter_map(|m| anchor_range(&m.anchor)).collect();
-            layout.hidden_rows = spans(&exported.hidden_rows, false);
-            layout.hidden_cols = spans(&exported.hidden_columns, true);
+        self.workbook.export_structured(&options).ok()?.ok()?.content.sheets.into_iter().next()
+    }
+
+    /// The pictures, text boxes and other shapes of a sheet.
+    fn drawings(&self, sheet: usize) -> Rc<Result<Drawings, String>> {
+        if let Some((_, drawings)) = self.drawings.borrow().as_ref().filter(|(shown, _)| *shown == sheet) {
+            return drawings.clone();
         }
-        Ok(layout)
+        let part = || self.exported(sheet)?.objects.into_iter().find_map(|object| object.source).map(|source| source.part);
+        let drawings = match self.source.as_ref().and_then(|source| Some((source, part()?))) {
+            Some(((file, packs), part)) => {
+                let cell = |row, col| self.position(sheet, row, col).map(|[x0, y0, x1, y1]| Rect { x0, y0, x1, y1 });
+                Drawings::open(file, &part, packs, cell).map_err(|e| format!("{e:#}"))
+            }
+            None => Ok(Drawings::default()),
+        };
+        let drawings = Rc::new(drawings);
+        *self.drawings.borrow_mut() = Some((sheet, drawings.clone()));
+        drawings
     }
 
     /// The cells of `range` on `sheet` as they show, row by row (`read`).
@@ -209,7 +249,48 @@ impl Xlsx {
     pub fn frame(&self, sheet: usize, x: f64, y: f64, width: f64, height: f64, ratio: f64) -> Result<SheetFrame> {
         let viewport = Viewport { x: x.max(0.0) as f32, y: y.max(0.0) as f32, width: width.max(1.0) as f32, height: height.max(1.0) as f32 };
         let list = self.workbook.display_list_for(SheetId(u32::try_from(sheet).context("sheet index")?), &viewport)?;
-        Ok(SheetFrame { page: scene::translate_sheet(&list, ratio as f32, &self.fonts)?, grid: list.grid, links: list.hyperlinks })
+        let edge = match self.workbook.sheet(SheetId(sheet as u32))?.freeze_pane {
+            Some(frozen) => self.position(sheet, frozen.rows, frozen.cols).map(|[x, y, ..]| Point::new(x, y))?,
+            None => Point::ZERO,
+        };
+        // Frozen parts don't scroll. The line at their edge stays on top.
+        let parts = |edge: f64, scroll: f32, size: f32| match edge {
+            0.0 => vec![(0.0, f64::from(size), f64::from(scroll))],
+            _ => vec![(0.0, edge - 1.0, 0.0), (edge + 1.0, f64::from(size), f64::from(scroll))],
+        };
+        let columns = parts(edge.x, viewport.x, viewport.width);
+        let rows = parts(edge.y, viewport.y, viewport.height);
+        let drawings = self.drawings(sheet);
+        let mut next = 0;
+        let page = scene::translate_sheet(&list, ratio as f32, &self.fonts, |chart, scene, skipped| {
+            let drawings = match &*drawings {
+                Ok(drawings) => drawings,
+                Err(reason) => {
+                    if chart.is_none() {
+                        skipped.record("drawing", reason.clone());
+                    }
+                    return true;
+                }
+            };
+            let Some(slides) = &drawings.slides else { return true };
+            while drawings.places.get(next).is_some_and(|place| chart.is_none_or(|chart| *place <= chart)) {
+                for (&(x0, x1, x), &(y0, y1, y)) in columns.iter().flat_map(|column| rows.iter().map(move |row| (column, row))) {
+                    let visible = Rect { x0, y0, x1, y1 };
+                    match slides.objects(next, visible + Vec2::new(x, y)) {
+                        Ok((objects, left_out)) => {
+                            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &visible);
+                            scene.append(&objects, Some(Affine::translate((-x, -y))));
+                            scene.pop_layer();
+                            skipped.add(left_out);
+                        }
+                        Err(e) => skipped.record("drawing", format!("{e:#}")),
+                    }
+                }
+                next += 1;
+            }
+            chart.is_none_or(|chart| !drawings.grouped.contains(&chart))
+        })?;
+        Ok(SheetFrame { page, grid: list.grid, links: list.hyperlinks })
     }
 }
 

@@ -14,21 +14,23 @@ use anyhow::{Context, Result};
 use betteroffice_fonts::{FontSource, LastResortOffice};
 use betteroffice_pptx::{
     Bullet, GraphicFrameData, OpenOptions, ParagraphProperties, Placeholder, PptxPackage,
-    Presentation, RunProperties, ShapeNode, SlideLayout, SlideMaster, TextBody,
+    Presentation, RunProperties, ShapeNode, SlideLayout, SlideMaster, SurfaceDisplayList, TextBody,
 };
 use ooxml_drawingml::chart::{
     ChartAxis, ChartDataLabels, ChartLabelRun, ChartSeries, ChartSpace, ChartTextProperties,
 };
 use serde_json::Value;
+use vello::Scene;
+use vello::kurbo::Rect;
 use vello::peniko::{Blob, FontData, ImageData};
 
 use crate::PageInfo;
 use crate::fonts::FontPacks;
 use crate::media::{DECODED_IMAGE_CACHE_BYTES, DecodedImageCache, decode_image};
-use crate::shared::PageScene;
+use crate::shared::{PageScene, Skipped};
 
 /// Px per English Metric Unit: a slide's size from its EMU.
-const EMU_PER_PX: f64 = 9525.0;
+pub const EMU_PER_PX: f64 = 9525.0;
 
 pub struct Pptx {
     deck: Presentation,
@@ -92,23 +94,32 @@ impl Pptx {
     }
 
     pub fn scene(&self, slide: usize) -> Result<PageScene> {
+        self.translated(slide, scene::translate_slide)?.map_err(anyhow::Error::msg)
+    }
+
+    /// The objects of a slide without its paper. Pictures outside of `view` are left out.
+    pub fn objects(&self, slide: usize, view: Rect) -> Result<(Scene, Skipped)> {
+        self.translated(slide, |list, resources| scene::translate_objects(list, resources, view, Scene::new(), Skipped::default()))
+    }
+
+    fn translated<T>(&self, slide: usize, translate: impl FnOnce(&SurfaceDisplayList, &scene::Resources<'_>) -> T) -> Result<T> {
         let rendered = self.deck.render_slide(slide).with_context(|| format!("layout slide {}", slide + 1))?;
-        let media = &self.deck.package().media;
-        let images = |asset: &str, effects: &[pptx_render::ImageEffect]| -> Result<ImageData, String> {
-            let Some(&idx) = self.media_index.get(asset) else {
-                return Err(format!("image asset {asset} is missing"));
-            };
-            let part = &media[idx];
-            let mut image = self.decoded_images.borrow_mut().get_or_decode(asset, || decode_image(&part.bytes, &part.part_path))?;
-            if !effects.is_empty() {
-                let mut pixels = image.data.data().to_vec();
-                pptx_render::apply_image_effects(&mut pixels, effects);
-                image.data = Blob::from(pixels);
-            }
-            Ok(image)
+        let images = |asset: &str, effects: &[pptx_render::ImageEffect]| self.image(asset, effects);
+        Ok(translate(&rendered.display_list, &scene::Resources { fonts: &self.fonts, images: &images, label: self.label.as_ref() }))
+    }
+
+    fn image(&self, asset: &str, effects: &[pptx_render::ImageEffect]) -> Result<ImageData, String> {
+        let Some(&idx) = self.media_index.get(asset) else {
+            return Err(format!("image asset {asset} is missing"));
         };
-        let resources = scene::Resources { fonts: &self.fonts, images: &images, label: self.label.as_ref() };
-        scene::translate_slide(&rendered.display_list, &resources).map_err(anyhow::Error::msg)
+        let part = &self.deck.package().media[idx];
+        let mut image = self.decoded_images.borrow_mut().get_or_decode(asset, || decode_image(&part.bytes, &part.part_path))?;
+        if !effects.is_empty() {
+            let mut pixels = image.data.data().to_vec();
+            pptx_render::apply_image_effects(&mut pixels, effects);
+            image.data = Blob::from(pixels);
+        }
+        Ok(image)
     }
 }
 

@@ -32,25 +32,33 @@ pub struct Resources<'a> {
 pub fn translate_slide(list: &SurfaceDisplayList, resources: &Resources<'_>) -> Result<PageScene, String> {
     let width = f64::from(positive(list.width, "slide width")?);
     let height = f64::from(positive(list.height, "slide height")?);
-    let mut t = Translator { scene: Scene::new(), resources, skipped: Skipped::default() };
+    let (mut scene, mut skipped) = (Scene::new(), Skipped::default());
     let bounds = Rect::new(0.0, 0.0, width, height);
-    t.scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &bounds);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &bounds);
     if let Some(paint) = &list.background {
         match prepare_paint(paint, bounds) {
-            Ok(paint) => paint.fill(&mut t.scene, Affine::IDENTITY, &bounds, Fill::NonZero),
-            Err(reason) => t.skipped.record("background", reason),
+            Ok(paint) => paint.fill(&mut scene, Affine::IDENTITY, &bounds, Fill::NonZero),
+            Err(reason) => skipped.record("background", reason),
         }
     }
+    let (scene, skipped) = translate_objects(list, resources, bounds, scene, skipped);
+    Ok(PageScene { scene, width, height, skipped })
+}
+
+/// The objects of a slide on top of `scene`. Pictures outside of `view` are left out.
+pub fn translate_objects(list: &SurfaceDisplayList, resources: &Resources<'_>, view: Rect, scene: Scene, skipped: Skipped) -> (Scene, Skipped) {
+    let mut t = Translator { scene, resources, skipped, view };
     for primitive in &list.primitives {
         t.primitive(primitive, Affine::IDENTITY);
     }
-    Ok(PageScene { scene: t.scene, width, height, skipped: t.skipped })
+    (t.scene, t.skipped)
 }
 
 struct Translator<'a> {
     scene: Scene,
     resources: &'a Resources<'a>,
     skipped: Skipped,
+    view: Rect,
 }
 
 struct PictureSource<'a> {
@@ -123,13 +131,16 @@ impl Translator<'_> {
     }
 
     fn image(&mut self, frame: Frame, source: PictureSource<'_>, stroke: Option<&DisplayStroke>, transform: Transform, parent: Affine) -> Result<(), String> {
+        let affine = frame.transform(transform, parent)?;
+        if !affine.transform_rect_bbox(frame.rect).overlaps(self.view) {
+            return Ok(());
+        }
         let asset_id = source.asset_id.ok_or_else(|| "image has no asset id".to_owned())?;
         let image = (self.resources.images)(asset_id, source.effects)?;
         if image.width == 0 || image.height == 0 {
             return Err(format!("image asset {asset_id} has no pixels"));
         }
         let stroke = stroke.map(|stroke| prepare_stroke(stroke, frame.rect)).transpose()?;
-        let affine = frame.transform(transform, parent)?;
         let outline = image_outline(frame, source.path)?;
         let bitmap = source.destination.map_or(Ok(frame), |rect| Frame::new(rect.x, rect.y, rect.w, rect.h))?;
         let mapping = image_mapping(bitmap, image.width, image.height, source.crop)?;

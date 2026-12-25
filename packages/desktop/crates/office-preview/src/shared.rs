@@ -24,6 +24,11 @@ impl Skipped {
         *self.counts.entry(kind.to_owned()).or_default() += 1;
         *self.reasons.entry(reason).or_default() += 1;
     }
+
+    pub fn add(&mut self, other: Skipped) {
+        other.counts.into_iter().for_each(|(kind, count)| *self.counts.entry(kind).or_default() += count);
+        other.reasons.into_iter().for_each(|(reason, count)| *self.reasons.entry(reason).or_default() += count);
+    }
 }
 
 /// One page, slide or sheet frame: its scene in CSS px from its top-left corner, paper included.
