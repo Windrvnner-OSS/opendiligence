@@ -3,7 +3,7 @@ import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { Effect, Exit, Fiber, Schedule } from "effect"
+import { Cause, Effect, Exit, Fiber, Schedule } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -834,15 +834,21 @@ for (const step of ["reading the original", "writing the private backup", "writi
     }),
   )
 
-it.live("withdrawing another file stops the save and keeps Restore for the save before it", () =>
+it.live("removing another file from the deal does not refuse the approved save", () =>
   Effect.gen(function* () {
     const room = yield* deal
-    const { first, second } = yield* interfere(room, "writing the Archive copy", room.select([], ["Deal"]))
-    expect(Exit.isFailure(second)).toBe(true)
-    const left = { folder: ["Archive", "Log.xlsx"], archived: 1, backups: 1, answers: ["First", undefined] }
-    expect(yield* room.left).toEqual({ ...left, record: first })
-    expect(yield* room.restore(first)).toBe("restored")
-    expect(yield* room.left).toEqual({ ...left, backups: 0, answers: [undefined, undefined], record: undefined })
+    const { second } = yield* interfere(room, "writing the Archive copy", room.select([], ["Deal"]))
+    if (Exit.isFailure(second)) return yield* second
+    expect(yield* room.left).toMatchObject({ archived: 2, answers: ["First", "Second"] })
+  }),
+)
+
+it.live("removing the log from the deal stops the save, and says why", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const { second } = yield* interfere(room, "writing the Archive copy", room.select(["Notes.txt"], []))
+    expect(Exit.isFailure(second) && Cause.pretty(second.cause)).toContain(Diligence.removed)
+    expect((yield* room.left).answers).toEqual(["First", undefined])
   }),
 )
 
