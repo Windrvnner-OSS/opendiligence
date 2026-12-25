@@ -1131,7 +1131,10 @@ export type McpResourceContent = { server: string; uri: string; contents: Array<
 export type ProjectSavedSelection = {
   folders: Array<string>
   files: Array<string>
-  experimental?: { qa: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string } }
+  experimental?: {
+    qa?: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }
+    web?: boolean
+  }
   revision: string
 }
 
@@ -5218,6 +5221,7 @@ export type ProjectUpdateInput = {
               readonly reference: string | null
             }
           } | null
+          readonly web?: boolean
         }
       }
     | undefined

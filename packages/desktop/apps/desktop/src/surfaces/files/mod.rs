@@ -118,7 +118,11 @@ impl FilesHost for App {
         let store = media.markdown.clone();
         Some(Pictures {
             version: store.version(),
-            read: std::rc::Rc::new(move |directory, src| store.image(directory, src)),
+            read: std::rc::Rc::new(move |directory, src| {
+                // Web pictures show in replies only, never in the preview of a document.
+                if browser_policy::is_public_http_url(src.trim()) { return None; }
+                store.image(directory, src)
+            }),
             viewing: media.viewing.as_ref().map(|v| v.id().to_owned()),
             flight: session_view::images::viewer::flight(self),
         })

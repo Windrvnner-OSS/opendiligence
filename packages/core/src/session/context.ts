@@ -30,6 +30,7 @@ import { MachineInstructions } from "../machine/instructions.js"
 import { Environments } from "../environments.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
+import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { EnvSecretInstructions } from "../env-secret/instructions.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { Skill } from "../skill.js"
@@ -265,7 +266,19 @@ const layer = Layer.effect(
           tools: {
             ...tools,
             execute: (input: Parameters<Tool.Snapshot["execute"]>[0]) =>
-              input.sessionID !== session.id ? Effect.interrupt : tools.execute(input),
+              input.sessionID !== session.id
+                ? Effect.interrupt
+                : Effect.gen(function* () {
+                    // Turning web access off keeps this step running, so its page calls check again.
+                    if (
+                      input.call.name === WebFetchTool.name &&
+                      !(yield* Diligence.current(db, scope.projectId, scope.root)).web
+                    )
+                      return yield* Effect.fail(
+                        new Tool.Error({ message: "Web access is turned off for this project." }),
+                      )
+                    return yield* tools.execute(input)
+                  }),
           },
           instructions: Instructions.combine([
             // The other built-ins describe the server's folders and platform, which deal chats leave out.

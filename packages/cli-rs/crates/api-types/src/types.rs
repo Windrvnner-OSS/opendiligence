@@ -8429,7 +8429,10 @@ pub struct ProjectSavedSelectionExperimentalQa {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelectionExperimental {
-    pub qa: ProjectSavedSelectionExperimentalQa,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa: Option<ProjectSavedSelectionExperimentalQa>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -8484,6 +8487,8 @@ pub struct ProjectUpdateInputSelectionExperimentalQa {
 pub struct ProjectUpdateInputSelectionExperimental {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub qa: Option<Option<ProjectUpdateInputSelectionExperimentalQa>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

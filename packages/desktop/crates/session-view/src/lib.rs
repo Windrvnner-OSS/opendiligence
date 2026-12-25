@@ -234,9 +234,9 @@ pub trait TimelineHost: Sized + 'static {
     fn transcript_source_id(&self) -> u64 {
         0
     }
-    fn session_directory(&self, _session: &str) -> Option<&str> {
-        None
-    }
+    fn session_directory(&self, _session: &str) -> Option<&str> { None }
+    /// Whether the project of `session` has web access, which its replies' web pictures need.
+    fn session_web_access(&self, _session: &str) -> bool { false }
 
     /// Save the original bytes, not the cleaned/shortened text in the console. Resolve the
     /// result on press, so a closed card retains neither a second copy nor an open file.

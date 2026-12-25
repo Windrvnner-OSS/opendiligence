@@ -249,6 +249,10 @@ impl session_view::TimelineHost for App {
     fn session_directory(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).map(|i| i.directory.as_str())
     }
+    fn session_web_access(&self, session: &str) -> bool {
+        let project = self.session_untracked(session).and_then(|info| self.project_for_session(info));
+        project.and_then(|p| opencode_kit::model::project_meta(&p.id).selection).is_some_and(|s| s.experimental.web)
+    }
     fn session_title(&self, session: &str) -> Option<String> {
         let _paused = rune::tracked::Paused::new();
         self.mention_title(session)

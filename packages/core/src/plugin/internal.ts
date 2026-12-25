@@ -353,6 +353,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             GrepTool.Plugin,
             ReadAhead.Plugin,
             SubagentTool.Plugin,
+            WebFetchTool.Plugin,
           ]
         : pre,
     ),
