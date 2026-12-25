@@ -182,11 +182,11 @@ fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool
 pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
     let path = list.path(dir.as_deref());
     let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
-        // On cold start the first list can be empty and integration.updated can
+        // On cold start the first list can lack the providers and integration.updated can
         // precede the event subscription. Retry only that initial local catalog.
         Ok(Some(ref p)) if cfg!(not(target_arch = "wasm32")) && server.is_local() && dir.is_none()
             && !matches!(read, PickerRead::Retry(3..))
-            && matches!(&p.catalog, PreparsedCatalog::Integrations(items) if items.is_empty()) => (None, false),
+            && matches!(&p.catalog, PreparsedCatalog::Integrations(items) if items.iter().all(|i| of_mcp_server(i))) => (None, false),
         Ok(Some(preparsed)) => (Some(stash_preparsed(list, preparsed)), false),
         Ok(None) => (None, false),
         Err(e) => (None, !is_retryable_catalog_error(&e)),
@@ -219,7 +219,14 @@ pub(crate) fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>)
 /// Streams `/api/integration` directly into `Vec<Integration>` without building a root `Value` DOM.
 pub(crate) fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
     let path = format!("/api/integration{}", location_query(dir));
-    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).ok()
+    let items = server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).ok()?;
+    // As in `execute`: without a provider the installed service hasn't loaded them yet, so what is known stays.
+    (cfg!(target_arch = "wasm32") || !server.is_local() || !items.iter().all(of_mcp_server)).then_some(items)
+}
+
+/// The sign-in to one of the user's MCP servers, which can be listed before any provider is.
+fn of_mcp_server(integration: &Integration) -> bool {
+    integration.source.as_deref() == Some("mcp")
 }
 
 pub(crate) struct PickerReadReply {
