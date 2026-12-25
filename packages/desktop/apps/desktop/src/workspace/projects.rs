@@ -476,11 +476,14 @@ impl App {
                 tx.blur();
             }
             s.forget_history(App::session_id_in_removed_project);
-            // Only frees disk space, so a failure is not worth a message.
             let removed = id.to_owned();
             s.job(move |server| {
-                server.remove_project_text(&removed).ok();
-                Box::new(|_: &mut App, _: &mut Tx| {}) as crate::jobs::Apply
+                let deleted = server.remove_project_text(&removed);
+                Box::new(move |s: &mut App, _: &mut Tx| {
+                    if deleted.is_err() {
+                        crate::status_toast::fail(s, "Saved text not deleted", "Text saved from this project’s documents may still be on this computer. To delete it, add the project and remove it again.");
+                    }
+                }) as crate::jobs::Apply
             });
         });
         if installed {
