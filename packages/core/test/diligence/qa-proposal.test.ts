@@ -169,6 +169,14 @@ test("the banker is told which formulas miss a new question", () => {
   expect(notes([["B3", "B4", many]])).toEqual([
     "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9, A!A10",
   ])
+  // An added column counts too, also when it is hidden.
+  const reading = { reads: [["H3", "H4", summary]] } as const
+  expect(add({ H2: "Amount" }, {}, reading).notes).toEqual([missed])
+  const hidden = { hidden: { H2: "Amount" }, hiddenColumns: [["H", "H"]] } as const
+  expect(add({}, {}, { ...reading, ...hidden }).notes).toContain(missed)
+  // But not the column of another table beside the log's own.
+  const own = { columns: ["A", "F"], rows: [2, 4], totals: false } as const
+  expect(add({ H2: "Firm" }, {}, { ...reading, tables: [own] }).notes).toEqual([])
   // One reads the new row already, one ends above the last question, and one reads a column beside the log.
   expect(
     notes([
@@ -426,10 +434,11 @@ test("new questions follow the last one, whatever is between the others, and onl
     const working = Workbook.log([{ ...sheet, tables: [own], hiddenRows, ...other }])
     return prepare({ working }, { append: Array.from({ length: count }, (_, i) => ({ question: `New ${i}` })) }).notes
   }
-  const moves = (row: number) => `The totals row moves down to row ${row}. Any comments on it stay in row 5`
+  const stays = "Any comments on it, and charts, colour rules, dropdowns or links that use it, stay with row"
+  const moves = (row: number) => `The totals row moves down to row ${row}. ${stays} 5`
   expect(totals(table(5), 1)).toEqual([moves(6)])
   expect(totals(table(7), 2)).toEqual([])
-  expect(totals(table(7), 4)).toEqual(["The totals row moves down to row 9. Any comments on it stay in row 7"])
+  expect(totals(table(7), 4)).toEqual([`The totals row moves down to row 9. ${stays} 7`])
   expect(totals(table(5, true, ["H", "I"]), 1)).toEqual([])
   // It stays hidden, and the question that takes its row is shown.
   expect(totals(table(5), 2, [[5, 6]])).toEqual([moves(7), "New question in hidden row 6"])

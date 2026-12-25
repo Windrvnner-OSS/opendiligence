@@ -512,12 +512,17 @@ export function prepare(
     // number that they skip, they aren't in the table.
     const skipped = prepared.some((row) => table && table.rows[1] < row && row < start)
     const moved = table?.totals && table.rows[1] <= end && !skipped && table.rows[1]
-    if (moved) notes.push(`The totals row moves down to row ${end + 1}. Any comments on it stay in row ${moved}`)
+    if (moved)
+      notes.push(
+        `The totals row moves down to row ${end + 1}. Any comments on it, and charts, colour rules, dropdowns or links that use it, stay with row ${moved}`,
+      )
     // A formula or name with a fixed range, such as a count in a summary, doesn't take in rows below it. The helper
-    // changes those that end in a totals row that moves.
+    // changes those that end in a totals row that moves. The log's other columns count too, such as an added Amount.
+    const others = [...titled, ...hidden].map(({ col }) => col).filter((col) => !table || covers(table.columns, col))
+    const own = [...Object.values(w.columns), ...others]
     const readers = sheet.reads
       .map(([from, to, readers]) => ({ from: split(from), to: split(to), readers }))
-      .filter(({ from, to }) => Object.values(w.columns).some((col) => covers([from.col, to.col], col)))
+      .filter(({ from, to }) => own.some((col) => covers([from.col, to.col], col)))
       .filter(({ from, to }) => from.row <= start && Math.max(last, header + 1) <= to.row && to.row < end)
       .filter(({ to }) => to.row !== moved || !covers(table!.columns, to.col))
       .flatMap(({ readers }) => readers)
