@@ -14,6 +14,7 @@ import { Database } from "../../database/database.js"
 import { inArchive } from "../../diligence/archive.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
+import { DealSearch } from "../../diligence/search.js"
 import { WorkbookRestore } from "../../diligence/qa/restore.js"
 import { WorkbookFiles } from "../../diligence/qa/files.js"
 import { WorkbookEngine } from "../../diligence/qa/engine.js"
@@ -160,7 +161,7 @@ export const review = Effect.fn("WorkbookTools.review")(function* (
 ) {
   const working = page(log, file, start)
   if (!pattern || start !== 1) return { working, evidence: undefined }
-  const { content } = yield* tools.call("grep", {
+  const { content, metadata } = yield* tools.call("grep", {
     pattern,
     ...(include && { include }),
     caseSensitive: false,
@@ -171,7 +172,7 @@ export const review = Effect.fn("WorkbookTools.review")(function* (
       ? content
       : content?.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   if (!evidence) return yield* failure("Search unavailable. Check the selected files before drafting questions.")
-  return { working, evidence }
+  return { working, evidence, missed: metadata?.warning as DealSearch.Warning | undefined }
 })
 
 export const Plugin = {
@@ -507,7 +508,7 @@ export const Plugin = {
               }
               const { pins, logs } = inspected ?? (yield* books(scope, call, roles, log))
               const cursors = inspected?.next ?? { working: 1, returned: 1, sent: 1 }
-              const { working, evidence } = yield* review(
+              const { working, evidence, missed } = yield* review(
                 call.tool,
                 logs.working,
                 pins[0]!.file,
@@ -523,13 +524,15 @@ export const Plugin = {
               if (current.size >= 32) current.delete(current.keys().next().value!)
               current.set(call.sessionID, { kind: "inspected", inspection, scope, log, pins, roles, next, logs })
               // The next pages of the same workbooks would only repeat it.
-              const left =
-                !inspected &&
-                warning([
-                  { file: pins[0]!.file, log: logs.working },
-                  { file: input.returned, log: logs.returned },
-                  { file: input.sent, log: logs.sent },
-                ])
+              const unread = inspected
+                ? undefined
+                : warning([
+                    { file: pins[0]!.file, log: logs.working },
+                    { file: input.returned, log: logs.returned },
+                    { file: input.sent, log: logs.sent },
+                  ])
+              // The user also sees what the search left out, as on a search of its own.
+              const left = DealSearch.joined(unread, missed)
               return {
                 ...response({ inspection, new: logs.create, working, returned, sent, evidence }),
                 ...(left && { metadata: { warning: left } }),

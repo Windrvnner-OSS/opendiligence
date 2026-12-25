@@ -54,6 +54,7 @@ const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, sou
   const approximate = partial || !(/\.(json|csv|tsv)$/i.test(source) || Documents.workbook(source))
   return {
     input,
+    warning: file.metadata?.warning,
     provenance: approximate || notice ? { source, approximate, partial, ...(notice && { notice }) } : undefined,
   }
 })
@@ -126,7 +127,10 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: "The calculation output was too large. Return fewer results.",
                 })
-              return { content, metadata: source?.provenance }
+              return {
+                content,
+                metadata: { ...source?.provenance, ...(source?.warning !== undefined && { warning: source.warning }) },
+              }
             }).pipe(Effect.mapError(toolFailure("Check the selected input and permissions before modeling."))),
         })
         editor.add({
