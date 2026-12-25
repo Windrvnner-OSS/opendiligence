@@ -17,6 +17,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Your own instructions.** Put standing instructions in an `AGENTS.md` file and every chat follows them. **Settings → Preferences** shows the folder, and says what is wrong with your settings file if something in it can't be used. Such files in a deal folder are still ignored. Without an `AGENTS.md` of your own, chats follow `.claude/CLAUDE.md` in your home folder if you have one. The same page names the file in use. A reinstall keeps your `AGENTS.md` but not your settings file, because it can contain keys.
 - **Network drives.** A deal stays in the list while its drive is disconnected. A search or file list says what it couldn't reach, and a project folder works again without a restart.
 - **Returned Q&A logs.** The app matches each reply to its question, shows what differs, and asks you when it isn't sure. A placeholder such as "TBC" is no longer copied as an answer.
+- **Several Q&A logs.** A project can have several logs, such as one for each counterparty. You can add, change and remove them in **Project Settings**.
 - **Saving a Q&A log.** The app checks the parts of the workbook it changed, and doesn't save if it finds damage. Text with an invisible character, such as a manual line break pasted from Word, is saved correctly.
 - **Archive folder.** The app can read the Archive folder it creates beside your Q&A log.
 - **Helper agents.** The Q&A log can still be saved after a helper agent reports back.

@@ -98,6 +98,7 @@ it.live("a request for changes names the archive folders it left out and counts 
       revision: "",
       files: [],
       folders: ["VDR", "99_ARCHIVE"],
+      logs: [],
     }
     const count = Effect.promise((signal) => DealChanges.count(scope, archives, signal))
     // The empty folder has nothing that was left out.
