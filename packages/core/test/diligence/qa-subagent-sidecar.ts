@@ -10,21 +10,25 @@ import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
+import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
+import { GoalPlugin } from "@opencode/core/plugin/goal"
+import { PluginHost } from "@opencode/core/plugin/host"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { and, eq } from "drizzle-orm"
-import { Context, Deferred, Effect, Layer, Schedule, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Schedule, Schema, Stream } from "effect"
 import { languageModel } from "../../../ai/test/lib/model"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
@@ -34,7 +38,7 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.empty)
 const refused = "Only an active lead responding to a fresh banker request can change the log."
 
-const nodes = LayerNode.group([Database.node, Project.node, Session.node, LocationServiceMap.node])
+const nodes = LayerNode.group([Database.node, KV.node, Project.node, Session.node, LocationServiceMap.node])
 // Every request goes to the scripted model, which tells lead and reviewer apart by the model ID.
 const models = Layer.succeed(
   SessionRunnerModel.Service,
@@ -174,8 +178,11 @@ const deal = Effect.gen(function* () {
     )
   const id = () => crypto.randomUUID()
   const call = (name: string, input: unknown) => TestLLM.toolCall(id(), name, input)
+  const propose = (edit: { cell: string; value: string }) =>
+    last.pipe(Effect.map(({ inspection }) => call("qa_propose", { inspection, edits: [edit] })))
   return {
     db,
+    kv: Context.get(app, KV.Service),
     agents: Context.get(local, Agent.Service),
     requests: Context.get(ai, TestLLM.Test).requests(),
     sessions,
@@ -213,9 +220,8 @@ const deal = Effect.gen(function* () {
     say: (text: string): Step => Effect.succeed(TestLLM.text(text, id())),
     launch: Effect.sync(() => call("subagent", { agent: "general", description: "review", prompt: "Review it." })),
     inspect: Effect.sync(() => call("qa_inspect", {})),
-    propose: last.pipe(
-      Effect.map(({ inspection }) => call("qa_propose", { inspection, edits: [{ cell: "C2", value: "Attached." }] })),
-    ),
+    propose: propose({ cell: "C2", value: "Attached." }),
+    close: propose({ cell: "D2", value: "Closed" }),
     write: last.pipe(Effect.map(({ proposal }) => call("qa_write", { proposal }))),
     answer: Effect.sync(() => JSON.parse(fs.readFileSync(workbook, "utf8"))[0].cells.C2),
   }
@@ -329,7 +335,7 @@ for (const [name, change] of Object.entries(meanwhile))
     }),
   )
 
-it.live("changed file access stops the lead despite a report", () =>
+it.live("removing another file from the deal leaves the lead working", () =>
   Effect.gen(function* () {
     const room = yield* deal
     yield* room.ask(
@@ -341,9 +347,9 @@ it.live("changed file access stops the lead despite a report", () =>
       room.select([]).pipe(Effect.orDie, Effect.andThen(room.write)),
     )
     yield* room.settled(1)
-    expect((yield* room.calls).filter((call) => call.name === "qa_write" && !call.error)).toEqual([])
-    expect(room.approved).toEqual([])
-    expect(yield* room.answer).toBeUndefined()
+    expect((yield* room.calls).map((call) => call.error ?? call.name).at(-1)).toBe("qa_write")
+    expect(room.approved).toEqual(["qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
   }),
 )
 
@@ -442,6 +448,74 @@ for (const working of [true, false])
       expect((yield* room.calls).map((call) => call.error)).toEqual([refused])
     }),
   )
+
+const verdict = (verdict: string, reason: string) => JSON.stringify({ verdict, reason })
+const goalOf = (room: Room) =>
+  PluginHost.storage(room.kv, GoalPlugin.Plugin.id)
+    .get(`session:${room.sessionID}`)
+    .pipe(Effect.map(Schema.decodeUnknownSync(Goal.State)))
+
+it.live("a goal saves to the log in its first and later rounds, and asks the banker each time", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.then(
+      room.inspect,
+      room.propose,
+      room.write,
+      room.say("Saved."),
+      room.say(verdict("continue", "The question is still open.")),
+      room.inspect,
+      room.close,
+      room.write,
+      room.say("Saved."),
+      room.say(verdict("done", "The log has every answer.")),
+    )
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual([
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+    ])
+    expect(room.approved).toEqual(["qa_write", "qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
+    expect(yield* goalOf(room)).toMatchObject({ status: "complete", reason: "The log has every answer." })
+    // The installed app has no shell, tests or credentials to ask for.
+    const notices = JSON.stringify((yield* room.requests).map((request) => request.messages))
+    expect(notices).toContain("Answer the open questions")
+    expect(notices).not.toMatch(/command output|test results|shell|credentials/)
+  }),
+)
+
+it.live("a save declined during a goal changes nothing and is not asked again", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    room.banker.reply = "reject"
+    yield* room.then(room.inspect, room.propose, room.write)
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect(room.approved).toEqual(["qa_write"])
+    expect(yield* room.answer).toBeUndefined()
+    expect(yield* goalOf(room)).toMatchObject({ status: "paused" })
+  }),
+)
+
+it.live("a goal that was paused no longer keeps the request open", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.then(room.say("I need the schedule."), room.say(verdict("blocked", "The schedule is missing.")))
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect(yield* goalOf(room)).toMatchObject({ status: "paused", reason: "The schedule is missing." })
+    yield* room.then(room.inspect)
+    yield* room.sessions.resume(room.sessionID)
+    yield* room.settled(2)
+    expect((yield* room.calls).map((call) => call.error)).toEqual([refused])
+  }),
+)
 
 it.live("a reviewer cannot use the log tools", () =>
   Effect.gen(function* () {
