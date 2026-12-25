@@ -315,7 +315,7 @@ impl MdStore {
         self.land();
         pictures
             .any(|src| self.source(directory, &src).is_none_or(|source| self.failure(&source).is_some()))
-            .then_some("A web picture could not be loaded.")
+            .then_some("A web picture could not be loaded. Web pictures can't load on networks that require a proxy.")
     }
 
     /// The picture for markdown image `src` in a reply of a session in `directory`, once it is
