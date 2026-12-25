@@ -11,6 +11,9 @@ const input = [
   "[Hidden sheet] [Hidden row] Q1: old's!C2: 10 [approximate formula =C1; verify result]",
   'Model!B6: Pass [formula =IF(B4>0,"Pass","Fail"); verify result]',
   "Model!B7: 7 [formula not readable; verify result]",
+  "Model!B9: [value unavailable] [formula =B4*2; verify result]",
+  'Model!B8: [empty] [formula =IF(B4<0,B4,""); verify result]',
+  'Old!B8:  [approximate formula =IF(B4<0,B4,""); verify result]',
 ].join("\n")
 const none = "Not compared with the results saved in the workbook."
 
@@ -29,23 +32,38 @@ test("says nothing if the results match", () => {
     "model!b6": "Pass",
     "'Q1: old''s'!C2": 10,
     "Model!B7": 7,
+    "Model!B8": "",
+    "Old!B8": "",
   }
   expect(Rebuilt.warning(input, { unchanged })).toBeUndefined()
 })
 
+test("tells an empty text from a zero", () => {
+  const warning = Rebuilt.warning(input, { unchanged: { "Model!B8": 0, "Old!B8": 0, "Model!B6": "" } })
+  for (const text of ["B8 (saved [empty], calculated 0), Old!B8 (saved [empty], calculated 0)", "calculated [empty])"])
+    expect(warning?.details[0]).toContain(text)
+})
+
 test("names cells without a saved result apart from those that differ", () => {
-  const unchanged = { "Model!B5": 1, "Model!Z9": 2, "Assumptions!B1": 0.05, "Model!B4": null }
+  const unchanged = { "Model!B5": 1, "Model!B9": 1, "Model!Z9": 2, "Assumptions!B1": 0.05, "Model!B4": null }
   const warning = Rebuilt.warning(input, { unchanged })
-  expect(warning?.summary).toBe("1 result differs from the workbook, 3 results not compared")
+  expect(warning?.summary).toBe("1 result differs from the workbook, 4 results not compared")
   expect(warning?.details[0]).toStartWith("Does not match the workbook: Model!B4 (saved 3641.4, calculated null).")
   expect(warning?.details[1]).toBe(
-    "Could not be compared, because the workbook has no saved formula result there: Model!B5, Model!Z9, Assumptions!B1.",
+    "Could not be compared, because the workbook has no saved formula result there: Model!B5, Model!B9, Model!Z9, Assumptions!B1.",
   )
 })
 
 test("says that nothing was compared, but only for a workbook with formulas", () => {
   for (const result of [3570, null, { enterpriseValue: 3570 }, { unchanged: {} }, { unchanged: 3570 }])
-    expect(Rebuilt.warning(input, result)).toEqual({ summary: "Not compared with the workbook", details: [none] })
-  expect(Rebuilt.warning(input, { unchanged: { "Assumptions!B1": 0.05 } })?.details).toContain(none)
+    expect(Rebuilt.warning(input, result)).toEqual({
+      summary: "Not compared with the workbook",
+      details: [none],
+      minor: true,
+    })
+  // A result that was meant to be compared is no plain total.
+  const unknown = Rebuilt.warning(input, { unchanged: { "Assumptions!B1": 0.05 } })
+  expect(unknown?.details).toContain(none)
+  expect(unknown).not.toHaveProperty("minor")
   expect(Rebuilt.warning("Data!A1: 5\nData!A2: 6", 11)).toBeUndefined()
 })

@@ -27,8 +27,8 @@ export function warning(input: string, result: unknown) {
       const [, cell, text] = line.exec(row) ?? []
       const end = text?.search(/ \[(?:display: |(?:approximate )?formula )/) ?? -1
       if (!cell || !text || !wanted.has(address(cell)) || !formula.test(text)) return []
-      const value = text.slice(0, end)
-      return value === "[result unresolved]" ? [] : [[address(cell), value] as const]
+      const value = shown(text.slice(0, end))
+      return ["[result unresolved]", "[value unavailable]"].includes(value) ? [] : [[address(cell), value] as const]
     }),
   )
   const compared = unchanged.flatMap(([cell, calculated]) => {
@@ -37,7 +37,7 @@ export function warning(input: string, result: unknown) {
   })
   const different = compared.filter((item) => !matches(item.saved, item.calculated))
   const missing = unchanged.flatMap(([cell]) => (saved.has(address(cell)) ? [] : [cell]))
-  const list = different.map((item) => `${item.cell} (saved ${item.saved}, calculated ${String(item.calculated)})`)
+  const list = different.map((item) => `${item.cell} (saved ${item.saved}, calculated ${shown(item.calculated)})`)
   const details = [
     ...(list.length
       ? [
@@ -50,7 +50,9 @@ export function warning(input: string, result: unknown) {
     ...(compared.length ? [] : ["Not compared with the results saved in the workbook."]),
   ]
   if (!details.length) return
-  if (!compared.length) return { summary: "Not compared with the workbook", details }
+  // Plain totals get this too. As a minor note, it doesn't take attention from real differences.
+  if (!compared.length)
+    return { summary: "Not compared with the workbook", details, ...(!unchanged.length && { minor: true }) }
   const summary = [
     ...(list.length
       ? [`${list.length} ${list.length === 1 ? "result differs" : "results differ"} from the workbook`]
@@ -60,9 +62,12 @@ export function warning(input: string, result: unknown) {
   return { summary: summary.join(", "), details }
 }
 
+// An empty text, as the Office engine writes it.
+const shown = (value: unknown) => String(value) || "[empty]"
+
 // The same tolerance as the recalculation in the Office engine.
 function matches(saved: string, calculated: unknown) {
-  if (typeof calculated !== "number") return saved.toLowerCase() === String(calculated).toLowerCase()
+  if (typeof calculated !== "number") return saved.toLowerCase() === shown(calculated).toLowerCase()
   const difference = Math.abs(Number(saved) - calculated)
   return difference <= 1e-6 * Math.max(Math.abs(Number(saved)), Math.abs(calculated)) || difference <= 1e-9
 }
