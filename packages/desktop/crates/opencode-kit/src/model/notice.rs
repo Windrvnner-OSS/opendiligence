@@ -82,6 +82,8 @@ pub enum NoticeKind {
     /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
     Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
     Text(String),
+    /// An automation asked for what follows. It starts work of its own, as the user's message does.
+    Automation(String),
     /// The run ended (an `idle` message): never shown, it closes the turn whose changed files
     /// Changed files lists.
     Idle,
@@ -240,6 +242,9 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
             }
             let bg = m["text"].as_str().and_then(super::parse_background_result);
             let source = m["metadata"]["source"].as_str();
+            if source == Some("automation") {
+                return Some(NoticeKind::Automation(description.unwrap_or("Automation").to_owned()));
+            }
             let is_subagent = source == Some("subagent")
                 || (source.is_none() && matches!(&bg, Some(b) if b.kind == super::BackgroundResultKind::Subagent));
             let is_shell = source == Some("shell")

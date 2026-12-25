@@ -191,7 +191,8 @@ fn hash_notice_spec(
         | NoticeKind::Instructions { .. }
         | NoticeKind::Restart
         | NoticeKind::Job { script: None, .. }
-        | NoticeKind::Text(_) => {
+        | NoticeKind::Text(_)
+        | NoticeKind::Automation(_) => {
             (TAG_NOTICE, message, alongside, from, run, pt.to_bits()).hash(h);
         }
     }

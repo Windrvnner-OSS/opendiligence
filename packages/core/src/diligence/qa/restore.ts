@@ -281,9 +281,11 @@ export const recover = Effect.gen(function* () {
     }
     return result
   })
+  const begun = new Set<unknown>()
   for (const { value } of yield* KV.scanAll(kv, '["qa.lastSave",')) {
     const saved = Option.getOrUndefined(decode(value))
     if (!saved || !Schema.is(Session.ID)(saved.session)) continue
+    begun.add(saved.callID)
     const id = saved.session
     if (saved.before === undefined && !claimed.has(id)) {
       yield* retire(global.data, saved.previous)
@@ -294,6 +296,32 @@ export const recover = Effect.gen(function* () {
     const observed = scope && (yield* observe(kv, scope, id, global.data))
     const result = yield* db.transaction(() => settle(id, observed), { behavior: "immediate" }).pipe(Effect.orDie)
     yield* committed(result)
+  }
+  // A draft lives only in memory. Say that it is gone rather than let the model continue without it.
+  for (const sessionID of yield* store.listSuspended()) {
+    const [step] = yield* store.messages({ sessionID, order: "desc", limit: 1 }).pipe(Effect.orElseSucceed(() => []))
+    if (step?.type !== "assistant") continue
+    const part = step.content.find((part) => part.type === "tool" && part.name === "qa_write")
+    if (part?.type !== "tool" || begun.has(part.id)) continue
+    // A shutdown has already settled the call. A crash left it running.
+    const settled = part.state.status === "error" && part.state.error.type === "aborted"
+    if (!settled && part.state.status !== "running") continue
+    const error = {
+      type: "workbook",
+      message: "The app closed before this Q&A draft was saved, so the draft is lost. Ask for it again.",
+    }
+    const failed = { sessionID, assistantMessageID: step.id, id: part.id, executed: part.executed === true, error }
+    const notice = {
+      sessionID,
+      assistantMessageID: step.id,
+      ordinal: step.content.filter((part) => part.type === "text").length,
+    }
+    if (!settled) yield* bus.publish(SessionEvent.Tool.Failed, failed)
+    yield* bus.publishAll([
+      [SessionEvent.Text.Started, notice],
+      [SessionEvent.Text.Ended, { ...notice, text: error.message }],
+      [SessionEvent.Execution.Failed, { sessionID, error }, { commit: (seq: number) => store.release(sessionID, seq) }],
+    ])
   }
   yield* sweep(kv, global.data).pipe(
     Effect.ignoreCause({ log: "Warn", message: "Could not remove unused workbook backups" }),

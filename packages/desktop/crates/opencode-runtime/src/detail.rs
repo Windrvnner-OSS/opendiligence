@@ -198,8 +198,9 @@ pub fn notice_placement(n: &opencode_kit::model::Notice, d: &Detail) -> Placemen
         // when Notices are hidden (`timelineNoticeRequired` in `session-ui/src/timeline/detail.ts`).
         (NoticeKind::Job { required: true, .. }, Placement::Hidden) => Placement::Separate,
         // What changed the session always stands on its own, whatever the setting
-        // (`timeline-next/rules.ts`'s `sessionEvent`).
-        (NoticeKind::Agent { .. } | NoticeKind::Model { .. } | NoticeKind::Moved { .. }, _) => Placement::Separate,
+        // (`timeline-next/rules.ts`'s `sessionEvent`). So does an automation's request: hidden, its
+        // run would join the turn above, which shows only its last step's error.
+        (NoticeKind::Agent { .. } | NoticeKind::Model { .. } | NoticeKind::Moved { .. } | NoticeKind::Automation(_), _) => Placement::Separate,
         (_, p) => p,
     }
 }

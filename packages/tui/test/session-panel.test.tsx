@@ -280,7 +280,8 @@ test("narrow terminals show the panel full screen, then compact, and dock again 
 
   // Narrower still, the full screen keeps the compact panel rendering without a prompt to focus.
   setup.resize(80, 36)
-  await setup.waitFor(() => panel.width === 80 && setup.renderer.root.findDescendantById("diff-footer") !== undefined)
+  // The footer exists before it is drawn, and the texts below are read from the drawn frame.
+  await setup.waitForFrame(() => panel.width === 80 && text(setup, "diff-review-count") === "1/4")
   retained()
   expect(setup.renderer.root.findDescendantById("diff-files")).toBeUndefined()
   expect(text(setup, "diff-review-count")).toBe("1/4")

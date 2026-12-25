@@ -150,7 +150,7 @@ pub(super) fn return_tab_dir(s: &App, server: &ServerKey) -> Option<String> {
 }
 
 fn default_draft_dir(s: &App, server: &ServerKey) -> Option<String> {
-    if let Some(dir) = return_tab_dir(s, server) {
+    if let Some(dir) = return_tab_dir(s, server).filter(|d| !opencode_kit::path::is_scratch(d)) {
         return Some(dir);
     }
     if server == crate::servers::runtime::active(s) {
@@ -182,17 +182,12 @@ pub fn draft_target(s: &App, selected: Option<&Entry>) -> Option<(ServerKey, Str
     }
     let active = crate::servers::runtime::active(s);
     let pick = |key: &ServerKey, srv: &ServerState| -> Option<String> {
-        if let Some((d, _)) = srv
-            .commands
-            .iter()
-            .find(|(d, c)| !d.is_empty() && **c == CmdOffer::Offered)
-        {
-            return Some(d.clone());
-        }
-        if srv.commands.get("") == Some(&CmdOffer::Offered) {
-            return default_draft_dir(s, key);
-        }
-        None
+        let offered = || srv.commands.iter().filter(|(_, c)| **c == CmdOffer::Offered);
+        offered().next()?;
+        // The deal the reader came from, not whichever folder was asked about the command first.
+        default_draft_dir(s, key)
+            .filter(|d| srv.commands.get(d) != Some(&CmdOffer::Absent))
+            .or_else(|| offered().map(|(d, _)| d).find(|d| !d.is_empty()).cloned())
     };
     if let Some(dir) = st.servers.get(active).and_then(|srv| pick(active, srv)) {
         return Some((active.clone(), dir));

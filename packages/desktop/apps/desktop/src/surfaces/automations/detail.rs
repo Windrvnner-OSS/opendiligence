@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::App;
 
 use super::AUTOMATIONS;
-use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, relative_time, status_label, trigger_time_span};
+use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, outcome_note, relative_time, status_label, trigger_time_span};
 use super::parts::{
     BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, rule, copy_path_button, field, inline_token,
     selectable_text, session_link,
@@ -24,7 +24,7 @@ pub(super) const DO_BODY: &str = "auto-do-body";
 
 pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, width: f32) -> El {
     let info = &entry.row;
-    let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
+    let failed = info.last_outcome == Some(AutomationOutcome::Failed);
     let busy = !matches!(s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Idle);
     let running = source::is_running(s, entry);
     let mut definition = col().w_full().child(action_section(p, s, entry));
@@ -148,6 +148,11 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
         .child(status_el)
         .child(text("·").font(BODY).color(p.faint))
         .child(trigger_el);
+    if let Some(note) = outcome_note(info) {
+        sub = sub
+            .child(text("·").font(BODY).color(p.faint))
+            .child(status_pill(p.warning, true, text(note).key("auto-last-outcome").font(BODY).color(p.muted)));
+    }
     if multi_project && !entry.project_name.trim().is_empty() {
         sub = sub
             .child(text("·").font(BODY).color(p.faint))

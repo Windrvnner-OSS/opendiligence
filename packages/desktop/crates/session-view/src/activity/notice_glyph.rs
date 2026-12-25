@@ -117,7 +117,7 @@ pub(crate) struct NoticeHeading {
 impl NoticeHeading {
     pub(crate) fn new(kind: &NoticeKind) -> Option<Self> {
         let (title, style) = match kind {
-            NoticeKind::Text(t) => (first_line(t)?, HeadingStyle::Plain),
+            NoticeKind::Text(t) | NoticeKind::Automation(t) => (first_line(t)?, HeadingStyle::Plain),
             NoticeKind::Instructions { .. } => (instructions_updated().into(), HeadingStyle::Plain),
             NoticeKind::Restart => (restart().into(), HeadingStyle::Plain),
             NoticeKind::Job { id, description, script: Some(outcome), .. } => {
@@ -209,7 +209,7 @@ pub(crate) fn tile<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, r
             let left = text(t.clone()).key("label").font(UI).color(ink).truncate_fade().shrink().min_w(0.0);
             notice_row(st, left, tiles::right_meta(p, word, None, None), said)
         }
-        NoticeKind::Text(t) => {
+        NoticeKind::Text(t) | NoticeKind::Automation(t) => {
             let left = text(t.clone()).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
             notice_row(TileState::Done, left, None, t.clone())
         }
@@ -268,7 +268,7 @@ pub(crate) fn classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice
             ];
             line(true, said, kids)
         }
-        NoticeKind::Text(t) | NoticeKind::Job { description: t, script: None, required: false, .. } => {
+        NoticeKind::Text(t) | NoticeKind::Automation(t) | NoticeKind::Job { description: t, script: None, required: false, .. } => {
             line(false, t.clone(), vec![faint_med("label", t.clone()).help(t.clone())])
         }
         _ => col(),

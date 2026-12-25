@@ -645,6 +645,16 @@ pub fn status_label(row: &AutomationInfo) -> &'static str {
     }
 }
 
+/// What the last run needs the reader to know when it didn't simply run on time. A failure has its own card.
+pub fn outcome_note(row: &AutomationInfo) -> Option<&'static str> {
+    match row.last_outcome? {
+        AutomationOutcome::Late => Some(t!("rune.automations.outcome.late")),
+        AutomationOutcome::Skipped => Some(t!("rune.automations.outcome.skipped")),
+        AutomationOutcome::Disabled => Some(t!("rune.automations.outcome.disabled")),
+        _ => None,
+    }
+}
+
 /// Row sort order: Active (earliest next_due_at first), then Paused, then Done; ties broken by
 /// time.updated descending (format.ts:compareAutomations).
 pub fn compare_automations(a: &AutomationInfo, b: &AutomationInfo) -> Ordering {
