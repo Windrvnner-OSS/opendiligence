@@ -43,23 +43,25 @@ export const discover = Effect.fn("North.discover")(
       if (cursor) seen.add(cursor)
     } while (cursor)
 
-    // ModelSummary.id is unique, but Chat takes the model name and has no provider-instance selector.
-    const names = Object.groupBy(all, (item) => item.name)
-    const ids = Object.groupBy(all, (item) => item.id)
-    const unique = all.filter((item) => names[item.name]?.length === 1 && ids[item.id]?.length === 1)
-    if (all.length && !unique.length)
-      return yield* Effect.fail(new Error("No unambiguous North Chat models are available."))
-    return unique.map((item): Model.Info => {
-      const model = Model.Info.default(providerID, Model.ID.make(item.id))
+    // Chat takes the model name and has no provider-instance selector. North picks among models that share a name, so
+    // they are one choice that names them all, with the limits every one of them can meet.
+    return Array.from(Map.groupBy(all, (item) => item.name).values(), (items): Model.Info => {
+      const model = Model.Info.default(providerID, Model.ID.make(items[0].id))
+      const labels = items.map(
+        (item) => `${item.display_name || item.name} (${item.provider.instance || item.provider.name})`,
+      )
       return {
         ...model,
-        modelID: Model.ID.make(item.name),
-        name: `${item.display_name || item.name} (${item.provider.instance || item.provider.name})`,
-        limit: { context: item.context_length || model.limit.context, output: item.max_tokens || model.limit.output },
+        modelID: Model.ID.make(items[0].name),
+        name: [...new Set(labels)].join(" or "),
+        limit: {
+          context: Math.min(...items.map((item) => item.context_length || model.limit.context)),
+          output: Math.min(...items.map((item) => item.max_tokens || model.limit.output)),
+        },
         // strict_tools is the optional strict mode, not a flag for ordinary function calling.
         capabilities: {
           tools: true,
-          input: item.supported_parameters?.includes("vision") ? ["text", "image"] : ["text"],
+          input: items.every((item) => item.supported_parameters?.includes("vision")) ? ["text", "image"] : ["text"],
           output: ["text"],
         },
       }

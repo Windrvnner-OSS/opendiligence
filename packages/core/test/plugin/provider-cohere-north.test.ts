@@ -129,13 +129,12 @@ it.effect("discovers every North page using the same prefix and bearer and separ
   }),
 )
 
-it.effect("rejects invalid credentials, repeated cursors and ambiguous Chat names without using a partial list", () =>
+it.effect("rejects invalid credentials and repeated cursors without using a partial list", () =>
   Effect.gen(function* () {
     const page = { data: [], next_token: "same" }
     for (const log of [
       recording(Response.json({ message: "synthetic" }, { status: 401 })),
       recording(Response.json(page), Response.json(page)),
-      recording(Response.json({ data: [listed, { ...listed, id: "other" }] })),
     ]) {
       const error = yield* discover("https://north.example/api", "synthetic").pipe(
         Effect.provide(log.http),
@@ -144,6 +143,27 @@ it.effect("rejects invalid credentials, repeated cursors and ambiguous Chat name
       expect(error.message).not.toContain("synthetic")
       expect(log.sent.length).toBeLessThanOrEqual(2)
     }
+  }),
+)
+
+it.effect("shows models that share a Chat name as one that names them all", () =>
+  Effect.gen(function* () {
+    const other = {
+      ...listed,
+      id: "model-28",
+      provider: { ...listed.provider, instance: "beta" },
+      context_length: 8000,
+      max_tokens: 6000,
+      supported_parameters: [],
+    }
+    const log = recording(Response.json({ data: [listed, { ...listed, id: "model-29", name: "second" }, other] }))
+    const models = yield* discover("https://north.example/api", "synthetic").pipe(Effect.provide(log.http))
+    expect(models.map((m) => [String(m.id), String(m.modelID), m.name])).toEqual([
+      ["model-27", "command-r-plus", "Command R+ (alpha) or Command R+ (beta)"],
+      ["model-29", "second", "Command R+ (alpha)"],
+    ])
+    // North picks which one answers, so a request must fit both.
+    expect(models[0]).toMatchObject({ limit: { context: 8000, output: 4000 }, capabilities: { input: ["text"] } })
   }),
 )
 
