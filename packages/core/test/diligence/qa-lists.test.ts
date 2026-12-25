@@ -144,6 +144,21 @@ test("a list with another name for Question can have the most of the chosen head
   )
 })
 
+test("the list with the most of the chosen headings can have another name for Answer", () => {
+  const all = {
+    ...{ A1: "No.", B1: "Question", C1: "Reply", A2: 1, B2: "Provide the leases." },
+    ...{ A5: "No.", B5: "Question", C5: "Response", D5: "Status", A6: 2, B6: "Provide the permits.", C6: "Attached." },
+  }
+  const chosen = { ...columns, date: null }
+  const list = (all: Cells, header?: number) =>
+    Workbook.log([sheet(all)], "Q&A", chosen, undefined, undefined, undefined, header)
+  expect(list(all, 1)).toMatchObject({ columns: { answer: "C" }, missing: ["status"] })
+  expect(list(all, 5)).toMatchObject({ columns: { answer: "C", status: "D" }, missing: [] })
+  // With one list, only the chosen name counts.
+  const { A5, B5, C5, D5, ...one } = all
+  expect(() => list({ ...one, C1: "Response", D1: "Status" })).toThrow('The "Reply" heading is missing.')
+})
+
 test("the chosen headings are found in whichever list has them", () => {
   const all = { ...cells, F11: " category " }
   const log = Workbook.checkLog([sheet(all)], "Q&A", { ...columns, category: "Category" })

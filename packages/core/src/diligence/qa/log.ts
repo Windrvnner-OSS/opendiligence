@@ -152,7 +152,7 @@ type Row = ReturnType<typeof read>[number]
 const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pair.key === key)
 const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
 
-// The headings of a list that the banker's columns weren't chosen for: the chosen names, then those the app knows.
+// The headings of one of several lists: the chosen names, then those the app knows.
 function matched(own: Row["pairs"], known: Row["pairs"], chosen: Project.Columns) {
   // Two columns can match a name that wasn't chosen for this list, so neither is used.
   const single = (pairs: Row["pairs"]) =>
@@ -183,9 +183,8 @@ function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: stri
     count(row) * 2 >= needed.length && (count(row) > 1 || needed.length === 1 || repeated(row))
   const known = new Map(read(sheet).map(({ row, pairs }) => [row, pairs]))
   const candidates = rows.flatMap((row) => {
-    if (row === best) return [{ ...row, other: false }]
-    const list = { ...row, pairs: matched(row.pairs, known.get(row.row) ?? [], chosen), other: true }
-    return recognized(list) ? [list] : []
+    const list = { ...row, pairs: matched(row.pairs, known.get(row.row) ?? [], chosen) }
+    return row === best || recognized(list) ? [list] : []
   })
   // Group headings can be directly above the headings. The row with more of the chosen ones is the list's own.
   const lists = candidates.filter((list) =>
@@ -217,8 +216,12 @@ function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: stri
     if (pairs.some((pair) => pair.key !== key && pair.column === cell.column))
       throw new Error(`${heading} is chosen for two columns. Choose a different heading for each.`)
   }
+  // One list has only the chosen names. Several can each have their own.
+  const several = lists.length > 1
   return lists.map((list) => ({
     ...list,
+    pairs: several ? list.pairs : pairs,
+    several,
     top: candidates.some(({ row }) => row === list.row - 1) ? list.row - 1 : list.row,
   }))
 }
@@ -312,13 +315,13 @@ export function lists(
     // A log saved without columns can have merged group headings, or formulas that repeat its own.
     const full = chosen ? original : typed(original, [])
     const matches = !chosen
-      ? read(evidence[i]!).flatMap((row) => (recognized(row) ? [{ ...row, other: false, top: row.row }] : []))
+      ? read(evidence[i]!).flatMap((row) => (recognized(row) ? [{ ...row, several: false, top: row.row }] : []))
       : chosen.question
         ? locate(full, read(full, chosen), chosen, advice, required)
         : []
     if (matches.some(({ row }, i) => matches[i + 1]?.row === row + 1)) return []
     const titles = matches.map(({ top }, i) => titled(full, top, matches[i - 1]))
-    const parts = matches.map(({ row: header, pairs, other }, i) => {
+    const parts = matches.map(({ row: header, pairs, several }, i) => {
       // The next list and its title aren't part of this one.
       const next = titles[i + 1]?.start
       const sheet = next ? above(full, next) : full
@@ -338,7 +341,7 @@ export function lists(
       // The other side can hide a column or row that still tells two questions apart.
       const everything = { ...sheet, cells: { ...sheet.cells, ...sheet.hidden } }
       const heads = (chosen?: Project.Columns) => read(everything, chosen).find(({ row }) => row === header)!.pairs
-      const every = other ? matched(heads(chosen), heads(), chosen!) : heads(chosen)
+      const every = several ? matched(heads(chosen), heads(), chosen!) : heads(chosen)
       const all = access(everything, {
         ...Object.fromEntries(every.map((pair) => [pair.key, pair.column])),
         ...columns,
