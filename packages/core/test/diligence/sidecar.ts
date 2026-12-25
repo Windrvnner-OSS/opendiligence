@@ -595,7 +595,10 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const warned = { warning: { details: [all] } }
     expect((yield* call("grep", { pattern: "Lease" })).metadata).toMatchObject(warned)
     expect((yield* call("glob", { pattern: "**/*", limit: 1 })).metadata).toMatchObject(warned)
-    expect(yield* text("deal_changes", {})).toContain(all)
+    const checked = yield* call("deal_changes", {})
+    expect(JSON.stringify(checked.content)).toContain(all)
+    expect(checked.metadata).toMatchObject({ warning: { summary: "Archive folders not checked" } })
+    expect(checked.metadata).not.toHaveProperty("warning.minor")
     const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
     expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
@@ -604,6 +607,12 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
     expect(whole.metadata).not.toHaveProperty("warning")
     expect(current.metadata).not.toHaveProperty("warning")
+    // Every check says since when changes are known. Alone, that must not look like something is missing.
+    yield* write("Lease.txt", "Lease")
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["Lease.txt"] } })
+    expect((yield* call("deal_changes", {})).metadata).toMatchObject({
+      warning: { summary: "Earlier changes not known", minor: true },
+    })
   }),
 )
 

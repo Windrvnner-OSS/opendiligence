@@ -69,6 +69,9 @@ export const Plugin = {
                 changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
               }
               const next = offset + page.length
+              const archives = leftOut(
+                yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal)),
+              )
               const notes = [
                 ...(checked.since === undefined
                   ? []
@@ -79,17 +82,22 @@ export const Plugin = {
                   ? [`Not checked, because they are missing or can't be read: ${checked.unread.join(", ")}.`]
                   : []),
                 ...ToolSearch.linked(checked.links),
-                ...leftOut(yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal))),
+                ...archives,
               ]
-              const incomplete = checked.unread.length > 0 || checked.links.length > 0
+              const summary =
+                checked.unread.length || checked.links.length
+                  ? "Some files not checked"
+                  : archives.length
+                    ? "Archive folders not checked"
+                    : undefined
               return {
                 content: JSON.stringify({ notes, changes, next: next < entries.length ? next : undefined }),
                 metadata: notes.length
                   ? {
-                      warning: {
-                        summary: incomplete ? "Some files not checked" : "Earlier changes not known",
-                        details: notes,
-                      },
+                      // Every check says since when changes are known, so that alone is a minor note.
+                      warning: summary
+                        ? { summary, details: notes }
+                        : { summary: "Earlier changes not known", details: notes, minor: true },
                     }
                   : undefined,
               }
