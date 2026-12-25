@@ -21391,6 +21391,9 @@
           "running": {
             "type": "boolean"
           },
+          "problem": {
+            "$ref": "#/components/schemas/Automation.Problem"
+          },
           "state": {},
           "time": {
             "type": "object",
@@ -21412,6 +21415,10 @@
       "Automation.Outcome": {
         "type": "string",
         "enum": ["fired", "late", "skipped", "disabled", "failed", "expired"]
+      },
+      "Automation.Problem": {
+        "type": "string",
+        "enum": ["chat-deleted", "folder-unavailable"]
       },
       "Automation.PromptActionInput": {
         "type": "object",
