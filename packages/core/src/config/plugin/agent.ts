@@ -1,6 +1,7 @@
 export * as ConfigAgentPlugin from "./agent.js"
 
 import { Installation } from "../../diligence/installation.js"
+import { ModelChoices } from "../../diligence/model-choices.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
@@ -40,6 +41,7 @@ export const Plugin = define({
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
+    const chosen = ModelChoices.file(global.config)
     const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
@@ -83,7 +85,8 @@ export const Plugin = define({
           const exists = editor.get(agentID) !== undefined
           editor.update(agentID, (agent) => {
             if (!exists) agent.permissions.push(...permissions)
-            if (!Installation.desktop && item.model !== undefined)
+            // In the installed app only the user picks a model, never an administrator's OpenCode config.
+            if ((!Installation.desktop || document.path === chosen) && item.model !== undefined)
               agent.model = {
                 id: item.model.model,
                 providerID: item.model.providerID,
