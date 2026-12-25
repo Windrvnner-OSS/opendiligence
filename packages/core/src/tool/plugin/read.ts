@@ -68,6 +68,7 @@ export const Plugin = {
     const sessions = scoped && Option.getOrThrow(yield* Effect.serviceOption(SessionStore.Service))
     const generate = scoped && Option.getOrThrow(yield* Effect.serviceOption(Generate.Service))
     const access = yield* FileAccess.Service
+    const fs = yield* FSUtil.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
     const sessionInstructions = yield* SessionInstructions.Service
@@ -76,14 +77,16 @@ export const Plugin = {
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
 
-    // A deal chat may also read the files that belong to one of the user's skills.
+    // A deal chat may also read the files that belong to one of the user's skills, but not what a link there leads to.
     const ownSkill = Effect.fnUntraced(function* (file: string) {
       if (Skill.isUri(file)) return true
       if (!isAbsolute(file)) return false
-      return (yield* skills.list()).some((skill) => {
+      const target = yield* fs.resolve(file)
+      const folders = (yield* skills.list()).flatMap((skill) => {
         const location = Skill.locate(skill)
-        return location._tag === "disk" && FSUtil.contains(location.directory, path.resolve(file))
+        return location._tag === "disk" ? [location.directory] : []
       })
+      return (yield* Effect.forEach(folders, fs.resolve)).some((folder) => FSUtil.contains(folder, target))
     })
 
     yield* ctx.tool

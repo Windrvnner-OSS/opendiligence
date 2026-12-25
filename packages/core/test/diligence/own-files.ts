@@ -1,5 +1,6 @@
 // The installed app reads the user's own settings folder, and nothing that a deal folder brings.
 import { expect } from "bun:test"
+import { symlink } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { Agent } from "@opencode/core/agent"
@@ -71,6 +72,8 @@ await Promise.all([
   write(path.join(deal, "VDR/claim.txt"), "Claim"),
   write(path.join(deal, ".opencode/agents/room.md"), "---\ndescription: room\n---\nRoom instruction"),
 ])
+// A junction needs no special rights on Windows.
+await symlink(path.join(deal, "VDR"), path.join(own, "skills/memo/linked"), "junction")
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -175,6 +178,7 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
       for (const file of [
         path.join(own, "opencode.json"),
         path.join(own, "skills/memo/../../opencode.json"),
+        path.join(own, "skills/memo/linked/claim.txt"),
         "AGENTS.md",
       ])
         expect((yield* read(file))._tag).toBe("Failure")
