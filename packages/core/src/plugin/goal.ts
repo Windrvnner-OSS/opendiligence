@@ -10,6 +10,8 @@ import { Installation } from "../diligence/installation.js"
 import { KV } from "../kv.js"
 import { Session } from "../session.js"
 import type { SessionMessage } from "../session/message.js"
+import { SessionStep } from "../session/runner/step.js"
+import { toSessionError } from "../session/to-session-error.js"
 import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
@@ -44,14 +46,18 @@ const WORDS = Installation.desktop
       evidence: "the relevant passages, figures or file contents",
       results: "tool results and file contents",
       needs: "a decision or a missing document",
+      usage: "Write what you want done after /goal.",
+      restarted: "The app was closed while it worked on the goal. Resume to continue.",
+      unclear: "The app couldn't tell whether the goal is reached. Resume to continue.",
     }
   : {
       evidence: "command output, test results or the relevant file contents",
       results: "tool results, command output and file contents",
       needs: "a decision, credentials or a manual step",
+      usage: "Usage: /goal <objective> | pause | resume | clear",
+      restarted: "The server restarted while the goal was active",
+      unclear: "The goal reviewer gave no usable verdict",
     }
-
-const USAGE = "Usage: /goal <objective> | pause | resume | clear"
 
 export const Plugin = define({
   id: "opencode.goal",
@@ -98,6 +104,20 @@ export const Plugin = define({
       read(sessionID).pipe(
         Effect.flatMap((goal) => (goal?.status === "active" ? settle(sessionID, goal, "paused", reason) : Effect.void)),
       )
+
+    // Declining a request ends the run like a stop does, so the last answer's tool calls tell them apart.
+    const declined = Effect.fn("GoalPlugin.declined")(function* (sessionID: Session.ID) {
+      if (!Installation.desktop) return undefined
+      const recent = yield* sessions.messages({ sessionID, order: "desc", limit: 5 })
+      const answer = recent.find((message) => message.type === "assistant")
+      const tool = answer?.content.find(
+        (part) => part.type === "tool" && part.state.status === "error" && part.state.error.message === SessionStep.DECLINED,
+      )
+      if (tool?.type !== "tool") return undefined
+      return tool.name === "qa_write"
+        ? "You declined the change to the Q&A log. Resume to continue."
+        : "You declined a request. Resume to continue."
+    })
 
     // One compaction per round when the reviewer's request is too large; a second overflow pauses instead. An entry
     // lives only until the reviewer answers or the goal pauses.
@@ -163,7 +183,7 @@ export const Plugin = define({
         wait:
           shells.length === 0 ? "" : '{"verdict":"wait","reason":"<the running shell whose result the goal needs>"}\n',
       })
-      const attempt = ctx.session.generate({ sessionID, prompt }).pipe(
+      const attempt = sessions.generate({ sessionID, prompt, showRetries: Installation.desktop }).pipe(
         Effect.map((result) => {
           const verdict = parseVerdict(result.text)
           if (verdict?.verdict === "paused" && !users) return undefined
@@ -191,7 +211,7 @@ export const Plugin = define({
       const goal = yield* read(sessionID)
       if (goal?.status !== "active") return
       if (goal.boot !== boot())
-        return yield* settle(sessionID, goal, "paused", "The server restarted while the goal was active")
+        return yield* settle(sessionID, goal, "paused", WORDS.restarted)
       // The Session's own running subagent, image, video or script wakes it with its notice, and the hook runs again then. A
       // grandchild reports to its own parent, so it would never wake this Session.
       if (
@@ -228,7 +248,7 @@ export const Plugin = define({
         return
       }
       if (verdict === undefined)
-        return yield* settle(sessionID, latest, "paused", "The goal reviewer gave no usable verdict")
+        return yield* settle(sessionID, latest, "paused", WORDS.unclear)
       if (verdict.verdict === "wait") return
       if (verdict.verdict === "done") return yield* settle(sessionID, latest, "complete", verdict.reason)
       if (verdict.verdict !== "continue") return yield* settle(sessionID, latest, "paused", verdict.reason)
@@ -260,7 +280,9 @@ export const Plugin = define({
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : Effect.logWarning("goal continuation failed", { sessionID: event.sessionID, cause }).pipe(
-                Effect.andThen(pauseActive(event.sessionID, "The goal stopped after an error")),
+                Effect.andThen(
+                  pauseActive(event.sessionID, `The goal check failed: ${toSessionError(Cause.squash(cause)).message}`),
+                ),
                 Effect.catchCause(() => Effect.void),
               ),
         ),
@@ -354,13 +376,15 @@ export const Plugin = define({
             )
           // Shutdown keeps the goal active; the next process sees the boot change and pauses it.
           if (event.type === "session.execution.interrupted" && event.data.reason !== "user") return Effect.void
-          const reason =
-            event.type === "session.execution.failed"
-              ? `The session failed: ${event.data.error.message}`
-              : "Stopped by the user"
-          return pauseActive(event.data.sessionID, reason).pipe(
+          return Effect.gen(function* () {
+            const reason =
+              event.type === "session.execution.failed"
+                ? `The session failed: ${event.data.error.message}`
+                : ((yield* declined(sessionID)) ?? "Stopped by the user")
+            yield* pauseActive(sessionID, reason)
+          }).pipe(
             Effect.catchCause((cause) =>
-              Effect.logWarning("failed to pause goal", { sessionID: event.data.sessionID, cause }),
+              Effect.logWarning("failed to pause goal", { sessionID, cause }),
             ),
           )
         }),
@@ -383,7 +407,7 @@ export const Plugin = define({
             if (Option.isNone(session)) return yield* ctx.storage.remove(entry.key)
             const goal = Option.getOrUndefined(decodeState(entry.value))
             if (goal?.status !== "active" || goal.boot === boot()) return
-            yield* settle(session.value.id, goal, "paused", "The server restarted while the goal was active")
+            yield* settle(session.value.id, goal, "paused", WORDS.restarted)
           }),
         { discard: true },
       )
@@ -401,7 +425,11 @@ export const Plugin = define({
             const text = unquote(input.prompt.text.trim())
             const control = text.toLowerCase()
             const goal = yield* read(input.sessionID)
-            if (text === "") return yield* Effect.fail(new Error(goal ? `${describe(goal)}\n${USAGE}` : USAGE))
+            // The installed app shows the goal above the chat, so there this only asks for one.
+            if (text === "")
+              return yield* Effect.fail(
+                new Error(goal && !Installation.desktop ? `${describe(goal)}\n${WORDS.usage}` : WORDS.usage),
+              )
 
             if (control === "pause") {
               if (goal?.status !== "active") return yield* Effect.fail(new Error("No active goal to pause."))

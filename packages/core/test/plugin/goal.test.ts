@@ -301,6 +301,25 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("says why the goal check failed", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      yield* serve((request) =>
+        isReview(request)
+          ? TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "Key rejected" }) }))
+          : TestLLM.text("Working on it", "work"),
+      )
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Write the report" })
+      yield* sessions.wait(session.id)
+
+      const paused = yield* goal(session.id)
+      expect(paused?.status).toBe("paused")
+      expect(paused?.reason).toContain("The goal check failed: Key rejected")
+    }),
+  )
+
   it.live("drops the reviewer's verdict when the goal is paused while it runs", () =>
     Effect.gen(function* () {
       const session = yield* project()

@@ -497,6 +497,46 @@ it.effect("regenerates a failed partial answer without mutating Session history"
   }).pipe(Effect.provide(TestLLM.layer())),
 )
 
+it.effect("shows a retry on the latest settled answer when asked to", () =>
+  Effect.gen(function* () {
+    const { db, bus, instructions, session, instances } = yield* setup
+    yield* InstructionState.prepare(db, bus, instructions, sessionID)
+    const answer = SessionMessage.ID.create()
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID: answer,
+      agent: Agent.ID.make("build"),
+      model: { id: ID.make("generate-model"), providerID: Provider.ID.make("test") },
+      started: 0,
+    })
+    yield* bus.publish(SessionEvent.Step.Ended, {
+      sessionID,
+      assistantMessageID: answer,
+      finish: "stop",
+      cost: Money.USD.zero,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    const llm = yield* TestLLM.Test
+    yield* llm.push(
+      TestLLM.failAfter(new AIError({ reason: new AIError.RateLimit({ message: "Too many requests" }) })),
+      TestLLM.text("Fresh answer", "success"),
+    )
+    const result = yield* SessionGenerate.generate({ session, prompt: "Judge", showRetries: true }).pipe(
+      Effect.provideService(Instance.Service, instances),
+      Effect.provideService(AI.Service, TestAI.make(llm)),
+      Effect.forkChild({ startImmediately: true }),
+    )
+    yield* llm.wait(1)
+    yield* TestClock.adjust("1 second")
+    const rows = yield* db.select().from(SessionMessageTable).all()
+    expect(rows.flatMap((row) => ("retry" in row.data && row.data.retry ? [{ id: row.id, ...row.data.retry }] : []))).toEqual([
+      expect.objectContaining({ id: answer, attempt: 2, error: expect.objectContaining({ type: "provider.rate-limit" }) }),
+    ])
+    yield* TestClock.adjust("3 seconds")
+    expect((yield* Fiber.join(result)).text).toBe("Fresh answer")
+  }).pipe(Effect.provide(TestLLM.layer())),
+)
+
 it.effect("includes the selected skill and rejects unknown skills before generation", () =>
   Effect.gen(function* () {
     requests.length = 0

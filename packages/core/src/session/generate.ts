@@ -2,7 +2,7 @@ export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
 import { AI, AIError, type LLMRequest, Message, SystemPart } from "@opencode/ai/effect"
-import { Effect, type JsonSchema } from "effect"
+import { Clock, Effect, type JsonSchema } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -24,6 +24,7 @@ import { Tool } from "@opencode/schema/tool"
 import type { Snapshot } from "../tool.js"
 import type { SessionRunnerModel } from "./runner/model.js"
 import type { SessionSchema } from "./schema.js"
+import { toSessionError } from "./to-session-error.js"
 import { SessionUsage } from "./usage.js"
 
 export type Error =
@@ -57,6 +58,8 @@ export interface Input {
   readonly model?: Model.Ref
   /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
+  /** Show retries on the latest answer, as a step's are. Only while the Session runs: its next step or end clears them. */
+  readonly showRetries?: boolean
 }
 
 const userMessage = Effect.fnUntraced(function* (input: Input) {
@@ -108,7 +111,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             messages: [message],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
-          return { session: input.session, model, prepared: req }
+          return { session: input.session, model, prepared: req, answer: undefined }
         })
       : Effect.gen(function* () {
           const selection = yield* context.select(input.session.id)
@@ -143,14 +146,33 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             ],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
-          return { session: selection.session, model, prepared: req }
+          return {
+            session: selection.session,
+            model,
+            prepared: req,
+            answer: input.showRetries ? history.messages.findLast((item) => item.type === "assistant")?.id : undefined,
+          }
         })
     yield* Effect.logInfo("sending session generation request", {
       sessionID: prepared.session.id,
       providerID: prepared.model.ref.providerID,
       modelID: prepared.model.ref.id,
     })
-    const send = (request: LLMRequest) => llm.generate(request, prepared.prepared.options).pipe(ModelRetry.retry)
+    const answer = prepared.answer
+    const send = (request: LLMRequest) =>
+      ModelRetry.retry(
+        llm.generate(request, prepared.prepared.options),
+        answer &&
+          Effect.fnUntraced(function* (retry) {
+            yield* bus.publish(SessionEvent.RetryScheduled, {
+              sessionID: prepared.session.id,
+              assistantMessageID: answer,
+              attempt: retry.attempt,
+              at: (yield* Clock.currentTimeMillis) + retry.delay,
+              error: toSessionError(retry.cause),
+            })
+          }),
+      )
     const run = send(prepared.prepared.request)
     // Providers or gateways that only accept tool_choice: "auto" reject named toolChoice (#45953). Fall back once to
     // "auto" with only the output tool offered, nudging the model to call it.

@@ -131,7 +131,7 @@ pub fn current_step<'a>(t: &'a Transcript, revert: Option<&str>) -> Option<(&'a 
         !matches!(m, Message::Notice(n) if !n.kind.is_idle())
     });
     match last {
-        Some(Message::Assistant(a)) if a.completed.is_none() && (!a.has_error() || a.retry().is_some()) => {
+        Some(Message::Assistant(a)) if a.retry().is_some() || (a.completed.is_none() && !a.has_error()) => {
             Some((t.messages[start].id(), a))
         }
         _ => None,

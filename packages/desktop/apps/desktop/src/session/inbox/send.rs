@@ -270,6 +270,11 @@ impl App {
             return;
         }
         let command = self.slash_command(&wire.text);
+        // Said here, so the words stay in the composer and no empty chat starts.
+        if command.as_ref().is_some_and(|(name, args)| name == "goal" && args.trim().is_empty()) {
+            crate::status_toast::say(self, "Write what you want done after /goal", "");
+            return;
+        }
         // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
         // prompts when no available model is selected so the composer stays intact and no empty
         // session starts.

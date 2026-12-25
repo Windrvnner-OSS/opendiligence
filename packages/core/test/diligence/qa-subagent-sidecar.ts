@@ -529,7 +529,10 @@ it.live("a save declined during a goal changes nothing and is not asked again", 
     yield* room.settled(1)
     expect(room.approved).toEqual(["qa_write"])
     expect(yield* room.answer).toBeUndefined()
-    expect(yield* goalOf(room)).toMatchObject({ status: "paused" })
+    expect(yield* goalOf(room)).toMatchObject({
+      status: "paused",
+      reason: "You declined the change to the Q&A log. Resume to continue.",
+    })
   }),
 )
 
