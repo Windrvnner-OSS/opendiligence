@@ -1,7 +1,6 @@
-import { expect } from "bun:test"
-import { Context, Deferred, Effect } from "effect"
+import { expect, test } from "bun:test"
+import { Context, Effect } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -9,15 +8,24 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { AccountModelsPlugin } from "@opencode/core/plugin/provider/account-models"
 import { accountModels } from "@opencode/core/plugin/provider/account-model-discovery"
-import { SharedCache } from "@opencode/core/shared-cache"
 import { Provider } from "@opencode/core/provider"
+import { installation, runInstalled } from "../fixture/installed"
 import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
-it.effect("only models listed for this API key can be selected, including after credential loss", () =>
+// Discovery and its ten-minute check differ by connection, and only the installed app saves one.
+test.each(["openai", "custom", "cohere-north"])(
+  "%s keeps its models when a check of the list fails",
+  async (scenario) => {
+    await using app = await installation()
+    await runInstalled(app.file, ["./test/diligence/model-list.ts"], { env: { ...process.env, SCENARIO: scenario } })
+  },
+)
+
+it.effect("a server without an installation keeps OpenCode's own list for an API key", () =>
   Effect.gen(function* () {
     const credentials = yield* Credential.Service
     const integrations = yield* Integration.Service
@@ -32,25 +40,12 @@ it.effect("only models listed for this API key can be selected, including after 
         provider.integrationID = integrationID
       })
       for (const id of ["listed", "excluded"]) editor.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
-      // A speed has its own picker ID and sends the provider's model ID.
-      for (const id of ["listed", "excluded"])
-        editor.models.update(Provider.ID.openai, Model.ID.make(`${id}-fast`), (model) => {
-          model.modelID = Model.ID.make(id)
-        })
     })
-    const release = yield* Deferred.make<void>()
-    const requests: HttpClientRequest.HttpClientRequest[] = []
-    const http = HttpClient.make((request) =>
-      Effect.gen(function* () {
-        requests.push(request)
-        yield* Deferred.await(release)
-        const response =
-          requests.length === 2
-            ? new Response(null, { status: 403 })
-            : Response.json({ data: [{ id: "listed" }, { id: "unknown" }] })
-        return HttpClientResponse.fromWeb(request, response)
-      }),
-    )
+    const requests: string[] = []
+    const http = HttpClient.make((request) => {
+      requests.push(request.url)
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data: [{ id: "listed" }] })))
+    })
     const saved = yield* credentials.create({
       integrationID,
       value: Credential.Key.make({ type: "key", key: "synthetic" }),
@@ -60,26 +55,9 @@ it.effect("only models listed for this API key can be selected, including after 
     expect((yield* integrations.get(integrationID))?.metadata?.installation).toBeUndefined()
     const manual = integrations.connection.key({ integrationID, key: "synthetic", model: "unknown" })
     expect((yield* Effect.result(manual))._tag).toBe("Failure")
-    expect(yield* models.available()).toHaveLength(0)
-    yield* Deferred.succeed(release, undefined)
-    yield* drain
-    expect(requests).toHaveLength(1)
-    expect(requests[0]).toMatchObject({
-      method: "GET",
-      url: "https://api.openai.com/v1/models",
-      headers: { authorization: "Bearer synthetic" },
-    })
-    expect((yield* models.available()).map((model) => model.id).toSorted()).toEqual([
-      Model.ID.make("listed"),
-      Model.ID.make("listed-fast"),
-    ])
-    expect((yield* providers.snapshot()).available[0]?.sourceConnection?.type).toBe("credential")
-    yield* TestClock.adjust(SharedCache.interval)
-    yield* drain
-    expect(yield* models.available()).toHaveLength(0)
-    yield* TestClock.adjust(SharedCache.interval)
     yield* drain
     expect(yield* models.available()).toHaveLength(2)
+    expect(requests).toEqual([])
     yield* credentials.remove(saved.id)
     expect(yield* models.available()).toHaveLength(0)
   }),

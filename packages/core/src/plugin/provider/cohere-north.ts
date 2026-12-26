@@ -114,7 +114,7 @@ export const CohereNorthPlugin = define({
             key: northModelsKey(baseURL, connection.id, credential.key),
             ...options,
             load: discover(baseURL, credential.key).pipe(Effect.provideService(HttpClient.HttpClient, client)),
-            keep: () => false,
+            keep: (error) => !ManualModels.unauthenticated(error),
           })
           .pipe(Effect.result)
         const history = Installation.renewable(credential) ? yield* saved(kv) : undefined

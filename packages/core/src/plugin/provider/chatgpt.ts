@@ -394,11 +394,10 @@ export const ChatGPTPlugin = define({
       const catalog = Array.from(item.models.values())
       providers.add({
         info: updated.provider,
-        // Only unbound CLI credentials may fall back to the bundled plan.
+        // The account's own list decides, like GitHub Copilot's; the models.dev list, then the built-in one, stand in
+        // until it loads.
         models: catalog.filter((model) =>
-          granted
-            ? OpenAISubscriptionModels.allowed(granted, model)
-            : !chatgpt?.metadata?.subject && (plan.current ?? fallbackModels).has(model.id),
+          granted ? OpenAISubscriptionModels.allowed(granted, model) : (plan.current ?? fallbackModels).has(model.id),
         ),
         sourceConnection: source,
       })
