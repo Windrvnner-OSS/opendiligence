@@ -3142,6 +3142,7 @@ literal_enum! {
 ExperimentalSessionCitationOutputStatus {
     Available => "available",
     Stale => "stale",
+    Unreadable => "unreadable",
     Unavailable => "unavailable",
 }
 }
@@ -3180,6 +3181,8 @@ ExperimentalSessionRestoreWorkbookOutputStatus {
     Readonly => "readonly",
     Full => "full",
     Missing => "missing",
+    ArchiveMissing => "archive-missing",
+    ArchiveChanged => "archive-changed",
     Backup => "backup",
     Unchanged => "unchanged",
     Unavailable => "unavailable",
@@ -8418,7 +8421,7 @@ pub struct ProjectColumns {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ProjectSavedSelectionExperimentalQa {
+pub struct ProjectSavedSelectionExperimentalQaItem {
     pub file: String,
     pub sheet: String,
     pub create: bool,
@@ -8430,7 +8433,7 @@ pub struct ProjectSavedSelectionExperimentalQa {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelectionExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qa: Option<ProjectSavedSelectionExperimentalQa>,
+    pub qa: Option<Vec<ProjectSavedSelectionExperimentalQaItem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
 }
@@ -8475,7 +8478,7 @@ pub struct Project {
 pub type ProjectListOutput = Vec<Project>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ProjectUpdateInputSelectionExperimentalQa {
+pub struct ProjectUpdateInputSelectionExperimentalQaItem {
     pub file: String,
     pub sheet: String,
     pub create: bool,
@@ -8485,8 +8488,8 @@ pub struct ProjectUpdateInputSelectionExperimentalQa {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectUpdateInputSelectionExperimental {
-    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
-    pub qa: Option<Option<ProjectUpdateInputSelectionExperimentalQa>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa: Option<Vec<ProjectUpdateInputSelectionExperimentalQaItem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
 }
@@ -12591,6 +12594,14 @@ AutomationOutcome {
 }
 }
 
+literal_enum! {
+/// `Automation.Problem`
+AutomationProblem {
+    ChatDeleted => "chat-deleted",
+    FolderUnavailable => "folder-unavailable",
+}
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutomationInfo {
     pub id: AutomationID,
@@ -12630,6 +12641,8 @@ pub struct AutomationInfo {
     pub timeout: Option<AutomationDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<AutomationProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<serde_json::Value>,
     pub time: BlobImageTime,
@@ -15316,6 +15329,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_secrets: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_mcp: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

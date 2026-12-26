@@ -11,6 +11,8 @@ use xlsx_calc::graph::DepGraph;
 use xlsx_calc::{EvalContext, Expr, RecalcResult, evaluate, parse_formula, rebuild_and_recalc_all, recalc_after_with_recomputed};
 use xlsx_parse::{PreservedPackage, parse_workbook_with_owned_package};
 
+use crate::rewrite::rewritten;
+
 type At = (SheetId, CellRef);
 /// A cell of a circular reference that holds a value while the rest is calculated, and the formula it holds it for.
 type Held = (At, Expr);
@@ -108,10 +110,8 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
 /// that value back.
 fn calculate(saved: &WorkbookModel, now: Option<f64>) -> Result<(WorkbookModel, DepGraph, Vec<Held>)> {
     let mut book = saved.clone();
-    for (id, sheet) in sheets(saved) {
-        for (at, text) in sheet.iter_cells().filter_map(|(at, cell)| Some((at, fill_gaps(cell.formula.as_deref()?)?))) {
-            book.sheets[id.0 as usize].cell_mut(at).context("Missing cell.")?.formula = Some(text);
-        }
+    for (sheet, at, formula) in rewritten(saved) {
+        book.sheets[sheet.0 as usize].cell_mut(at).context("Missing cell.")?.formula = Some(formula);
     }
     let (mut graph, result) = rebuild_and_recalc_all(&mut book, now);
     fits(&result)?;
@@ -239,41 +239,6 @@ fn data_tables(package: &PreservedPackage, book: &WorkbookModel) -> Result<Vec<(
         }
     }
     Ok(tables)
-}
-
-/// Writes out two arguments that Excel lets a formula leave empty and the engine does not read: the row in `INDEX(A1:D1,,n)`
-/// and the format in `TEXT(x,)`.
-fn fill_gaps(formula: &str) -> Option<String> {
-    if !formula.contains("INDEX(") && !formula.contains("TEXT(") {
-        return None;
-    }
-    let before = parse_formula(formula).ok()?;
-    let mut after = before.clone();
-    fill(&mut after);
-    let text = after.to_formula();
-    // The printer writes any other empty argument as an empty text. Such a formula stays as it is.
-    (after != before && parse_formula(&text).is_ok_and(|printed| printed == after)).then_some(text)
-}
-
-fn fill(expr: &mut Expr) {
-    let empty = |argument: &Expr| matches!(argument, Expr::Literal(CellValue::Empty));
-    match expr {
-        Expr::FuncCall { name, args, .. } => {
-            args.iter_mut().for_each(fill);
-            match (name.as_str(), args.as_mut_slice()) {
-                ("INDEX", [Expr::Range { range, .. }, row, _]) if range.start.row == range.end.row && empty(row) => *row = Expr::Number(1.0),
-                ("TEXT", [value, format]) if empty(format) => {
-                    let value = value.clone();
-                    let text = Expr::func_call("TEXT", vec![value.clone(), Expr::Text(String::new())]);
-                    *expr = Expr::func_call("IF", vec![Expr::func_call("ISTEXT", vec![value.clone()]), value, text]);
-                }
-                _ => {}
-            }
-        }
-        Expr::Unary { expr, .. } | Expr::Percent(expr) => fill(expr),
-        Expr::Binary { lhs: a, rhs: b, .. } | Expr::RangeJoin { start: a, end: b } => [a, b].into_iter().for_each(|side| fill(side)),
-        _ => {}
-    }
 }
 
 /// The filled cells of `Sheet!A1` or `Sheet!A1:C3`.

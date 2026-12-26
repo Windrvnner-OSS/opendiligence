@@ -22,6 +22,7 @@ import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { WorkbookEngine } from "./diligence/qa/engine.js"
 import { Workbook } from "./diligence/qa/log.js"
 import { WorkbookFiles } from "./diligence/qa/files.js"
+import { SavedText } from "./diligence/saved-text.js"
 import { Diligence } from "./diligence/scope.js"
 import { Installation } from "./diligence/installation.js"
 import { KV } from "./kv.js"
@@ -61,7 +62,7 @@ const selectedWorkbook = (project: Info, file: string, create = false, proposed?
   Effect.tryPromise({
     try: async () => {
       if (!project.selection) throw new Error()
-      const scope = { ...project.selection, root: project.canonical, projectId: project.id }
+      const scope = { ...project.selection, logs: [], root: project.canonical, projectId: project.id }
       const absolute = path.resolve(scope.root, file)
       const resource = create ? path.dirname(absolute) : absolute
       const kind = create ? undefined : "file"
@@ -81,7 +82,8 @@ const selectedWorkbook = (project: Info, file: string, create = false, proposed?
 // Whether the workbook read earlier is still selected and unchanged, without reading it again.
 const sameWorkbook = (project: Info, pin: WorkbookFiles.Pin) =>
   Effect.tryPromise({
-    try: () => WorkbookFiles.samePin({ ...project.selection!, root: project.canonical, projectId: project.id }, pin),
+    try: () =>
+      WorkbookFiles.samePin({ ...project.selection!, logs: [], root: project.canonical, projectId: project.id }, pin),
     catch: () => workbookChanged,
   })
 
@@ -241,6 +243,7 @@ const layer = Layer.effect(
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
     const global = yield* Global.Service
+    const texts = yield* SavedText.Service
     const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
@@ -399,28 +402,34 @@ const layer = Layer.effect(
           return opened
         }
       }
-      const qa = input.selection?.experimental?.qa
+      const logs = input.selection?.experimental?.qa
       const validateBinding = Effect.gen(function* () {
-        if (!Diligence.desktop || !qa) return
+        if (!Diligence.desktop || !logs?.length) return
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
-        const old = project.selection?.experimental?.qa
-        if (!qa.columns && isDeepStrictEqual({ ...old, ...qa }, old)) return { project }
-        if (qa.create && qa.columns)
-          return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
-        if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
-        if (qa.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
-        // Also checks the access this save asks for. The transaction below only checks that the file is unchanged, so a
-        // slow share never holds the database lock.
-        const entry = yield* selectedWorkbook(project, qa.file, qa.create, input.selection)
-        if (!qa.create) {
-          const sheets = yield* workbookCatalog(proc, entry.bytes)
-          yield* Effect.try({
-            try: () => Workbook.checkLog(sheets, qa.sheet, qa.columns),
-            catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
-          })
-        }
-        return { project, pin: entry.pin }
+        const old = project.selection?.experimental?.qa ?? []
+        const pins = yield* Effect.forEach(
+          logs.filter((log) => log.columns || !old.some((saved) => isDeepStrictEqual({ ...saved, ...log }, saved))),
+          Effect.fnUntraced(function* (log) {
+            if (log.create && log.columns)
+              return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
+            if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
+            if (log.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
+            // Also checks the access this save asks for. The transaction below only checks that the file is unchanged, so
+            // a slow share never holds the database lock.
+            const entry = yield* selectedWorkbook(project, log.file, log.create, input.selection)
+            if (!log.create) {
+              const sheets = yield* workbookCatalog(proc, entry.bytes)
+              yield* Effect.try({
+                try: () => Workbook.checkLog(sheets, log.sheet, log.columns),
+                catch: (error) =>
+                  new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
+              })
+            }
+            return entry.pin
+          }),
+        )
+        return { project, pins }
       })
       const checked = yield* validateBinding
       const persist = Effect.gen(function* () {
@@ -428,23 +437,23 @@ const layer = Layer.effect(
           const saved = (yield* list()).find((project) => project.id === input.projectID)
           if (!saved || saved.canonical !== checked.project.canonical)
             return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
-          // This save replaces the log and the file access. Refuse it if either changed, unless it asks for the same.
+          // This save replaces the logs and the file access. Refuse it if either changed, unless it asks for the same.
           const now = saved.selection
           const asked = [
             new Set(input.selection?.folders),
             new Set(input.selection?.files),
-            { ...now?.experimental?.qa, ...qa },
+            logs?.map((log) => ({
+              ...now?.experimental?.qa?.find((saved) => Diligence.sameLog(saved, log)),
+              ...log,
+            })),
           ]
           const stored = [new Set(now?.folders), new Set(now?.files), now?.experimental?.qa]
           if (!isDeepStrictEqual(checked.project.selection, now) && !isDeepStrictEqual(asked, stored))
             return yield* new WorkbookError({
               message: "The selected files or the Q&A log changed. Choose the workbook again.",
             })
-          const { pin } = checked
-          if (pin) {
-            if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
-            yield* sameWorkbook(saved, pin)
-          }
+          if (checked.pins.length && Installation.active()?.state !== "locked") return yield* workbookUnavailable
+          for (const pin of checked.pins) yield* sameWorkbook(saved, pin)
         }
         const row = yield* db
           .update(ProjectTable)
@@ -469,17 +478,40 @@ const layer = Layer.effect(
         // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
         return yield* Diligence.update(kv, fromRow(row), input.selection)
       })
-      const { project, previous } = yield* input.selection
+      const { project, retired } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))
         : persist
+      const { selection } = project
+      const notices: string[] = []
+      // Before the event, which makes ReadAhead read and save the files that are still selected.
+      if (Diligence.desktop && input.selection && selection)
+        yield* texts
+          .removeFiles(project.id, (files) =>
+            Effect.succeed(
+              files.filter((file) => !Diligence.includes({ ...selection, root: project.canonical }, file)),
+            ),
+          )
+          .pipe(
+            Effect.catchCause((cause) => {
+              // ReadAhead deletes it when the deal is first opened after a restart.
+              notices.push(
+                "Your changes were saved, but text saved from removed files could not be deleted from this computer. OpenDiligence tries again when you open the project after restarting the app.",
+              )
+              return Effect.logWarning("Saved document text could not be deleted", cause)
+            }),
+          )
       yield* bus.publish(ProjectSchema.Event.Updated, project)
-      if (previous === undefined || (yield* Effect.promise(() => WorkbookFiles.discard(global.data, previous))))
-        return project
-      yield* Effect.logWarning("Could not discard revoked workbook backup")
-      // WorkbookRestore.recover deletes it at the next start.
-      const notice =
-        "Your changes were saved, but a private copy of the Q&A log could not be deleted from this computer. OpenDiligence tries again when it next starts."
-      return { ...project, experimental: { notice } }
+      const discarded = yield* Effect.forEach(retired ?? [], (saved) =>
+        Effect.promise(() => WorkbookFiles.discard(global.data, saved)),
+      )
+      if (discarded.includes(false)) {
+        yield* Effect.logWarning("Could not discard revoked workbook backup")
+        // WorkbookRestore.recover deletes it at the next start.
+        notices.push(
+          "Your changes were saved, but a private copy of the Q&A log could not be deleted from this computer. OpenDiligence tries again when it next starts.",
+        )
+      }
+      return notices.length ? { ...project, experimental: { notice: notices.join(" ") } } : project
     })
 
     const activated = new Map<ID, number>()
@@ -747,7 +779,17 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, EnvironmentHost.node, Database.node, KV.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
+    deps: [
+      Bus.node,
+      EnvironmentHost.node,
+      Database.node,
+      KV.node,
+      FSUtil.node,
+      Global.node,
+      Git.node,
+      AppProcess.node,
+      SavedText.node,
+    ],
   })
 }
 

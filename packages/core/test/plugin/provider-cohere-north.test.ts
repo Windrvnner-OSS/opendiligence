@@ -892,21 +892,29 @@ for (const [kind, messages, finish_reason = "COMPLETE"] of [
   )
 }
 
+const unsent = "North may still have worked on your message, so it wasn't sent again. Write a message to continue."
 for (const [name, response, message] of [
   [
     "embedded error",
     { finish_reason: "ERROR", error: { error_code: "FAILED" }, messages: [{ tool_calls: calls }] },
-    /reported an error/i,
+    `North Chat reported an error. ${unsent}`,
   ],
-  ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, /TIMEOUT/],
-  ["lost response", new Error("connection lost"), /delivery is uncertain/i],
+  ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, `North Chat did not complete (TIMEOUT). ${unsent}`],
+  ["lost response", new Error("connection lost"), `North's answer didn't arrive. ${unsent}`],
   [
     "unreachable proxy",
     new Installation.ProxyError("Can't connect to this computer's proxy.", "ECONNREFUSED", new Error("refused")),
-    /^Can't connect to this computer's proxy\.$/,
+    "Can't connect to this computer's proxy.",
   ],
-  ["bad gateway", new Response(null, { status: 502 }), /delivery is uncertain/i],
-  ["gateway timeout", new Response(null, { status: 504 }), /delivery is uncertain/i],
+  ["unreadable reply", new Response("<html>"), `Invalid North Chat response. ${unsent}`],
+  [
+    "empty reply",
+    { messages: [{ role: "assistant" }] },
+    `North returned no supported assistant answer or pending local call. ${unsent}`,
+  ],
+  ["server error", new Response(null, { status: 500 }), `North Chat failed (HTTP 500). ${unsent}`],
+  ["bad gateway", new Response(null, { status: 502 }), `North's answer didn't arrive. ${unsent}`],
+  ["gateway timeout", new Response(null, { status: 504 }), `North's answer didn't arrive. ${unsent}`],
 ] as const) {
   it.effect(`North ${name} fails that request without tool execution or retry and blocks nothing after it`, () =>
     Effect.gen(function* () {
@@ -924,7 +932,7 @@ for (const [name, response, message] of [
           .collect(ai.loop({ model, messages: ids.map(prompt), tools: [counted] }))
           .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
       const failure = yield* run("one").pipe(Effect.flip)
-      expect(failure.message).toMatch(message)
+      expect(failure.message).toBe(message)
       expect(failure.isRetryable).toBeFalse()
       expect(executions).toBe(0)
       expect(log.sent).toHaveLength(1)
@@ -936,6 +944,18 @@ for (const [name, response, message] of [
     }),
   )
 }
+
+it.effect("a North certificate failure keeps its own reason, since the question was never sent", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const untrusted = Object.assign(new Error("self signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" })
+    const failure = yield* ai
+      .generate({ model, messages: [prompt("one")] })
+      .pipe(Effect.provide(AI.layer), Effect.provide(recording(untrusted).http), Effect.flip)
+    expect(failure.message).not.toContain("uncertain")
+    expect(ModelRetry.isCertificateFailure(failure.reason)).toBeTrue()
+  }),
+)
 
 it.effect("each reply must carry a conversation ID, which is never compared, stored or sent", () =>
   Effect.gen(function* () {

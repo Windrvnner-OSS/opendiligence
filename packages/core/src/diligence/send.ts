@@ -7,13 +7,14 @@ import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
 import type { Provider } from "../provider.js"
 import { Installation } from "./installation.js"
-import { toolNames } from "./scope.js"
+import { mcpTools, toolNames } from "./scope.js"
 
 // Keep only local function definitions in every wire format, including
 // definitions recovered from history. Hosted search and remote MCP run at
 // the provider, outside the local tool permission loop. North is the exception:
 // the tools of the user's own agent there are part of the connection.
-const name = Schema.Literals(toolNames)
+const local = new Set<string>(toolNames)
+const name = Schema.String.check(Schema.makeFilter((name) => local.has(name) || mcpTools.has(name)))
 const tool = Schema.Union([
   Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name }) }),
   Schema.Struct({ type: Schema.Literal("function"), name }),
@@ -258,7 +259,9 @@ export function guarded(
           throw new Error(Installation.restore)
         issued.add("Bearer " + token)
         const signal = AbortSignal.any([login, request.signal])
-        const response = await send(request, { redirect: "error", signal }).catch((error: unknown) => {
+        // Bun ends a request after five quiet minutes. OpenCode's own header and chunk timeouts decide instead.
+        const init: BunFetchRequestInit = { redirect: "error", signal, timeout: false }
+        const response = await send(request, init).catch((error: unknown) => {
           login.throwIfAborted()
           throw error
         })
@@ -303,8 +306,9 @@ export function guarded(
       }
       const status = response.status
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
-      // A cloud answers 403 for a model the account hasn't enabled, and only its own message says so.
-      if (status === 401 || (status === 403 && !saved.account)) {
+      // A 403 can mean that the cloud account or API key may not use this model, and only the provider's message says so.
+      const key = saved.method === "key" && saved.providerID !== "cohere-north"
+      if (status === 401 || (status === 403 && !saved.account && !key)) {
         await response.body?.cancel().catch(() => undefined)
         return Response.json(
           { error: { message: Installation.credentialRecovery(saved) } },

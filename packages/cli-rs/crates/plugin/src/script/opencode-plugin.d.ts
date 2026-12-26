@@ -1173,6 +1173,7 @@ declare module "opencode:plugin" {
     lastOutput?: string
     timeout?: AutomationDuration
     running?: boolean
+    problem?: AutomationProblem
     state?: unknown
     time: {
       created: number
@@ -1181,6 +1182,8 @@ declare module "opencode:plugin" {
   }
 
   export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
+
+  export type AutomationProblem = "chat-deleted" | "folder-unavailable"
 
   export type AutomationPromptActionInput = {
     type: "prompt"
@@ -1511,6 +1514,7 @@ declare module "opencode:plugin" {
       no_project?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean
+      own_mcp?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -3075,13 +3079,13 @@ declare module "opencode:plugin" {
     folders: string[]
     files: string[]
     experimental?: {
-      qa?: {
+      qa?: Array<{
         file: string
         sheet: string
         create: boolean
         columns?: ProjectColumns
         revision: string
-      }
+      }>
       web?: boolean
     }
     revision: string
@@ -5581,7 +5585,7 @@ declare module "opencode:plugin" {
           file: string
           location?: string
         }) => Promise<{
-          status: "available" | "stale" | "unavailable"
+          status: "available" | "stale" | "unreadable" | "unavailable"
           directory?: string
           visibility?: "hidden" | "unknown"
           version?: string
@@ -5629,7 +5633,7 @@ declare module "opencode:plugin" {
           sessionID: string
           saveID: string
         }) => Promise<{
-          status: "restored" | "changed" | "locked" | "stale" | "readonly" | "full" | "missing" | "backup" | "unchanged" | "unavailable" | "uncertain"
+          status: "restored" | "changed" | "locked" | "stale" | "readonly" | "full" | "missing" | "archive-missing" | "archive-changed" | "backup" | "unchanged" | "unavailable" | "uncertain"
         }>
         skill: (input: {
           sessionID: string
@@ -5960,12 +5964,12 @@ declare module "opencode:plugin" {
           folders: string[]
           files: string[]
           experimental?: {
-            qa?: {
+            qa?: Array<{
               file: string
               sheet: string
               create: boolean
               columns?: ProjectColumns
-            } | null
+            }>
             web?: boolean
           }
         }
