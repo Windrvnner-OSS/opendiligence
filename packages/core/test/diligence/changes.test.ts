@@ -1,12 +1,11 @@
 import { expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Layer, Schedule } from "effect"
+import { Effect, Schedule } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { DealChanges } from "@opencode/core/diligence/changes"
 import { Diligence } from "@opencode/core/diligence/scope"
-import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Project } from "@opencode/core/project"
 import { KV } from "@opencode/core/kv"
 import { Database } from "@opencode/core/database/database"
@@ -16,12 +15,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
-const it = testEffect(
-  Layer.merge(
-    AppNodeBuilder.build(LayerNode.group([Project.node, KV.node, Database.node, Bus.node])),
-    Watcher.testLayer,
-  ),
-)
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, KV.node, Database.node, Bus.node])))
 
 // Root can list every folder.
 const itWithPermissions = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
@@ -167,18 +161,20 @@ it.live("checks again when the selection changes during a check", () =>
   Effect.gen(function* () {
     const atlas = yield* room
     const kv = yield* KV.Service
-    const watcher = yield* Watcher.Service
     // Without an event, only the request below checks the deal.
     const select = (folders: string[]) =>
       kv.set(Diligence.selectionKey(atlas.project.id, atlas.project.directory), { folders, files: [], revision: "1" })
     yield* atlas.write("VDR/Model.xlsx")
     yield* atlas.write("Fees/Fee.pdf")
     const refresh = yield* DealChanges.track(atlas.project).pipe(
-      // A check starts watching folders after it has read the selection.
-      Effect.provideService(Watcher.Service, {
-        subscribe: (input) => select(["VDR", "Fees"]).pipe(Effect.andThen(watcher.subscribe(input))),
+      // A check looks up the last one after it has read the selection.
+      Effect.provideService(KV.Service, {
+        ...kv,
+        get: (key) => select(["VDR", "Fees"]).pipe(Effect.andThen(kv.get(key))),
       }),
     )
+    // The check that opening the deal starts has to end first.
+    yield* refresh
     yield* select(["VDR"])
     expect((yield* refresh).entries.map((entry) => entry.path)).toEqual(["Fees/Fee.pdf", "VDR/Model.xlsx"])
   }),
@@ -319,8 +315,7 @@ it.live("scratch files that an earlier version recorded are forgotten, not repor
   }),
 )
 
-// A network share may send no alert for a colleague's edit. File times are checked on a timer.
-it.effect("a colleague's edit shows up without a file-change alert", () =>
+it.effect("a colleague's edit shows up within 30 seconds", () =>
   Effect.gen(function* () {
     const atlas = yield* room
     yield* atlas.write("VDR/Model.xlsx")
@@ -346,26 +341,18 @@ it.effect("a colleague's edit shows up without a file-change alert", () =>
   }),
 )
 
-it.live("live subscriptions follow the selection and distinguish uploads from grants", () =>
+it.live("changes follow the selection and distinguish uploads from grants", () =>
   Effect.gen(function* () {
     const atlas = yield* room
-    const watcher = yield* Watcher.Test
     yield* atlas.write("VDR/Initial.pdf")
     yield* atlas.write("Memo.txt")
     yield* atlas.select(["VDR"], ["Memo.txt"])
     const refresh = yield* DealChanges.track(atlas.project)
     yield* atlas.until(0)
-    expect(yield* watcher.subscriptions()).toContainEqual({ type: "directory", path: path.join(atlas.root, "VDR") })
-    expect(yield* watcher.subscriptions()).toContainEqual({
-      type: "entries",
-      path: atlas.root,
-      names: ["Memo.txt", "VDR"],
-    })
     yield* atlas.write("VDR/Legal/New.pdf")
     yield* atlas.write("Memo.txt", "revised")
-    yield* watcher.emit({ path: path.join(atlas.root, "VDR/Legal/New.pdf"), type: "create" })
-    yield* watcher.emit({ path: path.join(atlas.root, "Memo.txt"), type: "update" })
-    expect((yield* atlas.until(2))?.sort()).toEqual([
+    yield* refresh
+    expect((yield* atlas.changes)?.sort()).toEqual([
       ["Memo.txt", "revised"],
       ["VDR/Legal/New.pdf", "added"],
     ])
@@ -375,7 +362,6 @@ it.live("live subscriptions follow the selection and distinguish uploads from gr
     yield* atlas.select(["Fees"])
     expect(yield* atlas.until(1)).toEqual([["Fees/Schedule.pdf", "newly_accessible"]])
     yield* atlas.write("VDR/After withdrawal.pdf")
-    yield* watcher.emit({ path: path.join(atlas.root, "VDR/After withdrawal.pdf"), type: "create" })
     yield* refresh
     expect(yield* atlas.changes).toEqual([["Fees/Schedule.pdf", "newly_accessible"]])
     yield* atlas.select(["Fees", "VDR"])
@@ -384,14 +370,13 @@ it.live("live subscriptions follow the selection and distinguish uploads from gr
 )
 
 // Windows keeps a project folder's typed casing when it differs from the disk only in case (FSUtil resolve).
-;(process.platform === "win32" ? it.live : it.live.skip)("a deal opened in another case is watched and tracked", () =>
+;(process.platform === "win32" ? it.live : it.live.skip)("a deal opened in another case is tracked", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     const parent = yield* Effect.promise(() => fs.realpath(tmp.path))
     yield* Effect.promise(() => Bun.write(path.join(parent, "Atlas", "VDR", "Model.xlsx"), "model"))
     const projects = yield* Project.Service
     const kv = yield* KV.Service
-    const watcher = yield* Watcher.Test
     const project = yield* projects.resolve(AbsolutePath.make(path.join(parent, "atlas")))
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
     const until = (count: number) =>
@@ -401,14 +386,10 @@ it.live("live subscriptions follow the selection and distinguish uploads from gr
         Effect.retry(Schedule.spaced("10 millis")),
         Effect.timeout("10 seconds"),
       )
-    yield* DealChanges.track(project)
+    const refresh = yield* DealChanges.track(project)
     yield* until(0)
-    expect(yield* watcher.subscriptions()).toContainEqual({
-      type: "directory",
-      path: path.join(project.directory, "VDR"),
-    })
     yield* Effect.promise(() => Bun.write(path.join(parent, "Atlas", "VDR", "New.pdf"), "new"))
-    yield* watcher.emit({ path: path.join(project.directory, "VDR", "New.pdf"), type: "create" })
+    yield* refresh
     expect(yield* until(1)).toEqual([["VDR/New.pdf", "added"]])
   }),
 )
