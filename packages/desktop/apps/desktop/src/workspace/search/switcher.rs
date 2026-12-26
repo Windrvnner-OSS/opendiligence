@@ -236,7 +236,6 @@ impl SwitcherHost for App {
     crate::kernel::forward_app_methods! {
         fn view_runs(&self) -> u64;
         fn session_in_removed_project(&self, session: &SessionInfo) -> bool;
-        fn has_removed_projects(&self) -> bool;
         fn unarchive_session_locally(&mut self, id: &str);
         fn run_command(&mut self, id: &'static str, tx: &mut Tx);
         fn ensure_workspace_files(&mut self, session_id: &str);
