@@ -56,8 +56,7 @@ impl Mentions {
                 total = total
                     .saturating_add(skill.id.capacity())
                     .saturating_add(skill.name.capacity())
-                    .saturating_add(skill.description.capacity())
-                    .saturating_add(skill.path.capacity());
+                    .saturating_add(skill.description.capacity());
             }
             for r in &entry.references {
                 total = total

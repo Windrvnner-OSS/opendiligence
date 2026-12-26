@@ -1,9 +1,6 @@
-/// <reference path="../markdown.d.ts" />
-
 export * as SessionSystemPrompt from "./system-prompt.js"
 
 import { Installation } from "../diligence/installation.js"
-import DILIGENCE from "../plugin/skill/diligence.md" with { type: "text" }
 import PROMPT from "./runner/prompt/system.txt"
 
 export const PARALLEL_TOOLS_LINE =
@@ -16,10 +13,9 @@ export const CODEMODE_PARALLEL_LINE = [
   "  ```",
 ].join("\n")
 
-export function make(tools: string[]) {
+export function make(tools: string[], skill?: string) {
   if (!Installation.desktop) return render(PROMPT, tools)
-  // Keep the app's own rules in the stable system prefix, independent of agent switches and chat history. Not by the ID
-  // of a listed skill: the user can have one of the same name, or allow no skills.
+  // Keep the trusted skill in the stable system prefix, independent of agent switches and chat history.
   return render(
     [
       "You assist the banker with deal diligence. Reply concisely in Markdown.",
@@ -27,7 +23,7 @@ export function make(tools: string[]) {
       PARALLEL_TOOLS_LINE,
       "${OPENCODE_TOOL_GUIDANCE}",
       "",
-      DILIGENCE,
+      skill,
     ].join("\n"),
     tools,
   )
