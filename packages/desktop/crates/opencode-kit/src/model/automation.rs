@@ -90,6 +90,7 @@ impl AutomationOutcome {
 pub enum AutomationProblem {
     ChatDeleted,
     FolderUnavailable,
+    ProviderRetrying,
 }
 
 impl AutomationProblem {
@@ -97,6 +98,7 @@ impl AutomationProblem {
         match raw {
             "chat-deleted" => Some(Self::ChatDeleted),
             "folder-unavailable" => Some(Self::FolderUnavailable),
+            "provider-retrying" => Some(Self::ProviderRetrying),
             _ => None,
         }
     }
@@ -107,6 +109,13 @@ impl AutomationProblem {
 pub struct AutomationTime {
     pub created: i64,
     pub updated: i64,
+}
+
+/// The prompt run that its chat is answering, also while it waits for the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutomationReply {
+    pub session_id: String,
+    pub run: u64,
 }
 
 /// One automation record (`Automation.Info`).
@@ -129,6 +138,7 @@ pub struct AutomationInfo {
     pub last_output: Option<String>,
     /// True while a shell command or code run is in progress on the server (`opencode#68521`).
     pub running: bool,
+    pub replying: Option<AutomationReply>,
     pub problem: Option<AutomationProblem>,
     pub time: AutomationTime,
 }
@@ -183,6 +193,9 @@ pub fn parse_automation(v: &Value) -> Option<AutomationInfo> {
         last_outcome: v.get("lastOutcome").and_then(Value::as_str).and_then(AutomationOutcome::parse),
         last_output: v.get("lastOutput").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
         running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
+        replying: v.get("replying").and_then(|reply| {
+            Some(AutomationReply { session_id: reply.get("sessionID")?.as_str()?.to_owned(), run: reply.get("run")?.as_u64()? })
+        }),
         problem: v.get("problem").and_then(Value::as_str).and_then(AutomationProblem::parse),
         time,
     })
@@ -327,6 +340,22 @@ strict_map!('de, WireAction, WireAction(None), |map| {
     Ok(WireAction(action))
 });
 
+struct WireAutomationReply(Option<AutomationReply>);
+
+strict_map!('de, WireAutomationReply, WireAutomationReply(None), |map| {
+    let mut reply = AutomationReply::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "sessionID" => reply.session_id = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "run" => reply.run = map.next_value::<StrictLenientU64>()?.0.unwrap_or(0),
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(WireAutomationReply(Some(reply)))
+});
+
 struct WireAutomationTime(AutomationTime);
 
 strict_map!('de, WireAutomationTime, WireAutomationTime(AutomationTime::default()), |map| {
@@ -361,6 +390,7 @@ struct WireAutomationFields {
     last_outcome: Option<AutomationOutcome>,
     last_output: Option<String>,
     running: bool,
+    replying: Option<AutomationReply>,
     problem: Option<AutomationProblem>,
     time: AutomationTime,
 }
@@ -384,6 +414,7 @@ impl WireAutomationFields {
             last_outcome: self.last_outcome,
             last_output: self.last_output.filter(|s| !s.is_empty()),
             running: self.running,
+            replying: self.replying.filter(|reply| !reply.session_id.is_empty()),
             problem: self.problem,
             time: self.time,
         })
@@ -424,6 +455,7 @@ fn fill_automation_field<'de, A: MapAccess<'de>>(
         }
         "lastOutput" => out.last_output = map.next_value::<StrictLenientString>()?.0,
         "running" => out.running = map.next_value::<StrictLenientBool>()?.0 == Some(true),
+        "replying" => out.replying = map.next_value::<WireAutomationReply>()?.0,
         "problem" => {
             out.problem = map
                 .next_value::<StrictLenientStr<'de>>()?

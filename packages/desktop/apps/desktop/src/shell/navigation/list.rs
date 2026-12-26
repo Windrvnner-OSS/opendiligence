@@ -262,6 +262,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
     let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false);
     let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
+    let automations = crate::automations::attention::mark(s, p, automations, 8.0);
     let settings_btn = action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open());
     let actions = col()
         .key("nav-sessions-actions")

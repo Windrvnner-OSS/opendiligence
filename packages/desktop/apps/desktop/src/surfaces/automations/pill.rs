@@ -11,7 +11,7 @@ use session_view::focus::FocusExt;
 use session_view::palette::Pal;
 use session_view::style::{INSTANT, UI, UI_SMALL};
 
-use super::format::{compare_automations, relative_time};
+use super::format::{compare_automations, until};
 use super::{AUTOMATIONS, CLOCK, source};
 use crate::pill_menu::PillMenu;
 use crate::{App, Route};
@@ -127,7 +127,7 @@ pub fn panel(s: &App, p: &Pal, session: &str) -> Option<El> {
     let label = opencode_i18n::plural!("rune.automations.pill", rows.len());
     let when = |row: &AutomationInfo| {
         row.next_due_at
-            .map(|at| opencode_i18n::t!("automations.nextRun", time = relative_time(at, *s.now_ms)))
+            .map(|at| opencode_i18n::t!("automations.nextRun", time = until(at, *s.now_ms)))
     };
     let width = rows
         .iter()

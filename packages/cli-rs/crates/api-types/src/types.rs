@@ -12594,11 +12594,19 @@ AutomationOutcome {
 }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AutomationInfoReplying {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    pub run: i64,
+}
+
 literal_enum! {
 /// `Automation.Problem`
 AutomationProblem {
     ChatDeleted => "chat-deleted",
     FolderUnavailable => "folder-unavailable",
+    ProviderRetrying => "provider-retrying",
 }
 }
 
@@ -12641,6 +12649,8 @@ pub struct AutomationInfo {
     pub timeout: Option<AutomationDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replying: Option<AutomationInfoReplying>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<AutomationProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

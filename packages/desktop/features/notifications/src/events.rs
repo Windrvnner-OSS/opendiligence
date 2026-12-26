@@ -2,7 +2,39 @@
 
 use serde_json::Value;
 
-use crate::{Ask, COORDINATOR, Kind, Note, NotificationsHost, actions, preview};
+use crate::{Ask, AutomationRun, COORDINATOR, Kind, Note, NotificationsHost, actions, preview};
+
+const FAILED: &str = "Automation failed";
+
+fn automation_title(name: &str) -> String {
+    format!("Automation \"{name}\"")
+}
+
+/// Whether nothing told about this failed run yet: its chat's event and the list of automations both can.
+fn claim_failure(server: &str, run: &AutomationRun) -> bool {
+    COORDINATOR.with_borrow_mut(|c| c.claim(server, &format!("automation-{}-{}", run.id, run.number)))
+}
+
+/// Posts that a run failed without a reply in a chat, such as for a folder that can't be opened.
+pub fn notify_automation_failed(host: &mut dyn NotificationsHost, run: &AutomationRun, reason: Option<&str>) {
+    crate::ensure_sink(host);
+    let server = host.active_server_key().as_str().to_owned();
+    if !host.notifier().shows() || !claim_failure(&server, run) {
+        return;
+    }
+    let reason = reason.filter(|_| host.notification_prefs().previews).and_then(preview::summarize_plain);
+    let note = Note {
+        id: format!("automation-{}", run.id),
+        kind: Kind::Error,
+        title: FAILED,
+        body: preview::join_title_detail(&automation_title(&run.name), reason.as_deref(), String::new),
+        session: String::new(),
+        ask: None,
+        window: host.window_id().to_owned(),
+    };
+    let focused = host.is_window_focused();
+    host.notifier_mut().post(note, &server, focused);
+}
 
 fn apply_request_privacy(session_body: String, ask: Ask, previews: bool) -> (String, Ask) {
     if previews {
@@ -40,11 +72,12 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
             let body = preview::join_title_detail(&title, detail.as_deref(), || sid.to_owned());
             Some((Kind::Agent, Kind::Agent.title(), sid.to_owned(), body))
         }
-        "session.execution.failed" if prefs.errors => {
+        // An automation runs while nobody looks, so its failure always counts.
+        "session.execution.failed" if prefs.errors || host.automation_run(sid).is_some() => {
             if !host.is_root_session(sid) {
                 return None;
             }
-            let title = host.tab_title(sid)?;
+            let title = host.automation_run(sid).map(|run| automation_title(&run.name)).or_else(|| host.tab_title(sid))?;
             let detail = if prefs.previews {
                 data["error"]["message"]
                     .as_str()
@@ -61,7 +94,8 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
             let body = preview::join_title_detail(&title, detail.as_deref(), || {
                 opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
             });
-            Some((Kind::Error, Kind::Error.title(), sid.to_owned(), body))
+            let heading = if host.automation_run(sid).is_some() { FAILED } else { Kind::Error.title() };
+            Some((Kind::Error, heading, sid.to_owned(), body))
         }
         "permission.asked" | "form.created" => {
             let req_id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
@@ -81,8 +115,14 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
             } else {
                 host.root_session_id(&asker).to_owned()
             };
-            host.tab_title(&target)?;
-            let body = host.session_title(&asker).filter(|t| !t.is_empty()).unwrap_or(asker);
+            let run = host.automation_run(&asker);
+            if run.is_none() {
+                host.tab_title(&target)?;
+            }
+            let body = run
+                .map(|run| automation_title(&run.name))
+                .or_else(|| host.session_title(&asker).filter(|t| !t.is_empty()))
+                .unwrap_or(asker);
             Some((kind, title, target, body))
         }
         _ => None,
@@ -134,6 +174,12 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
         if id.is_empty() || !COORDINATOR.with_borrow_mut(|c| c.claim(&server, id)) {
             return false;
         }
+    }
+    if ty == "session.execution.failed"
+        && let Some(run) = host.automation_run(sid)
+        && !claim_failure(host.active_server_key().as_str(), &run)
+    {
+        return false;
     }
     // A request's toast says what it asks and carries its answers; a run's is per session.
     let previews = host.notification_prefs().previews;
@@ -238,14 +284,18 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
     } else {
         host.root_session_id(asker).to_owned()
     };
-    if host.tab_title(&target).is_none() {
+    let run = host.automation_run(asker);
+    if run.is_none() && host.tab_title(&target).is_none() {
         return false;
     }
     let server = host.active_server_key().as_str().to_owned();
     if !COORDINATOR.with_borrow_mut(|c| c.claim(&server, req_id)) {
         return false;
     }
-    let session_body = host.session_title(asker).filter(|t| !t.is_empty()).unwrap_or_else(|| asker.to_owned());
+    let session_body = run
+        .map(|run| automation_title(&run.name))
+        .or_else(|| host.session_title(asker).filter(|t| !t.is_empty()))
+        .unwrap_or_else(|| asker.to_owned());
     let (body, ask) = apply_request_privacy(session_body, actions::ask_from_pending(pending), prefs.previews);
     let window = host.window_id().to_owned();
     let note = Note {

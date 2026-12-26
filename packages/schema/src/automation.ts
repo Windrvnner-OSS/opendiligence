@@ -136,8 +136,11 @@ export const Outcome = Schema.Literals(["fired", "late", "skipped", "disabled", 
 })
 export type Outcome = typeof Outcome.Type
 
-/** What keeps an automation from running now: its chat was deleted, or its folder can't be opened. */
-export const Problem = Schema.Literals(["chat-deleted", "folder-unavailable"]).annotate({
+/**
+ * What keeps an automation from running now: its chat was deleted, its folder can't be opened, or its last run is
+ * still trying to get an answer from the model provider.
+ */
+export const Problem = Schema.Literals(["chat-deleted", "folder-unavailable", "provider-retrying"]).annotate({
   identifier: "Automation.Problem",
 })
 export type Problem = typeof Problem.Type
@@ -163,6 +166,8 @@ export const Info = Schema.Struct({
   timeout: DurationString.pipe(optional),
   /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
   running: Schema.Boolean.pipe(optional),
+  /** The prompt run that its chat is answering, also while it waits for the user. */
+  replying: Schema.Struct({ sessionID: SessionID, run: NonNegativeInt }).pipe(optional),
   problem: Problem.pipe(optional),
   state: Schema.Json.pipe(optional),
   time: Schema.Struct({ created: DateTimeUtcFromMillis, updated: DateTimeUtcFromMillis }),

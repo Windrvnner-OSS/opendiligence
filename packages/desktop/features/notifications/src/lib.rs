@@ -28,12 +28,12 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
 pub use actions::{Ask, Choice, Outcome};
-pub use events::{notify_event, notify_resync_request, notify_resync_session};
+pub use events::{notify_automation_failed, notify_event, notify_resync_request, notify_resync_session};
 pub use extensions::{
     EXT_CAP, clear_all_extensions, clear_extension, extension_notifications_allowed,
     has_extension_notifications, post_extension, strip_bidi, take_extension_evicted,
 };
-pub use host::{NotificationReply, NotificationsHost};
+pub use host::{AutomationRun, NotificationReply, NotificationsHost};
 pub use plugin::{PLUGIN_CAP, PluginNotice, claim_plugin_notice, clear_plugin_notifications, post_plugin_os};
 pub use opencode_runtime::{NotifyKind, NotifyKind as Kind, NotifyKinds, NotifyKinds as Kinds};
 
@@ -553,6 +553,15 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
             actions::Outcome::Open => {}
         }
         let (session, from) = (click.get("session").unwrap_or(""), click.get("server").unwrap_or(""));
+        if click.id.starts_with("automation-") {
+            host.notifier_mut().force_remove_delivered(&click.id);
+            if host.is_live() {
+                host.activate_window(click.activation_token());
+                host.open_automations(tx);
+            }
+            opened = true;
+            continue;
+        }
         if session.is_empty() {
             continue;
         }

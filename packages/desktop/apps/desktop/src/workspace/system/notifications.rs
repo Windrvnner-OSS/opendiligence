@@ -7,10 +7,10 @@
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub use opencode_feature_notifications::{
-    Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
+    Ask, AutomationRun, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
     Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, actions, answered, claim_plugin_notice,
     clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
-    has_extension_notifications, host, notify_event, notify_resync_request, notify_resync_session, on_action, poll, post_extension, post_plugin_os, quitting,
+    has_extension_notifications, host, notify_automation_failed, notify_event, notify_resync_request, notify_resync_session, on_action, poll, post_extension, post_plugin_os, quitting,
     seen, seen_if_shown, take_extension_evicted,
 };
 
@@ -192,10 +192,22 @@ impl NotificationsHost for App {
     }
 
     fn has_tab_for_root(&self, root_session_id: &str) -> bool {
+        if crate::automations::attention::runs_in(self, root_session_id) {
+            return true;
+        }
         if self.uses_drafts_section() {
             return self.session_list_has_root(root_session_id);
         }
         self.tabs.iter().any(|t| !t.is_draft() && t.id == root_session_id)
+    }
+
+    fn automation_run(&self, session_id: &str) -> Option<AutomationRun> {
+        crate::automations::attention::run(self, session_id)
+            .map(|run| AutomationRun { id: run.id, name: run.name, number: run.number })
+    }
+
+    fn open_automations(&mut self, tx: &mut Tx) {
+        crate::automations::open(self, tx);
     }
 
     fn has_pending_request(&self, request_id: &str) -> bool {
@@ -284,6 +296,20 @@ pub fn event(app: &mut App, e: &crate::events::StreamEvent, sid: &str) {
     notify_event(app, &e.ty, &e.data, sid, e.done.running_child, &mut |want| crate::events::StreamEvent::take(&e.notice, want));
     #[cfg(target_arch = "wasm32")]
     let _ = (app, e, sid);
+}
+
+/// Posts that an automation's run failed, unless its chat's event already did.
+pub fn automation_failed(app: &mut App, row: &opencode_kit::model::AutomationInfo) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if crate::automations::attention::chat(row).is_some_and(|chat| app.is_session_silenced(chat)) {
+            return;
+        }
+        let run = AutomationRun { id: row.id.clone(), name: row.name.clone(), number: row.run_count };
+        notify_automation_failed(app, &run, row.last_output.as_deref());
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (app, row);
 }
 
 /// A notification's link, opened with the app (`deep_links`).

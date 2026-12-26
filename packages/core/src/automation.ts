@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, eq, gt, isNotNull, isNull, lte, min, or } from "drizzle-orm"
+import { and, asc, desc, eq, gt, isNotNull, isNull, like, lte, min, or, type SQL } from "drizzle-orm"
 import {
   absurd,
   Cause,
@@ -386,36 +386,75 @@ const layer = Layer.effect(
 
     /**
      * A prompt run is recorded as fired once its message is in the chat. In the installed app the Automations page also
-     * has to show when the reply to it failed, which the chat's next idle marker records.
+     * has to show when the reply to it failed, which the chat's next idle marker records, or can't start because the
+     * provider doesn't answer, which the reply records until then.
      */
     const withReply = Effect.fnUntraced(function* (record: Record) {
       if (!Installation.desktop) return info(record)
       const shown = { ...info(record), problem: yield* problem(record) }
       const { lastOutcome, lastMessageID } = record.history
-      if (!lastMessageID || (lastOutcome !== "fired" && lastOutcome !== "late")) return shown
+      if (!lastMessageID) return shown
       const message = yield* db
         .select({ sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
         .from(SessionMessageTable)
         .where(eq(SessionMessageTable.id, lastMessageID))
         .get()
         .pipe(Effect.orDie)
-      if (!message) return shown
-      const row = yield* db
-        .select()
-        .from(SessionMessageTable)
-        .where(
-          and(
-            eq(SessionMessageTable.session_id, message.sessionID),
-            eq(SessionMessageTable.type, "idle"),
-            gt(SessionMessageTable.seq, message.seq),
-          ),
+      const find = (sessionID: SessionSchema.ID, order: SQL, ...where: SQL[]) =>
+        db
+          .select()
+          .from(SessionMessageTable)
+          .where(and(eq(SessionMessageTable.session_id, sessionID), ...where))
+          .orderBy(order)
+          .get()
+          .pipe(
+            Effect.orDie,
+            Effect.flatMap((row) =>
+              row
+                ? SessionHistory.decodeMessageRow(row).pipe(Effect.orElseSucceed(() => undefined))
+                : Effect.succeed(undefined),
+            ),
+          )
+      const idleAfter = (at: { sessionID: SessionSchema.ID; seq: number }) =>
+        find(
+          at.sessionID,
+          asc(SessionMessageTable.seq),
+          eq(SessionMessageTable.type, "idle"),
+          gt(SessionMessageTable.seq, at.seq),
         )
-        .orderBy(asc(SessionMessageTable.seq))
+      const idle = message && (yield* idleAfter(message))
+      if (idle?.type === "idle")
+        return idle.outcome === "failed" && (lastOutcome === "fired" || lastOutcome === "late")
+          ? { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+          : shown
+      // While the chat still works on an earlier run, this run's message waits in the inbox.
+      const waiting = message
+        ? undefined
+        : yield* db
+            .select({ sessionID: SessionInboxTable.session_id })
+            .from(SessionInboxTable)
+            .where(eq(SessionInboxTable.id, lastMessageID))
+            .get()
+            .pipe(Effect.orDie)
+      const sessionID = message?.sessionID ?? waiting?.sessionID
+      if (!sessionID) return shown
+      // The chat may still answer the run before the waiting one, or something else.
+      const prefix = `msg_${record.id}_`
+      const answering = yield* db
+        .select({ id: SessionMessageTable.id, sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, sessionID), like(SessionMessageTable.id, `${prefix}%`)))
+        .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
-      const idle = row && (yield* SessionHistory.decodeMessageRow(row).pipe(Effect.orElseSucceed(() => undefined)))
-      if (idle?.type !== "idle" || idle.outcome !== "failed") return shown
-      return { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+      if (!answering || (yield* idleAfter(answering))) return shown
+      const latest = yield* find(sessionID, desc(SessionMessageTable.seq))
+      return {
+        ...shown,
+        replying: { sessionID, run: Number.parseInt(answering.id.slice(prefix.length)) },
+        problem:
+          shown.problem ?? (latest?.type === "assistant" && latest.retry ? ("provider-retrying" as const) : undefined),
+      }
     })
 
     /**
@@ -819,7 +858,12 @@ const layer = Layer.effect(
               sessionID: target.id,
               id: messageID,
               text,
-              description: AutomationEvent.description(record.name, trigger, event?.event.data),
+              description: AutomationEvent.description(
+                record.name,
+                trigger,
+                event?.event.data,
+                Installation.desktop ? { ran: now, due: late ? dueAt : undefined } : undefined,
+              ),
               delivery: "steer",
               metadata: {
                 source: "automation",
@@ -862,7 +906,11 @@ const layer = Layer.effect(
               return yield* settle(record, run, {
                 ended: yield* Clock.currentTimeMillis,
                 updated: now,
-                note: { lastOutcome: "skipped", lastOutput: "The last run's message is still waiting in the chat" },
+                note: {
+                  lastOutcome: "skipped",
+                  lastOutput:
+                    "The chat hasn't got to the last run's message yet. If it is waiting for your approval, answer it there.",
+                },
               })
             }
             return yield* admit(target, text, { note: { lastOutput: deliverySummary(target.id, action.to.subagent) } })
