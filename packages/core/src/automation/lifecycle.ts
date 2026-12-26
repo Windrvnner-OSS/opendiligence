@@ -281,13 +281,6 @@ export const encode = (record: Record) => {
 export const status = (schedule: Schedule): Automation.Status =>
   schedule.lifecycle._tag === "Active" ? "active" : schedule.lifecycle._tag === "Paused" ? "paused" : "done"
 
-/** When a timer next runs: its pending slot, or later while that waits to be tried again. */
-export const nextRun = (schedule: Schedule) => {
-  const due = nextDue(schedule)
-  if (due === undefined || schedule.lifecycle._tag !== "Active") return due
-  return Math.max(due, schedule.lifecycle.retryAt ?? due)
-}
-
 /** A timer's pending slot. Undefined for a watch or a finished timer. */
 export const nextDue = (schedule: Schedule) =>
   schedule._tag === "Timer" && schedule.lifecycle._tag !== "Done" ? schedule.lifecycle.nextDue : undefined
@@ -500,8 +493,8 @@ export const expire = (current: Record, now: number): Record | undefined => {
 }
 
 /**
- * Leaves an active automation's slot due until `until` and records why. A watch deferred because automations are off
- * reopens from now, so nothing that happened meanwhile runs.
+ * Leaves an active automation's slot due until `until` and records why. A deferred watch reopens from now, so nothing
+ * that happened meanwhile runs.
  */
 export const defer = (
   current: Record,
@@ -518,10 +511,7 @@ export const defer = (
     updated: now,
     schedule:
       schedule._tag === "Watch"
-        ? Watch.make({ ...schedule, lifecycle: WatchActive.make({
-              cursor: note.lastOutcome === "disabled" ? null : schedule.lifecycle.cursor,
-              retryAt: until,
-            }) })
+        ? Watch.make({ ...schedule, lifecycle: WatchActive.make({ cursor: null, retryAt: until }) })
         : Timer.make({
             ...schedule,
             lifecycle: TimerActive.make({ nextDue: schedule.lifecycle.nextDue, retryAt: until }),

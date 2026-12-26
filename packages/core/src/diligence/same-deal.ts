@@ -6,7 +6,6 @@ import path from "node:path"
 import { Global } from "@opencode/util/global"
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm"
 import { Context, Effect, Option, Schema, Semaphore } from "effect"
-import { AutomationTable } from "../automation/sql.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
@@ -231,13 +230,6 @@ export const make = Effect.gen(function* () {
               .update(SessionTable)
               .set({ project_id: to.id, directory: to.worktree, time_updated: sql`${SessionTable.time_updated}` })
               .where(at(from))
-              .run()
-              .pipe(Effect.orDie)
-            // An automation only runs in the project of its chat.
-            yield* db
-              .update(AutomationTable)
-              .set({ project_id: to.id, directory: to.worktree, time_updated: sql`${AutomationTable.time_updated}` })
-              .where(and(eq(AutomationTable.project_id, from.id), eq(AutomationTable.directory, from.worktree)))
               .run()
               .pipe(Effect.orDie)
             yield* db

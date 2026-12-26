@@ -21,7 +21,7 @@ use entries::return_tab_dir;
 pub use entries::{
     draft_target, entries, filtered_entries, multi_project, selected_entry, session_title,
 };
-pub use mutate::{MutatePhase, Operation, is_running, mutate, pause_project, seed_fixture};
+pub use mutate::{MutatePhase, Operation, is_running, mutate, seed_fixture};
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
 use state::{
     FetchEffect, FetchEvent, SharedCommand, WakeEvent, fetch_would_change, step_fetch, step_wake,

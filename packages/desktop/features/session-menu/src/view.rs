@@ -63,13 +63,7 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
     let Some(asked) = s.menus().asked() else {
         return vec![];
     };
-    let mut question = t!("session.delete.confirm", name = asked.title.clone());
-    let automations = s.session_automations(&asked.server, &asked.session);
-    if !automations.is_empty() {
-        let its = if automations.len() == 1 { "Its automation" } else { "Its automations" };
-        let names = automations.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
-        question = format!("{question} {its} {names} will no longer run.");
-    }
+    let name = asked.title.clone();
     let k = &kit(p);
     // Delete closes the dialog at once (the delete waits for its undo toast), so its buttons are
     // never off waiting for the server, as Desktop's are.
@@ -102,7 +96,7 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
                 .padding(16.0)
                 .gap(4.0)
                 .child(text(t!("session.delete.title")).font(TITLE).color(p.text))
-                .child(text(question).font(BODY).color(p.muted).wrap().w_full()),
+                .child(text(t!("session.delete.confirm", name = name)).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("delete-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(delete));
     opencode_ui::widgets::sized_modal("delete", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)

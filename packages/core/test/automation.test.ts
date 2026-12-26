@@ -48,7 +48,6 @@ import { Skill } from "@opencode/core/skill"
 import { Config } from "@opencode/core/config"
 import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
-import { advance } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
@@ -112,7 +111,7 @@ const toggled = Layer.succeed(
     changes: () => Stream.empty,
   }),
 )
-const folders = { missingNow: false, deniedNow: false }
+const folders = { missingNow: false }
 const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, messageIDs: [] as SessionMessage.ID[] }
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
 let availableModels: Model.Info[] = []
@@ -237,14 +236,6 @@ const locations = makeGlobalNode({
               ),
             ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
           }
-          // Instance.layer turns a refused directory into a defect.
-          if (ref.directory === missingDirectory && folders.deniedNow) {
-            return Layer.effectDiscard(
-              Effect.die(
-                new FileSystem.DirectoryAccessDeniedError({ directory: ref.directory, cause: new Error("denied") }),
-              ),
-            ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
-          }
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
           return Layer.mergeAll(
             configureAgent.pipe(
@@ -361,7 +352,6 @@ const setup = (directory = enabledDirectory) =>
     toggle.on = false
     toggle.reads = 0
     folders.missingNow = false
-    folders.deniedNow = false
     slack.replies = 0
     slack.reads = 0
     slack.messageIDs = []
@@ -1609,7 +1599,6 @@ describe("Automation", () => {
           type: "synthetic",
           payload: {
             text: `Automation "targeted" (${targeted.id}) paused: Target session ${sessionID} no longer exists`,
-            description: `Automation "targeted" paused: Target session ${sessionID} no longer exists`,
           },
         },
       ])
@@ -1850,7 +1839,7 @@ describe("Automation", () => {
     }),
   )
 
-  it.effect("tries again while its directory is missing and carries on once it is back", () =>
+  it.effect("pauses with a reason when its directory disappears", () =>
     Effect.gen(function* () {
       const automations = yield* setup(missingDirectory)
       const automation = yield* automations.create({
@@ -1859,54 +1848,20 @@ describe("Automation", () => {
         trigger: every("1 minute"),
         action: prompt("poll"),
       })
-      const map = yield* LocationServiceMap.Service
-      const folder = Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) })
       folders.missingNow = true
-      yield* map.invalidate(folder)
-
-      yield* TestClock.adjust("1 minute")
-      yield* automations.tick
-      const waiting = yield* automations.get(automation.id)
-      expect(waiting).toMatchObject({
-        status: "active",
-        lastOutcome: "failed",
-        lastOutput: `This folder can't be found: ${missingDirectory}`,
-      })
-      expect(iso(waiting.nextDueAt)).toBe("1970-01-01T00:06:00.000Z")
-      expect(
-        yield* Effect.flip(automations.create({ sessionID, name: "x", trigger: every("1 hour"), action: prompt("x") })),
-      ).toMatchObject({ reason: `Directory does not exist: ${missingDirectory}` })
-
-      folders.missingNow = false
-      yield* map.invalidate(folder)
-      yield* TestClock.adjust("5 minutes")
-      yield* automations.tick
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", lastOutcome: "late", runCount: 1 })
-      expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
-    }),
-  )
-
-  it.effect("a directory it may not open doesn't hide or stop the others", () =>
-    Effect.gen(function* () {
-      const automations = yield* setup(missingDirectory)
-      yield* insertSession(otherID, enabledDirectory)
-      const [refused, other] = yield* Effect.forEach([sessionID, otherID], (id) =>
-        automations.create({ sessionID: id, name: id, trigger: every("1 minute"), action: prompt("go") }),
-      )
-      folders.deniedNow = true
       const map = yield* LocationServiceMap.Service
       yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) }))
 
-      const fiber = yield* Effect.forkChild(automations.run)
       yield* TestClock.adjust("1 minute")
-      yield* advance(() => wakes.includes(otherID))
-      expect(yield* automations.list()).toMatchObject([
-        { id: refused.id, status: "active", lastOutput: `This folder can't be opened: ${missingDirectory}` },
-        { id: other.id, status: "active", runCount: 1 },
-      ])
-      expect(yield* automations.pause(refused.id)).toMatchObject({ status: "paused" })
-      yield* automations.remove(refused.id)
-      yield* Fiber.interrupt(fiber)
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "paused",
+        lastOutcome: "failed",
+        lastOutput: `Directory no longer exists: ${missingDirectory}`,
+      })
+      expect(
+        yield* Effect.flip(automations.create({ sessionID, name: "x", trigger: every("1 hour"), action: prompt("x") })),
+      ).toMatchObject({ reason: `Directory does not exist: ${missingDirectory}` })
     }),
   )
 

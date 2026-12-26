@@ -8,7 +8,7 @@ use delete_tabs::DELETED_TABS;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::Write;
-use opencode_kit::model::{AutomationStatus, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::{Menu, PopupAnchor};
@@ -52,15 +52,6 @@ impl SessionMenuHost for App {
 
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
         App::root_of(self, id)
-    }
-
-    fn session_automations(&self, server: &ServerKey, id: &str) -> Vec<String> {
-        let rows = self.kernel.slots.get(&crate::automations::AUTOMATIONS).servers.get(server);
-        rows.into_iter()
-            .flat_map(|srv| &srv.rows)
-            .filter(|row| row.status != AutomationStatus::Done && row.chat() == Some(id))
-            .map(|row| row.name.clone())
-            .collect()
     }
 
     fn browser_audio(&self, id: &str) -> Option<bool> {

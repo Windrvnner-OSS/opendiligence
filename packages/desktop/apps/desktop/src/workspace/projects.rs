@@ -431,23 +431,12 @@ impl App {
                         && (s.subtree_busy(&session.id) || s.stops.pending(&session.id)
                             || s.family_requests(s.root_of(&session.id)) != (None, None))
                 }));
-            // The chat of an automation often has no tab, so the user needs to know which one it is.
-            let key = opencode_servers::home::same_directory_key(&project.directory);
-            let automation = s.kernel.slots.get(&crate::automations::AUTOMATIONS).servers.get(server).and_then(|srv| {
-                srv.rows.iter().find(|r| {
-                    opencode_servers::home::same_directory_key(&r.directory) == key && r.chat().is_some_and(|chat| s.subtree_busy(chat))
-                })
-            });
-            Some((project.directory.clone(), busy.then(|| automation.map(|r| r.name.clone()))))
+            Some((project.directory.clone(), busy))
         }).flatten() else {
             return;
         };
-        if let Some(automation) = busy {
-            let words = automation.map_or_else(
-                || "Wait for work to finish or stop active chats before removing this project.".to_owned(),
-                |name| format!("The chat of its automation \"{name}\" is still working or needs your answer. Wait until it finishes, or open it from the Automations page and stop it."),
-            );
-            crate::status_toast::say(self, "Project still in use", words);
+        if busy {
+            crate::status_toast::say(self, "Project still in use", "Wait for work to finish or stop active chats before removing this project.");
             return;
         }
         let target_key = opencode_servers::home::same_directory_key(&proj_dir);
@@ -489,22 +478,17 @@ impl App {
             s.forget_history(App::session_id_in_removed_project);
             let removed = id.to_owned();
             s.job(move |server| {
-                // Otherwise they keep sending files of a deal that the user no longer sees.
-                let automations = match crate::automations::source::pause_project(server, &removed, &proj_dir).as_deref() {
-                    Ok([]) => String::new(),
-                    Ok([name]) => format!(" Its automation \"{name}\" is paused. You can resume it on the Automations page."),
-                    Ok(names) => format!(" Its {} automations are paused. You can resume them on the Automations page.", names.len()),
-                    Err(_) => " Its automations could not be paused and may still run. Check the Automations page.".to_owned(),
-                };
                 let deleted = server.remove_project_text(&removed);
                 Box::new(move |s: &mut App, _: &mut Tx| {
-                    crate::status_toast::say(s, "Project removed", format!("Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.{automations}"));
                     if deleted.is_err() {
                         crate::status_toast::fail(s, "Saved text not deleted", "Text saved from this project’s documents may still be on this computer. To delete it, add the project and remove it again.");
                     }
                 }) as crate::jobs::Apply
             });
         });
+        if installed {
+            crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.");
+        }
     }
 
     /// Opens Settings directly to project `id` on `server` (`opencode#69108`).

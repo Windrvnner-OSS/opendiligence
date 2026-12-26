@@ -483,8 +483,6 @@ export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
-export type AutomationProblem = "chat-deleted" | "folder-unavailable"
-
 export type ArtifactCapability =
   | "static"
   | "spa"
@@ -3447,7 +3445,6 @@ export type AutomationInfo = {
   lastOutput?: string
   timeout?: AutomationDuration
   running?: boolean
-  problem?: AutomationProblem
   state?: JsonValue
   time: { created: number; updated: number }
 }
