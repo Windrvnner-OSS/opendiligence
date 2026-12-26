@@ -34,6 +34,28 @@ unset GITHUB_HEAD_REF OPENCODE_RUNE_PGO_PROFILE OPENCODE_RUNE_PGO_STAMP
 )
 
 app="$work/OpenDiligence.app"
+exe="$app/Contents/MacOS/OpenDiligence"
+cli="$app/Contents/Resources/opencode-cli"
+engines="$app/Contents/Resources/engines"
+office="$engines/office/OpenCode Office Engine.app/Contents/MacOS/opencode-office-engine"
+browser="$engines/browser/OpenCode Browser Engine.app/Contents"
+frameworks="$browser/Frameworks"
+binaries=("$exe" "$cli" "$office" "$browser/MacOS/opencode-browser-engine"
+  "$frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework")
+for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
+  name="opencode-browser-engine $suffix"
+  binaries+=("$frameworks/$name.app/Contents/MacOS/$name")
+done
+for binary in "${binaries[@]}"; do
+  [[ -x "$binary" && $(lipo -archs "$binary") == arm64 ]] || { echo "Expected executable arm64 binary: $binary" >&2; exit 1; }
+done
+sha256() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+[[ $(sha256 "$cli") == "$("$exe" --backend-sha256)" ]] || { echo 'Wrong packaged backend digest.' >&2; exit 1; }
+[[ $(sha256 "$office") == "$("$cli" --office-sha256)" ]] || { echo 'Wrong packaged Office digest.' >&2; exit 1; }
+workbook="$(dirname "$office")/opencode-workbook"
+[[ -x "$workbook" && $(lipo -archs "$workbook") == arm64 ]] || { echo 'Expected executable arm64 workbook component.' >&2; exit 1; }
+[[ $(sha256 "$workbook") == "$("$cli" --workbook-sha256)" ]] || { echo 'Wrong packaged workbook digest.' >&2; exit 1; }
+"$exe" --office-check
 # The engines and service are already signed and pinned. Seal the app around them so a downloaded
 # copy offers Open Anyway instead of reading as damaged.
 codesign --force --sign - "$app"
