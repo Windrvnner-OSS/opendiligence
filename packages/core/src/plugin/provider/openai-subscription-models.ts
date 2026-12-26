@@ -77,8 +77,8 @@ const Listed = Schema.Struct({
 /**
  * The models the signed-in account itself can use, with the service tiers each one offers there, refreshed like GitHub
  * Copilot's list and shared across Locations. `current` maps each model ID to its tiers ("priority", "ultrafast", ...),
- * and is undefined until the first good load for the active account. Only unbound credentials may keep the last
- * good list or fall back to the plan when a load fails.
+ * and is undefined until the first good load for the active account, so callers fall back to the models.dev list.
+ * A failed or empty load keeps the account's last good list.
  */
 export const live = Effect.fnUntraced(function* (
   ctx: Context,
@@ -91,14 +91,13 @@ export const live = Effect.fnUntraced(function* (
   const credentials = yield* Credential.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
   const list = (credential: Credential.OAuth, options: ProviderRefresh.Options, connection?: string) => {
-    // A bound grant is checked before it has a stored connection. Share only that grant's result with activation.
-    const key = credential.metadata?.subject ? SharedCache.fingerprint(credential.access) : connection
+    // A bound grant is checked before it has a stored connection, so its account finds the list, also once renewed.
+    const { subject, accountID } = credential.metadata ?? {}
+    const key = subject ? SharedCache.fingerprint(JSON.stringify([subject, accountID])) : connection
     return cache
       .get({
         key: `openai-subscription-models:${credential.methodID}:${key}`,
         ...options,
-        // Never reuse a previous entitlement list after a failed refresh for a bound grant.
-        keep: () => !credential.metadata?.subject,
         load: Installation.authorize("openai", "oauth", Installation.keyBases.openai)
           .pipe(
             Effect.andThen(
