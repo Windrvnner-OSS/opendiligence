@@ -3,6 +3,7 @@
 use opencode_i18n::t;
 use opencode_kit::model::PluginInfo;
 use opencode_kit::servers::ServerKey;
+use opencode_kit::wire_error::WireKind;
 use rune::Tx;
 
 use crate::host::SettingsHost;
@@ -217,10 +218,18 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
         }
         SettingsReply::AgentModelSaved { key, agent_id, previous, failed } => {
-            if let Some(e) = failed {
-                tx.instant();
-                host.settings_pages_mut().roles.set_model(key, &agent_id, previous);
-                host.toast_failed_wire(t!("common.requestFailed").into(), &e);
+            tx.instant();
+            let roles = &mut host.settings_pages_mut().roles;
+            let Some(e) = failed else {
+                roles.by_server.entry(key).or_default().damaged = false;
+                return;
+            };
+            roles.set_model(key, &agent_id, previous);
+            let title = "Your choice wasn't saved".to_owned();
+            match &e.kind {
+                // The service says what stopped it: the disk is full, or the file is read-only.
+                WireKind::Status { status: 400, message: Some(why), .. } => host.toast_fail(title, why.clone()),
+                _ => host.toast_failed_wire(title, &e),
             }
         }
         SettingsReply::SecretsLoaded { server, result } => secrets::apply_loaded(host, server, result, tx),

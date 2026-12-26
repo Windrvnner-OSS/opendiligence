@@ -466,7 +466,26 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
         });
         return status_line::<S>(p, words, action.into_iter().collect());
     }
-    let message = unwrap_error(a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()));
+    failure(p, a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()))
+}
+
+/// Why the run that ends at `messages[idle]` failed, unless its last step shows that error itself.
+pub fn failed_run(messages: &[Message], idle: usize) -> Option<&str> {
+    let Message::Notice(Notice { kind: NoticeKind::Idle(Some(why)), .. }) = &messages[idle] else { return None };
+    let step = messages[..idle]
+        .iter()
+        .rev()
+        .take_while(|m| !matches!(m, Message::User { .. }) && !matches!(m, Message::Notice(n) if n.kind.is_idle()))
+        .find_map(|m| match m {
+            Message::Assistant(a) => Some(a),
+            _ => None,
+        });
+    (!step.is_some_and(|a| a.has_error())).then_some(why)
+}
+
+/// The warning mark and what went wrong.
+pub fn failure(p: &Pal, message: &str) -> El {
+    let message = unwrap_error(message);
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
@@ -611,7 +630,7 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
                 crate::disclosure::collapse_in_row::<S>(key.clone(), false, row_key.to_owned(), hold, 0.0),
             )
         }
-        NoticeKind::Idle => col(),
+        NoticeKind::Idle(_) => col(),
         NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) | NoticeKind::Automation(_) => {
             if s.timeline_tiles() {
                 crate::activity::notice_glyph::tile(s, p, session_of(s), n, row_key)

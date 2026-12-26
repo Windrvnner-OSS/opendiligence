@@ -77,7 +77,7 @@ fn resolve_turn_reply<'a>(
     turn_diffs: bool,
     busy: BusyInputs,
 ) -> Option<(&'a str, usize, String)> {
-    use opencode_kit::model::{Message, NoticeKind};
+    use opencode_kit::model::Message;
     let mut user_shells = crate::timeline::UserShells::new(vis);
     let mut has_changed = has_changed_prefix;
     let mut turn_start: Option<usize> = None;
@@ -92,7 +92,7 @@ fn resolve_turn_reply<'a>(
                     turn_start = None;
                 }
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => {
+            Message::Notice(n) if n.kind.is_idle() => {
                 if turn_diffs && has_changed {
                     turn_start = None;
                     has_changed = false;
@@ -136,7 +136,7 @@ fn active_turn_info<S: TimelineHost>(
     turn_diffs: bool,
     busy: BusyInputs,
 ) -> ActiveTurnScan {
-    use opencode_kit::model::{Message, NoticeKind};
+    use opencode_kit::model::Message;
     s.with_transcript(session, |t| {
         let vis = &t.messages[..t.visible_len(revert)];
         let Some(last_anchor) = vis.iter().rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. })) else {
@@ -146,7 +146,7 @@ fn active_turn_info<S: TimelineHost>(
             Message::User { .. } => {
                 let idle = vis[..last_anchor]
                     .iter()
-                    .rposition(|m| matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle))
+                    .rposition(|m| matches!(m, Message::Notice(n) if n.kind.is_idle()))
                     .map_or(0, |i| i + 1);
                 let rs = (idle..=last_anchor).find(|&i| matches!(vis[i], Message::User { .. })).unwrap_or(last_anchor);
                 (rs, vis[rs].id())

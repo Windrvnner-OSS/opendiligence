@@ -303,9 +303,9 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// How many subagents alone keep session `session` live: its own turn has stopped and it
     /// waits to hear back from them, which its status line says in place of Working.
-    fn subagents_awaited(&self, _session: &str) -> usize {
-        0
-    }
+    fn subagents_awaited(&self, _session: &str) -> usize { 0 }
+    /// Why one of those subagents failed its last request, while it waits to try again.
+    fn subagent_retry(&self, _session: &str) -> Option<String> { None }
     /// Short description of the work an explicit background wait is watching.
     fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
     fn session_revert(&self, _session: &str) -> Option<&str> { None }

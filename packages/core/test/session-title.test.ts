@@ -29,7 +29,9 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
+import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
+import { waitUntil } from "./lib/eventually"
 import { languageModel } from "../../ai/test/lib/model"
 
 let requests: LLMRequest[] = []
@@ -385,6 +387,27 @@ it.effect("falls back to the primary model when the small model fails", () =>
 
     expect(requests.map((request) => String(request.model.id))).toEqual(["title-small", "title-model"])
     expect(attempted.map((model) => String(model.variant))).toEqual(["low", "high"])
+    const store = yield* SessionStore.Service
+    expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("leaves the title to the primary model when the small model stays silent", () =>
+  Effect.gen(function* () {
+    titleStream = () => (requests.length === 1 ? Stream.never : successfulTitle())
+    selectedSmall = lowSmall
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_small_silent")
+    yield* insertSession(sessionID, undefined, undefined, primaryRef("high"))
+    yield* prompt(sessionID, "Fall back when the title model is silent")
+
+    const title = yield* SessionTitle.Service
+    const running = yield* title.generate(sessionID).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* waitUntil(Effect.sync(() => requests.length === 1))
+    yield* TestClock.adjust("1 minute")
+    yield* Fiber.join(running)
+
+    expect(requests.map((request) => String(request.model.id))).toEqual(["title-small", "title-model"])
     const store = yield* SessionStore.Service
     expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),

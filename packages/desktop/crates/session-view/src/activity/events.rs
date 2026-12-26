@@ -206,9 +206,9 @@ pub fn notice_event(n: &Notice) -> Option<Event> {
         running: false,
         shell_call: None,
         title: f.data.clone().filter(|t| !t.is_empty()),
-        agent: f.agent.clone(),
+        agent: f.agent.as_deref().map(str::to_owned),
         session: f.child.as_deref().filter(|id| !id.is_empty()).map(|id| EventSession::Confirmed(id.to_owned())),
-        error: None,
+        error: clean_error(f.error.as_deref()),
         shell: f.shell.clone(),
         count: None,
     })

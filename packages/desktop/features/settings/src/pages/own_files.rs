@@ -12,6 +12,8 @@ use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{list, setting_with};
 
+const MODEL_CHOICES: &str = "Your model choices couldn't be read. Please choose them again in Settings → Roles.";
+
 /// The folder and the problems the service last reported (`GET /api/config`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnFiles {
@@ -25,11 +27,13 @@ impl OwnFiles {
     /// The user's folder is the lowest layer, so it comes before one an administrator manages.
     pub fn parse(entries: &[Value]) -> Option<Self> {
         let folders: Vec<&Value> = entries.iter().filter(|entry| entry["type"] == "directory").collect();
-        let lines = |field: &str| {
+        let lines = |field: &str| -> Vec<String> {
             let lists = folders.iter().filter_map(|entry| entry["experimental"][field].as_array());
             lists.flatten().filter_map(|line| line.as_str().map(str::to_owned)).collect()
         };
-        Some(Self { folder: folders.first()?["path"].as_str()?.to_owned(), followed: lines("instructions"), problems: lines("problems") })
+        // The model choices are the app's own file, so its name says nothing to the user.
+        let problems = lines("problems").into_iter().map(|line| if super::roles::unread(&line) { MODEL_CHOICES.to_owned() } else { line }).collect();
+        Some(Self { folder: folders.first()?["path"].as_str()?.to_owned(), followed: lines("instructions"), problems })
     }
 }
 
@@ -46,7 +50,7 @@ pub fn loaded(s: &mut dyn SettingsHost, next: OwnFiles, tx: &mut Tx) {
     tx.instant();
     let last = s.settings_pages_mut().own_files.replace(next.clone());
     if !next.problems.is_empty() && last.is_none_or(|last| last.problems != next.problems) {
-        s.toast_fail("Check your settings file".into(), next.problems.join("\n"));
+        s.toast_fail("Check your settings".into(), next.problems.join("\n"));
     }
 }
 

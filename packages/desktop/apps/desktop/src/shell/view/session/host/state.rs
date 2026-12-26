@@ -657,7 +657,7 @@ fn turn_prompt_for_msg<'a>(t: &'a Transcript, msg: &str) -> Option<&'a str> {
             matches!(
                 m,
                 opencode_kit::model::Message::Notice(n)
-                    if n.kind == opencode_kit::model::NoticeKind::Idle
+                    if n.kind.is_idle()
             )
         })
         .map_or(0, |i| i + 1);

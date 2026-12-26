@@ -582,13 +582,14 @@ fn subagent_tile<S: TimelineHost>(
         _ => None,
     };
     let time = raw_time.map(|(ms, running)| TimeSpec { key: odo_key.as_deref(), ms, running, mode: opts.timer, reduced_motion: opts.reduced_motion });
+    let err = e.error.clone().or(run_err);
+    let left = left.children(err.as_deref().map(|err| subagent_reason(p, err)));
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
     let glyph = resolved.as_deref()
         .and_then(|child| s.subagent_model_ref(child))
         .and_then(|m| crate::pickers::mark::icon_for(&m.provider, None, Some(&m.id)))
         .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
     let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
-    let err = e.error.clone().or(run_err);
     let said = subagent_said(pres.a11y_word, &name, &title, err.as_deref());
     let mut line = match resolved.filter(|_| s.can_open_subagent()) {
         Some(child) => tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
@@ -613,6 +614,11 @@ fn subagent_said(status: &str, name: &str, title: &str, error: Option<&str>) -> 
 
 fn subagent_title_el(shown: String, color: Color) -> El {
     text(shown).key("title").dir(rune::Direction::Auto).font(UI).color(color).truncate_fade().shrink().min_w(0.0)
+}
+
+/// Why it failed, after its task. The whole reason is in the row's tooltip.
+fn subagent_reason(p: &Pal, err: &str) -> El {
+    text(crate::tools::plain::one_line(err)).key("reason").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
 }
 
 fn open_subagent_press<S: TimelineHost>(parent: &str, child: String, title: String, agent: Option<&str>) -> impl Fn(&mut S, &mut Tx) + 'static {
@@ -659,6 +665,8 @@ fn subagent_classic<S: TimelineHost>(
     let shown_title = crate::tools::plain::one_line(&title);
     let mut line = row().key("subagent").h(28.0).gap(8.0).center_y().shrink().min_w(0.0).transition(Transition::none()).label(said);
     if animate { line = line.animate_layout().animated_changes().motion(SLIDE); }
+    // The launch row keeps its "Started", so the reason is on the row that says "Failed".
+    let reason = err.as_deref().filter(|_| e.failed).map(|err| subagent_reason(p, err));
     if let Some(err) = err {
         line = line.help(err);
     }
@@ -666,6 +674,7 @@ fn subagent_classic<S: TimelineHost>(
         .child(badge)
         .children((!name.is_empty()).then(|| text(name.clone()).key("subagent-agent").font(UI).color(p.muted)))
         .children((!shown_title.is_empty()).then(|| subagent_title_el(shown_title, p.text)))
+        .children(reason)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
     let line = match child {
         Some(child) => line.role("link").radius(4.0).focus_default(p).on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref())),

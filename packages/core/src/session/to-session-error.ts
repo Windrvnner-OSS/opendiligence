@@ -44,6 +44,9 @@ const CERTIFICATE_HINT =
   "\n\nIf this certificate is trusted elsewhere, the OpenCode background service may have started before it changed. " +
   "Set the CA with `opencode service set env NODE_EXTRA_CA_CERTS <pem>`, then run `opencode service restart`."
 
+// The runtime explains these to developers.
+const DROPPED_CODES = new Set(["ECONNRESET", "EPIPE", "ConnectionClosed"])
+
 export function toSessionError(cause: unknown): SessionError.Error {
   if (cause instanceof AIError) {
     // ChatGPT's usage limit arrives in HTTP and stream errors alike, whatever their reason, so its code decides the type.
@@ -73,6 +76,11 @@ export function toSessionError(cause: unknown): SessionError.Error {
       if (reason.body?.includes("GoUsageLimitError")) return goLimit(reason)
     }
     if (reason._tag === "Network" && ModelRetry.isUnreachable(cause)) return unreachable(reason)
+    if (Installation.desktop && reason._tag === "Network" && DROPPED_CODES.has(reason.code ?? ""))
+      return {
+        ...providerError("provider.transport", reason),
+        message: `The connection to the provider was dropped. Check the network connection. (${reason.code})`,
+      }
     if (Installation.desktop && ModelRetry.isCertificateFailure(reason)) return certificate(reason)
     return providerError(legacyNames(reason).type, reason)
   }

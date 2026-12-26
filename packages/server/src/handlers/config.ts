@@ -1,6 +1,9 @@
 import { Config } from "@opencode/core/config"
+import { Installation } from "@opencode/core/diligence/installation"
+import { SettingsFile } from "@opencode/core/diligence/settings-file"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { ShellSelect } from "@opencode/core/shell/select"
+import { InvalidRequestError } from "@opencode/protocol/errors"
 import { Directory } from "@opencode/schema/config"
 import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
@@ -34,7 +37,15 @@ export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handler
         Effect.fnUntraced(function* (ctx) {
           const config = yield* Config.Service
           if (!config.update) return yield* Effect.die(new Error("Config updates are unavailable"))
-          return yield* config.update(ctx.payload).pipe(Effect.orDie)
+          return yield* config
+            .update(ctx.payload)
+            .pipe(
+              Effect.catch((error) =>
+                Installation.desktop
+                  ? Effect.fail(new InvalidRequestError({ message: SettingsFile.reason(error), kind: "settings-file" }))
+                  : Effect.die(error),
+              ),
+            )
         }),
       )
       .handle(

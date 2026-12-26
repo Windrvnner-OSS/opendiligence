@@ -1995,3 +1995,20 @@ it.live("a chat reads the rest of a long web page it opened, and no other saved 
     yield* refused(lead.id, yield* record("grep", { content: [{ type: "text", text: longPage }] }))
   }),
 )
+
+test("a dropped connection is not explained to developers in the installed app", () => {
+  const error = toSessionError(
+    new AIError({
+      reason: new AIError.Network({
+        message: "The socket connection was closed unexpectedly. For more information, pass `verbose: true`",
+        code: "ECONNRESET",
+        transport: "http",
+        operation: "request",
+      }),
+    }),
+  )
+  expect(error).toEqual({
+    type: "provider.transport",
+    message: "The connection to the provider was dropped. Check the network connection. (ECONNRESET)",
+  })
+})

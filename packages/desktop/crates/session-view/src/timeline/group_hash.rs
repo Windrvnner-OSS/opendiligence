@@ -332,9 +332,10 @@ pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut i
         }
         NoticeKind::Moved { directory, previous } => (directory, previous).hash(h),
         NoticeKind::Instructions { sources } => sources.hash(h),
-        NoticeKind::Restart | NoticeKind::Idle => {}
-        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
-            (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child).hash(h);
+        NoticeKind::Restart => {}
+        NoticeKind::Idle(error) => error.hash(h),
+        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child, error }) => {
+            (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child, error).hash(h);
         }
         NoticeKind::Job { id, description, script, required, body } => {
             (id, description, script.map(|o| std::mem::discriminant(&o)), required, body).hash(h);

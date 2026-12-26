@@ -818,6 +818,51 @@ describe("SubagentTool", () => {
     ),
   )
 
+  it.live("moves a continued child off a model that is gone", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const plain = Model.Ref.make({ id: Model.ID.make("plain"), providerID: Provider.ID.make("test") })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: plain })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const continued = Effect.fnUntraced(function* (agent: string, model?: Model.Ref) {
+            const child = yield* sessions.create({
+              parentID: parent.id,
+              title: "review",
+              agent: Agent.ID.make(agent),
+              model,
+            })
+            yield* executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: `call-${child.id}`,
+                name: SubagentTool.name,
+                input: { agent, description: "follow up", prompt: "continue this", sessionID: child.id },
+              },
+            })
+            return (yield* sessions.get(child.id)).model
+          })
+          const gone = Model.Ref.make({ id: Model.ID.make("gone"), providerID: Provider.ID.make("test") })
+
+          expect(yield* continued("reviewer", gone)).toMatchObject(childModel)
+          expect(yield* continued("fallback", gone)).toMatchObject(plain)
+          // A model that is still there stays, even when Settings names another one now.
+          expect(yield* continued("reviewer", overrideModel)).toMatchObject(overrideModel)
+          // Nothing says that these are gone: a provider that hasn't loaded yet, and no saved model.
+          const loading = Model.Ref.make({ id: Model.ID.make("later"), providerID: Provider.ID.make("loading") })
+          expect(yield* continued("reviewer", loading)).toMatchObject(loading)
+          expect(yield* continued("reviewer")).toBeUndefined()
+        }),
+      ),
+    ),
+  )
+
   it.live("runs the child on an explicitly requested model", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
