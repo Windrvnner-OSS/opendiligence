@@ -65,6 +65,8 @@ const coldDiscovery = recovering
   ? { arrived: Promise.withResolvers<void>(), response: Promise.withResolvers<void>() }
   : undefined
 const sent: Request[] = []
+/** The models the user entered, among all of those on offer. */
+const typed = (models: readonly Model.Info[]) => models.filter((model) => model.experimental?.manual)
 // The stand-in below answers every address, so a request to the wrong service would otherwise pass unnoticed.
 // Sign-in may go anywhere; outside setup, a scenario may reach only its own provider.
 const provider: Record<string, string[]> = Object.fromEntries(
@@ -452,6 +454,8 @@ const it = testEffect(
             })
           if (req.headers.has("echo-error"))
             return Response.json({ error: { message: "Incorrect API key provided: fixture-key" } }, { status: 401 })
+          if (req.headers.has("model-refused"))
+            return Response.json({ error: { message: "fixture-key has no access to this model" } }, { status: 403 })
           if (req.headers.has("redirect-test")) return Response.redirect("https://elsewhere.example", 307)
           return Response.json({})
         }),
@@ -1563,14 +1567,13 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "anthropic-restart") {
         expect(yield* credentials.all()).toMatchObject([{ value: { key: "third" } }])
         // A restart during the outage keeps both IDs without a new test.
-        const entered = yield* eventually(models.available(), (xs) => xs.length === 2)
-        expect(entered.every((m) => m.experimental?.manual)).toBe(true)
+        yield* eventually(models.available(), (xs) => typed(xs).length === 2)
         expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
         return
       }
       // The recovered list omits both saved IDs.
-      const rows = yield* eventually(models.available(), (xs) => xs.length === 3)
-      expect(rows.filter((m) => m.experimental?.manual)).toHaveLength(2)
+      const rows = yield* eventually(models.available(), (xs) => typed(xs).length === 2)
+      expect(rows.length).toBeGreaterThan(2)
       expect(yield* ManualModels.list(kv)).toEqual(["claude-entered", "claude-second"])
       return
     }
@@ -1674,7 +1677,7 @@ it.live("sidecar connection: " + scenario, () =>
     }
     if (scenario === "go-routes") {
       yield* connect("opencode-go", "fixture-key", { baseURL: go })
-      const offered = yield* eventually(models.available(), (rows) => rows.length === 3)
+      const offered = yield* eventually(models.available(), (rows) => rows.length >= 3)
       yield* Effect.forEach(Object.keys(goRoutes), (id) => record(offered.find((model) => model.id === id)!))
       expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual(
         Object.values(goRoutes).map((route) => goRoot + route),
@@ -1858,14 +1861,14 @@ it.live("sidecar connection: " + scenario, () =>
       keyList = "unbundled"
       yield* integrations.connection.key({ integrationID: openai, key: "fixture-key", model: " gpt-unbundled " })
       expect(posts()).toHaveLength(0)
-      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      const [entered] = typed(yield* eventually(models.available(), (xs) => typed(xs).length === 1))
       expect(entered).toMatchObject({
         id: "gpt-unbundled",
         experimental: { manual: true },
         capabilities: Model.Capabilities.default(),
       })
-      expect(yield* models.default()).toEqual(entered)
-      expect(yield* resolver.fallback()).toEqual(entered)
+      // OpenCode's own default stays, although this key lists only the entered ID.
+      expect((yield* models.default())?.experimental?.manual).toBeUndefined()
       yield* record(entered)
       expect(posts().map((r) => r.url)).toEqual([url])
       expect(yield* Effect.promise(() => posts()[0].json())).toMatchObject({ model: "gpt-unbundled" })
@@ -1883,7 +1886,12 @@ it.live("sidecar connection: " + scenario, () =>
       keyList = "outage"
       yield* add("gpt-excluded")
       const fallback = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "gpt-excluded"))
-      expect(fallback.map((m) => String(m.id)).toSorted()).toEqual(["gpt-5.4", "gpt-excluded", "gpt-unbundled"])
+      expect(
+        typed(fallback)
+          .map((m) => String(m.id))
+          .toSorted(),
+      ).toEqual(["gpt-5.4", "gpt-excluded", "gpt-unbundled"])
+      expect(fallback).toHaveLength(mixed.length + 1)
       expect(yield* Effect.promise(() => posts()[1].json())).toMatchObject({
         model: "gpt-excluded",
         max_output_tokens: 1024,
@@ -1898,8 +1906,8 @@ it.live("sidecar connection: " + scenario, () =>
       yield* add("gpt-unbundled")
       expect(posts()).toHaveLength(4)
       yield* add("gpt-6-luna")
-      const small = yield* eventually(models.small(Provider.ID.openai), (m) => m?.id === "gpt-6-luna")
-      expect(small?.experimental?.manual).toBe(true)
+      const small = yield* eventually(models.small(Provider.ID.openai), (m) => m?.experimental?.manual === true)
+      expect(small?.id).toBe(Model.ID.make("gpt-6-luna"))
       expect(small?.capabilities).toEqual(mixed.find((m) => m.id === "gpt-6-luna")?.capabilities)
       keyList = "refused"
       const current = (yield* models.available()).find((m) => m.id === entered.id)!
@@ -1918,7 +1926,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* ManualModels.list(kv)).toEqual(saved)
       keyList = "refused"
       yield* connect("openai")
-      yield* eventually(models.available(), (xs) => xs.length === saved.length)
+      yield* eventually(models.available(), (xs) => typed(xs).length === saved.length)
       expect(posts()).toHaveLength(count)
       keyList = "mixed"
       yield* add("gpt-5.4")
@@ -1931,7 +1939,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* connect("openai", "unverified").pipe(Effect.result))._tag).toBe("Failure")
       keyList = "unbundled"
       yield* replaceKeys("openai")
-      yield* eventually(models.available(), (xs) => !!xs.length && !xs.some((m) => m.id === "gpt-5.4"))
+      yield* eventually(models.available(), (xs) => xs.some((m) => m.id === entered.id))
       expect((yield* sessions.get(session.id)).model?.id).toBe(entered.id)
       expect(posts()).toHaveLength(count)
       // Loss of the installation during discovery must prevent even a deliberate test message.
@@ -2004,7 +2012,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(JSON.parse(body).messages).toHaveLength(1)
       expect(body).toContain("Reply OK")
       expect(body).not.toContain('"tools"')
-      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      const [entered] = typed(yield* eventually(models.available(), (xs) => typed(xs).length === 1))
       expect(entered).toMatchObject({ id: "claude-entered", experimental: { manual: true } })
       // A normal chat on the picked ID goes through the guarded send path.
       const resolved = yield* resolver.resolveModel(entered)
@@ -2024,7 +2032,7 @@ it.live("sidecar connection: " + scenario, () =>
       truncated = false
       yield* integrations.connection.addModel({ integrationID: anthropic, model: "claude-second" })
       expect(posts()).toHaveLength(5)
-      yield* eventually(models.available(), (xs) => xs.length === 2)
+      yield* eventually(models.available(), (xs) => typed(xs).length === 2)
       yield* integrations.connection.key({ integrationID: anthropic, key: "checked", model: "claude-entered" })
       expect(posts().at(-1)?.headers.get("x-api-key")).toBe("checked")
       keyList = undefined
@@ -2047,10 +2055,10 @@ it.live("sidecar connection: " + scenario, () =>
       expect(Installation.current()?.connection).toMatchObject({ providerID: "opencode-go", allowFreeModels: false })
       yield* eventually(providers.available(), (xs) => xs.length === 1)
       // Setup consumed its only grant on these models, so the picker must offer them.
-      const offered = yield* models.available()
-      expect(offered.map((model) => `${model.providerID}/${model.id}`).sort()).toEqual(
-        goListed.map((id) => `opencode-go/${id}`),
-      )
+      const available = yield* models.available()
+      expect(available.every((model) => model.providerID === "opencode-go")).toBe(true)
+      const offered = available.filter((model) => goListed.includes(model.id))
+      expect(offered.map((model) => String(model.id)).toSorted()).toEqual(goListed)
       const zenFree = Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make(free) })
       expect(yield* resolver.resolve(zenFree)).toBeUndefined()
       yield* Effect.forEach(offered, (model) => record(model))
@@ -2096,9 +2104,9 @@ it.live("sidecar connection: " + scenario, () =>
       })
       yield* integrations.connection.addModel({ integrationID, model: free })
       expect(yield* ManualModels.list(kv)).toEqual([free])
-      const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      const [choice] = typed(yield* eventually(models.available(), (xs) => typed(xs).length === 1))
       expect(choice.id).toBe(Model.ID.make(free))
-      expect(yield* resolver.fallback()).toBeUndefined()
+      expect(Model.isFree((yield* resolver.fallback())!)).toBe(false)
       yield* record(choice)
       expect(sent.at(-1)?.method).toBe("POST")
       expect(yield* Effect.promise(() => sent.at(-1)!.json())).toMatchObject({ model: free })
@@ -2154,7 +2162,7 @@ it.live("sidecar connection: " + scenario, () =>
       )
       expect(sent.every((r) => r.url === zen)).toBe(true)
       yield* record(choices.find((m) => m.id === "mistral-large-4")!)
-      if (opted) yield* record(choices.find(Model.isFree)!)
+      if (opted) yield* record(choices.find((m) => m.id === free)!)
       expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual(
         Array(opted ? 2 : 1).fill("https://opencode.ai/inference/openai/v1/chat/completions"),
       )
@@ -2674,6 +2682,18 @@ it.live("sidecar connection: " + scenario, () =>
     expect(yield* Effect.promise(() => rejected.json())).toEqual({
       error: { message: Installation.replaceKey },
     })
+    // Only the provider's own message says that the key works but not for this model.
+    const refused = yield* Effect.promise(() =>
+      resolved.fetch!(url, {
+        method: "POST",
+        headers: { authorization: "Bearer fixture-key", "model-refused": "yes" },
+        body: JSON.stringify({ model: resolved.model.id }),
+      }),
+    )
+    expect(refused.status).toBe(403)
+    expect(yield* Effect.promise(() => refused.json())).toEqual({
+      error: { message: "[redacted] has no access to this model" },
+    })
     const altered = { ...choices[0], settings: { baseURL: "https://elsewhere.example" } }
     expect((yield* resolver.resolveModel(altered).pipe(Effect.result))._tag).toBe("Failure")
     for (const bad of [
@@ -2707,8 +2727,8 @@ it.live("sidecar connection: " + scenario, () =>
     yield* connect("openai")
     const restored = yield* eventually(models.available(), (xs) => xs.length > 0)
     expect(sent.slice(beforeRestore).map((r) => r.url)).toEqual([list])
-    // The key now lists only gpt-5.4. Its service tiers send that model too.
-    expect(new Set(restored.map((model) => model.modelID ?? model.id))).toEqual(new Set([Model.ID.make("gpt-5.4")]))
+    // The key now lists only gpt-5.4. OpenCode's list stands all the same.
+    expect(restored.map((model) => model.id)).toEqual(choices.map((model) => model.id))
     const current = yield* resolver.resolveModel(restored[0])
     const locked = yield* Effect.promise(() => Bun.file(file).text())
     expect(locked).not.toContain("fixture-key")
@@ -2728,7 +2748,7 @@ it.live("sidecar connection: " + scenario, () =>
     expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
     yield* Effect.promise(() => Bun.write(file, locked))
     const posts = sent.filter((r) => r.method === "POST")
-    expect(posts).toHaveLength(5)
+    expect(posts).toHaveLength(6)
     expect(
       posts.every(
         (r) => r.url === url && r.redirect === "error" && r.headers.get("authorization") === "Bearer fixture-key",

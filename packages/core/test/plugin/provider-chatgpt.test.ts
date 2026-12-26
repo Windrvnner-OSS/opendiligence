@@ -25,8 +25,9 @@ import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { OpenAISubscriptionModels } from "@opencode/core/plugin/provider/openai-subscription-models"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
+import { SharedCache } from "@opencode/core/shared-cache"
 import { toSessionError } from "@opencode/core/session/to-session-error"
-import { drain } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -994,7 +995,7 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.effect("shares discovery for a bound grant only until its access token changes", () =>
+  it.effect("a failed check keeps a bound account's last good list, also after its token is renewed", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
       const plugin = yield* Plugin.Service
@@ -1008,11 +1009,11 @@ describe("ChatGPTPlugin", () => {
         metadata: { clientID: "oaiapp_issued", subject: "user-1", accountID: "workspace-1" },
       })
       const saved = yield* credentials.create({ integrationID: Integration.ID.make("openai"), value })
-      let calls = 0
+      const server = { status: 200, slug: "gpt-5.5", calls: 0 }
       const http = HttpClient.make((request) => {
-        const slug = ++calls === 1 ? "gpt-5.5" : "gpt-5.4"
-        const models = [{ slug, visibility: "list", supported_in_api: true }]
-        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ models })))
+        server.calls++
+        const models = [{ slug: server.slug, visibility: "list", supported_in_api: true }]
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ models }, { status: server.status })))
       })
       const account = yield* OpenAISubscriptionModels.live(host, {
         methods: new Set([value.methodID]),
@@ -1022,16 +1023,34 @@ describe("ChatGPTPlugin", () => {
       yield* account.refresh
       yield* drain
       expect(account.current).toEqual({ "gpt-5.5": [] })
-      expect(calls).toBe(1)
+      expect(server.calls).toBe(1)
+      // Passes the next check. An outage is asked four times, a refusal once.
+      const check = Effect.fnUntraced(function* (status: number, asked: number) {
+        server.status = status
+        const calls = server.calls + asked
+        yield* TestClock.adjust(SharedCache.interval)
+        yield* advance(() => server.calls === calls)
+        yield* drain
+      })
+      yield* check(503, 4)
+      expect(account.current).toEqual({ "gpt-5.5": [] })
       yield* credentials.update(saved.id, { value: Credential.OAuth.make({ ...value, access: "renewed" }) })
-      yield* account.refresh
-      yield* drain
+      yield* check(503, 4)
+      yield* check(403, 1)
+      expect(account.current).toEqual({ "gpt-5.5": [] })
+      server.slug = "gpt-5.4"
+      yield* check(200, 1)
       expect(account.current).toEqual({ "gpt-5.4": [] })
-      expect(calls).toBe(2)
+      // Another account never starts from this one's list.
+      server.status = 403
+      for (const other of [{ subject: "user-2" }, { accountID: "workspace-2" }])
+        expect(
+          yield* account.preflight(Credential.OAuth.make({ ...value, metadata: { ...value.metadata, ...other } })),
+        ).toBeUndefined()
     }),
   )
 
-  it.effect("an account-bound grant cannot fall back to catalog models when discovery fails", () =>
+  it.effect("the models.dev list stands in for an account-bound grant until its own list loads", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const credentials = yield* Credential.Service
@@ -1059,7 +1078,7 @@ describe("ChatGPTPlugin", () => {
       )
       yield* drain
       expect(redirects).toEqual(["error"])
-      expect(yield* models.available()).toHaveLength(0)
+      expect((yield* models.available()).map((model) => model.id)).toEqual([Model.ID.make("gpt-6-sol")])
     }),
   )
 
