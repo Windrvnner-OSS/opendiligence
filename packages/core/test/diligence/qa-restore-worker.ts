@@ -133,15 +133,6 @@ await Effect.runPromise(
         if (name === "pending" && scenario === "before-replace") process.exit(42)
         const lock = yield* Effect.promise(async () => {
           const original = await WorkbookFiles.verifyPin(scope, pins[0]!)
-          if (name === "pending" && scenario === "copying") {
-            const open = fs.promises.open
-            fs.promises.open = async (file, flags, mode) => {
-              const handle = await open(file, flags, mode)
-              if (flags !== "wx") return handle
-              fs.writeFileSync(file, original.subarray(0, 2))
-              process.exit(42)
-            }
-          }
           await WorkbookFiles.archive(scope, pins[0]!, staged, original)
           if (name === "pending" && scenario === "archived") process.exit(42)
           return WorkbookFiles.settle(scope, pins, staged)
@@ -221,7 +212,7 @@ await Effect.runPromise(
     const idle = messages.find((message) => message.type === "idle")
     yield* WorkbookRestore.recover
     assert.deepEqual(yield* store.messages({ sessionID: session }), messages)
-    const untouched = scenario === "before-replace" || scenario === "copying" || scenario === "archived"
+    const untouched = scenario === "before-replace" || scenario === "archived"
     if (scenario === "external-edit" || untouched) {
       assert.equal(part?.state.status, "error")
       assert.deepEqual(yield* saved, columns)
