@@ -133,8 +133,6 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn sessions(&self) -> &[SessionInfo];
     fn session(&self, id: &str) -> Option<&SessionInfo>;
     fn session_in_removed_project(&self, session: &SessionInfo) -> bool;
-    /// Whether search leaves out the chats of a removed project.
-    fn has_removed_projects(&self) -> bool;
     /// Effective recency timestamp for ordering/bucketing `session` (`recent_page.active_ms`).
     fn session_active_ms(&self, session: &SessionInfo) -> i64 { session.active_ms() }
     fn push_session(&mut self, session: SessionInfo);

@@ -380,13 +380,9 @@ impl App {
         is_project_closed(self, id)
     }
 
-    pub(crate) fn has_removed_projects(&self) -> bool {
-        !self.project_state.closed.is_empty() && crate::connect::installation::applies(self)
-    }
-
     /// Keep history in storage while the project is absent from the installed app's lists.
     pub(crate) fn session_in_removed_project(&self, session: &SessionInfo) -> bool {
-        if !self.has_removed_projects() {
+        if self.project_state.closed.is_empty() || !crate::connect::installation::applies(self) {
             return false;
         }
         // A moved repository can retain its old ID on existing chats.

@@ -5,7 +5,7 @@ use super::{SETTINGS_PAGES, SETTINGS_SCREEN};
 use opencode_feature_settings::{
     ABOUT_NOTICES_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, QA_LOG_OVERLAY_ID, Scheme, Settings,
     THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, back_to_app, change_settings, close_settings, open_settings,
-    open_settings_at, open_settings_tx, pages, search, set_fold_user, set_scheme, set_show_agent, settings_key,
+    open_settings_at, pages, search, set_fold_user, set_scheme, set_show_agent, settings_key,
     toggle_settings,
 };
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration};
@@ -197,11 +197,7 @@ impl App {
         self.open_settings_page(page, tx);
     }
 
-    /// Shows `page`, opening Settings first when it's closed.
     pub fn open_settings_page(&mut self, page: pages::Page, tx: &mut Tx) {
-        if !self.settings_open() {
-            return open_settings_tx(self, page, tx);
-        }
         pages::open_page(self, page, tx);
     }
 
