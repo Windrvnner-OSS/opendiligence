@@ -9,8 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
-from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from package_metadata import PACKAGE_VERSION, package_name, service_version
@@ -104,22 +102,6 @@ def renderer(kind, work, engines):
     (dest / "version").write_text(renderer_version(kind) + "\n")
 
 
-def download(url, size):
-    # A server error, a rate limit or a lost connection often clears up on its own, so wait and try again before failing the build.
-    for wait in (2, 5, 10, None):
-        try:
-            with urlopen(url, timeout=90) as response:
-                data = response.read(size + 1)
-            if len(data) < size:
-                raise ConnectionError(f"{url} ended after {len(data)} of {size} bytes")
-            return data
-        except OSError as error:
-            if wait is None or isinstance(error, HTTPError) and error.code < 500 and error.code != 429:
-                raise
-            print(f"Download failed ({error}), trying again in {wait} s: {url}", flush=True)
-            time.sleep(wait)
-
-
 def fonts(engines):
     source = (DESK / "crates/office-protocol/src/cjk.rs").read_text()
     url = re.search(r'const BASE_URL: &str = "([^"]+)"', source).group(1)
@@ -127,7 +109,8 @@ def fonts(engines):
     dest = engines / "fonts" / version
     dest.mkdir(parents=True)
     for name, size, sha in re.findall(r'\("([^"]+)", ([\d_]+), "([0-9a-f]{64})"\)', source):
-        data = download(f"{url}/{name}", int(size))
+        with urlopen(f"{url}/{name}", timeout=90) as response:
+            data = response.read(int(size) + 1)
         if len(data) != int(size) or hashlib.sha256(data).hexdigest() != sha:
             raise ValueError(f"Unexpected BetterOffice font bytes for {name}")
         (dest / name).write_bytes(data)
