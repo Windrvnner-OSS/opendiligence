@@ -108,7 +108,7 @@ export type Durable = {
 type DurablePhases = {
   readonly start: (name: string, tool: Info, input: unknown, key: string) => Effect.Effect<Schema.Json, unknown>
   readonly wait: (name: string, tool: Info, data: Schema.Json, key: string) => Effect.Effect<unknown, unknown>
-  readonly cancel: (name: string, tool: Info, data: Schema.Json, key: string) => Effect.Effect<void, unknown>
+  readonly cancel: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<void, unknown>
 }
 
 /**
@@ -480,14 +480,6 @@ export const discard = (input: {
       if (saved.sessionID !== input.context.sessionID) return
       runs.delete(input.runID)
     }
-    const cancelCalls = (state: RunState) =>
-      input.tools === undefined
-        ? Effect.void
-        : cancelWork({ state, context: input.context, tools: input.tools, durable: input.durable })
-    // A run stopped here still lists only the calls its program did not cancel: all of them if it had not started. A
-    // snapshot beside it is one its resume was still removing, so those calls are not cancelled from there again.
-    const stopped = live?.status === "live" && saved?.status !== "saved" ? live : undefined
-    if (stopped !== undefined) yield* cancelCalls(stopped.state())
     const store = input.store ?? Option.getOrUndefined(yield* Effect.serviceOption(CodeModeSnapshots.Service))
     if (store === undefined) return
     const snapshot = yield* store.read(input.runID)
@@ -500,7 +492,13 @@ export const discard = (input: {
       yield* repl.dropResumed(input.context.sessionID, input.runID, snapshot.value.bytes)
     }
     const state = decodeRunState(snapshot.value.header.state)
-    if (Option.isSome(state) && stopped === undefined) yield* cancelCalls(state.value)
+    if (Option.isSome(state) && input.tools !== undefined)
+      yield* cancelWork({
+        state: state.value,
+        context: input.context,
+        tools: input.tools,
+        durable: input.durable,
+      }).pipe(Effect.ignoreCause)
     yield* store.remove(input.runID)
   })
 
@@ -849,12 +847,7 @@ export const create = (options: {
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
-                    // A call its program cancels is no longer in flight, so discarding the run leaves it alone.
-                    cancel: (name, tool, data, key) =>
-                      Effect.suspend(() => {
-                        durableCalls.delete(key)
-                        return phases.cancel(name, tool, data)
-                      }),
+                    cancel: phases.cancel,
                   },
             hooks: progressHooks(record, keys, shown, (call, result) =>
               Effect.gen(function* () {
@@ -1377,7 +1370,7 @@ function adaptTool(inventory: Inventory, name: string, registration: Info): Tool
         ? Tool.durable({
             start: (input, { key }) => phase((runner) => runner.start(name, registration, input, key)),
             wait: (data, { key }) => phase((runner) => runner.wait(name, registration, data, key)),
-            cancel: (data, { key }) => phase((runner) => runner.cancel(name, registration, data, key)),
+            cancel: (data) => phase((runner) => runner.cancel(name, registration, data)),
           })
         : idempotent
           ? Tool.idempotent(execute)
