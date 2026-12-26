@@ -924,11 +924,7 @@ export const globals = <R>(
             if (data === undefined || call.suspending() || Exit.isSuccess(exit)) return Effect.void
             if (!Cause.hasInterruptsOnly(exit.cause)) return Effect.void
             return Effect.ignoreCause(
-              failure(
-                (durable.cancel as (data: Json, context: ToolContext) => Effect.Effect<void, unknown, R>)(data, {
-                  key: call.key,
-                }),
-              ),
+              failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data)),
             )
           }),
         )
@@ -961,14 +957,7 @@ export const globals = <R>(
           ),
         )
       },
-      cancel: (data, call) =>
-        diagnosed(
-          failure(
-            (durable.cancel as (data: Json, context: ToolContext) => Effect.Effect<void, unknown, R>)(data, {
-              key: call.key,
-            }),
-          ),
-        ),
+      cancel: (data) => diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
     })
 
   // Each canonical path's host function, made once per run when it is first called.

@@ -191,8 +191,8 @@ Tool.make({
   - `start(input, { key }) => Effect<Data /* Json */>` begins the work and returns JSON `data` (inferred into `wait`
     and `cancel`);
   - `wait(data, { key }) => Effect<Output>` connects to the running work and waits for its result;
-  - `cancel(data, { key }) => Effect<void>` stops the work when the run is interrupted for real or ends, never when it
-    is suspended.
+  - `cancel(data) => Effect<void>` stops the work when the run is interrupted for real or ends, never when it is
+    suspended.
 
   While `start` is running, the call blocks suspend. Once `start` returns its JSON data, the call is in the `started`
   state with its data saved in the snapshot, and suspend is allowed. `wait` is not tied to the program's JavaScript
