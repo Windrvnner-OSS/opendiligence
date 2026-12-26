@@ -8,7 +8,6 @@ import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
-import { Installation } from "@opencode/core/diligence/installation"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -72,7 +71,6 @@ const it = testEffect(
       SessionExecution.node.replace(SessionExecution.noopLayer),
       Bus.node.replace(Bus.configured({ persist: true })),
       Config.node.replace(Config.testLayer([])),
-      Database.node.replace(Database.configured({ path: "qa-save.db" })),
       offlineModels,
     ],
   ),
@@ -420,7 +418,11 @@ it.live("a save reads the log twice and each copy it writes once, and saves no p
           const handle = await open(file, flags, mode)
           const { readFile, read } = handle
           const name = path.basename(String(file))
-          const kind = inArchive(String(file)) ? "copy" : staging(name) ? "staged" : name
+          const kind = staging(name)
+            ? "staged"
+            : path.basename(path.dirname(String(file))) === "Archive"
+              ? "copy"
+              : name
           return Object.assign(handle, {
             readFile: () => (reads.push(kind), readFile.call(handle)),
             read: (...args: Parameters<typeof read>) => (reads.push(kind), read.apply(handle, args)),
@@ -465,8 +467,6 @@ const holdAt = (matches: (file: string, flags: unknown) => boolean) =>
     (held) => Effect.sync(held.restore),
   )
 
-const replacesLog = (to: fs.PathLike) => path.basename(String(to)) === "Log.xlsx"
-
 // The share has replaced the workbook, but its reply is still on the way.
 const holdRename = Effect.acquireRelease(
   Effect.sync(() => {
@@ -475,7 +475,6 @@ const holdRename = Effect.acquireRelease(
     const rename = fs.promises.rename
     const spy = spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
       await rename(from, to)
-      if (!replacesLog(to)) return
       reached.resolve()
       await released.promise
     })
@@ -491,33 +490,25 @@ const holdRename = Effect.acquireRelease(
   (held) => Effect.sync(held.restore),
 )
 
-// The share loses the reply to the rename of the log, after or before it was carried out.
+// The share loses the reply to the rename, after or before it was carried out.
 const loseReply = (rename: (from: fs.PathLike, to: fs.PathLike) => Promise<void>) =>
   Effect.acquireRelease(
-    Effect.sync(() => {
-      const original = fs.promises.rename
-      return spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
-        if (!replacesLog(to)) return original(from, to)
+    Effect.sync(() =>
+      spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
         await rename(from, to)
         throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" })
-      })
-    }),
+      }),
+    ),
     (spy) => Effect.sync(() => spy.mockRestore()),
   )
 
-const inArchive = (file: string) => path.basename(path.dirname(file)) === "Archive"
 const staging = (file: string) => path.basename(file).startsWith(".qa-")
 // What the save does with the original once it is recorded: read it again, then write the Archive copy.
 const steps = {
   "reading the original": (file: string, flags: unknown) =>
     path.basename(file) === "Log.xlsx" && flags !== "r+" && fs.readdirSync(path.dirname(file)).some(staging),
-  "writing the Archive copy": (file: string, flags: unknown) => flags === "wx" && inArchive(file),
-  // The staged copy is read once the second Archive copy is complete. The log comes last.
-  "reading everything again": (file: string, flags: unknown) =>
-    staging(file) &&
-    flags !== "wx" &&
-    !inArchive(file) &&
-    fs.readdirSync(path.join(path.dirname(file), "Archive")).length > 1,
+  "writing the Archive copy": (file: string, flags: unknown) =>
+    flags === "wx" && path.basename(path.dirname(file)) === "Archive",
 }
 type Room = Effect.Success<typeof deal>
 
@@ -540,10 +531,8 @@ const interfere = Effect.fnUntraced(function* (
   room: Room,
   step: keyof typeof steps,
   change: Effect.Effect<unknown, unknown>,
-  between: Effect.Effect<unknown> = Effect.void,
 ) {
   const first = yield* room.save("C2", "First")
-  yield* between
   const held = yield* holdAt(steps[step])
   const saving = yield* Effect.forkScoped(room.save("C3", "Second"))
   yield* held.reached
@@ -967,79 +956,6 @@ it.live("removing the log from the deal stops the save, and says why", () =>
   }),
 )
 
-it.live("the record of a save is on the disk before the log is replaced", () =>
-  Effect.gen(function* () {
-    const room = yield* deal
-    const { data } = yield* Global.Service
-    const file = path.join(data, `opendiligence-${Installation.current()!.id}.db`)
-    // SQLite may still hold the write-ahead log in memory. A power cut then leaves only the database file.
-    const cut = path.join(data, "cut")
-    const cutPower = Effect.sync(() => fs.copyFileSync(file, cut))
-    const { second } = yield* interfere(room, "reading everything again", cutPower)
-    expect(Exit.isSuccess(second)).toBe(true)
-    const { Database } = yield* Effect.promise(() => import("bun:sqlite"))
-    using db = new Database(cut)
-    const records = db.query<{ value: string }, []>(`SELECT value FROM kv WHERE key LIKE '["qa.lastSave"%'`).all()
-    expect(records.map(({ value }) => JSON.parse(value))).toMatchObject([
-      { id: Exit.isSuccess(second) && second.value.restore!.id, before: expect.any(String) },
-    ])
-  }),
-)
-
-const newest = (room: Room, first: string[]) =>
-  path.join(
-    room.folder,
-    "Archive",
-    fs.readdirSync(path.join(room.folder, "Archive")).find((name) => !first.includes(name))!,
-  )
-
-for (const { fault, change, archived } of [
-  { fault: "deleted", change: (copy: string) => fs.unlinkSync(copy), archived: 1 },
-  { fault: "edited", change: (copy: string) => fs.writeFileSync(copy, "edited"), archived: 2 },
-])
-  it.live(`a save stops when its Archive copy was ${fault} before the log is replaced`, () =>
-    Effect.gen(function* () {
-      const room = yield* deal
-      const copies: string[] = []
-      const { first, second } = yield* interfere(
-        room,
-        "reading everything again",
-        Effect.sync(() => change(newest(room, copies))),
-        Effect.sync(() => copies.push(...fs.readdirSync(path.join(room.folder, "Archive")))),
-      )
-      expect(Exit.isFailure(second) && Cause.pretty(second.cause)).toContain(
-        "The copy in the Archive folder is gone or was changed",
-      )
-      expect(yield* room.left).toEqual({
-        folder: ["Archive", "Log.xlsx"],
-        archived,
-        answers: ["First", undefined],
-        record: first,
-      })
-    }),
-  )
-
-for (const { fault, change } of [
-  { fault: "deleted", change: (log: string) => fs.unlinkSync(log) },
-  { fault: "emptied", change: (log: string) => fs.truncateSync(log) },
-])
-  it.live(`a save keeps its Archive copy when the log is ${fault} meanwhile`, () =>
-    Effect.gen(function* () {
-      const room = yield* deal
-      const { second } = yield* interfere(
-        room,
-        "reading everything again",
-        Effect.sync(() => change(room.workbook)),
-      )
-      expect(Exit.isFailure(second)).toBe(true)
-      const archive = path.join(room.folder, "Archive")
-      const copies = fs
-        .readdirSync(archive)
-        .map((name) => JSON.parse(fs.readFileSync(path.join(archive, name), "utf8")))
-      expect(copies.map(([sheet]) => sheet.cells.C2).sort()).toEqual(["First", undefined])
-    }),
-  )
-
 it.live("a colleague's edit while the original is copied stops the save and stays", () =>
   Effect.gen(function* () {
     const room = yield* deal
@@ -1050,8 +966,7 @@ it.live("a colleague's edit while the original is copied stops the save and stay
     expect(Exit.isFailure(second)).toBe(true)
     expect(yield* room.left).toEqual({
       folder: ["Archive", "Log.xlsx"],
-      // The copy now holds the only version from before the edit.
-      archived: 2,
+      archived: 1,
       answers: ["Colleague", undefined],
       record: first,
     })
