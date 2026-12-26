@@ -18,8 +18,9 @@ import { RipgrepBinary } from "./ripgrep/binary.js"
  */
 
 const ERROR_BYTES = 8 * 1024
-// Such as "rg: ./VDR/Tax: Permission denied (os error 13)".
-const unreadable = /^(?:rg: )?(.+): [^:]+ \(os error \d+\)\r?$/
+// Such as "rg: ./VDR/Tax: Permission denied (os error 13)". For a single path, and on a single processor, the name
+// comes twice: "rg: ./VDR/Tax: IO error for operation on ./VDR/Tax: Permission denied (os error 13)".
+const unreadable = /^(?:rg: )?(.+?): (?:IO error for operation on \1: )?[^:]+ \(os error \d+\)\r?$/
 
 /** Takes the files and folders that could not be read. One is undefined where ripgrep doesn't name it. */
 type Unreadable = (files: readonly (string | undefined)[]) => Effect.Effect<void>

@@ -55,6 +55,30 @@ describe("Ripgrep", () => {
     )
   })
 
+  // ripgrep words it differently when it looks at a single path or has a single processor: "x: IO error for operation on
+  // x: No such file". Windows allows no colon in a name.
+  it.live("names a file or folder that it could not read, without the words of ripgrep", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const environment = yield* Environment.Service
+      const ripgrep = yield* Ripgrep.Service
+      const gone = process.platform === "win32" ? "Tax 2024/gone.txt" : "Tax: 2024/gone.txt"
+      const unread: (string | undefined)[] = []
+      for (const targets of [[gone], [gone, "also gone.txt"]].map((files) => files.map((file) => `./${file}`))) {
+        const input = {
+          environment,
+          cwd: tmp.path,
+          targets,
+          limit: 10,
+          onUnreadable: (files: readonly (string | undefined)[]) => Effect.sync(() => void unread.push(...files)),
+        }
+        yield* ripgrep.grep({ ...input, pattern: "needle" })
+        yield* ripgrep.glob({ ...input, pattern: "*" })
+      }
+      expect(unread.toSorted()).toEqual(["also gone.txt", "also gone.txt", gone, gone, gone, gone].toSorted())
+    }),
+  )
+
   for (const hidden of [undefined, false, true]) {
     for (const limit of hidden ? [10] : [1]) {
       it.live(`glob honors hidden=${hidden} before limit=${limit}`, () =>
