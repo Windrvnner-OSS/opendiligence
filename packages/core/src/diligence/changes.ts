@@ -4,16 +4,14 @@ import type { Dirent } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Project } from "@opencode/schema/project"
-import { comparablePathKey } from "@opencode/util/path"
 import { isDeepStrictEqual } from "node:util"
-import { Clock, Effect, FiberMap, Queue, Schedule, Schema, Semaphore, Stream } from "effect"
+import { Clock, Effect, Schedule, Schema, Semaphore, Stream } from "effect"
 import { Bus } from "../bus.js"
-import { Watcher } from "../filesystem/watcher.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { KV } from "../kv.js"
 import { Diligence } from "./scope.js"
-import { ignored, inArchive, isArchiveFolder, isScratchFile } from "./archive.js"
+import { ignored, isArchiveFolder, isScratchFile } from "./archive.js"
 
 const Observation = Schema.Struct({
   // From Environment.stampOf. SameDeal recognises a file by it, and relies on a copy never having the same one.
@@ -202,43 +200,10 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
   const db = (yield* Database.Service).db
   const kv = yield* KV.Service
   const bus = yield* Bus.Service
-  const watcher = yield* Watcher.Service
-  const watches = yield* FiberMap.make<string>()
-  const updates = yield* Queue.sliding<void>(1)
   const lock = yield* Semaphore.make(1)
   const listings: Listings = new Map()
   const id = Diligence.selectionKey(project.id, project.directory)
   yield* Effect.addFinalizer(() => Effect.sync(() => found.delete(id)))
-
-  const subscribe = Effect.fnUntraced(function* (scope: Diligence.Scope) {
-    const names = [...scope.files, ...scope.folders]
-    const targets: Watcher.WatchInput[] = []
-    // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
-    const real = names.length ? yield* Effect.promise(() => fs.realpath(scope.root).catch(() => undefined)) : undefined
-    if (real !== undefined && comparablePathKey(real) === comparablePathKey(scope.root)) {
-      // A non-recursive parent watch also notices a selected folder being removed or restored.
-      targets.push({ type: "entries", path: scope.root, names })
-      for (const folder of scope.folders) {
-        const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, folder).catch(() => undefined))
-        if (absolute) targets.push({ type: "directory", path: absolute })
-      }
-    }
-    const next = new Map(targets.map((target) => [JSON.stringify(target), target]))
-    for (const [key] of watches) if (!next.has(key)) yield* FiberMap.remove(watches, key)
-    for (const [id, target] of next) {
-      if (yield* FiberMap.has(watches, id)) continue
-      const events = yield* watcher.subscribe(target)
-      yield* FiberMap.run(
-        watches,
-        id,
-        events.pipe(
-          Stream.filter((event) => !inArchive(path.relative(scope.root, event.path))),
-          Stream.runForEach(() => Queue.offer(updates, undefined)),
-        ),
-        { startImmediately: true },
-      )
-    }
-  })
 
   // A request for changes lists every folder again. Background checks reuse unchanged listings.
   // Nothing comes back if the selection changed meanwhile.
@@ -249,7 +214,6 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
         const scope = withoutArchives(current)
         const { folders } = scope
         const files = [...current.files]
-        yield* subscribe(scope)
         const old = yield* inventory(kv, project)
         const skipped = current.folders.filter(isArchiveFolder)
         if (!old && !files.length && !folders.length)
@@ -274,13 +238,6 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
     Stream.runForEach(() => update),
     Effect.forkScoped({ startImmediately: true }),
   )
-  yield* Stream.fromQueue(updates).pipe(
-    Stream.debounce("200 millis"),
-    Stream.runForEach(() => update),
-    Effect.forkScoped({ startImmediately: true }),
-  )
-  // Alerts alone miss a colleague's edit on a network share, which may send none.
-  // Check file times on a timer as well.
   yield* update.pipe(Effect.repeat(Schedule.spaced("30 seconds")), Effect.forkScoped({ startImmediately: true }))
   return check(false).pipe(Effect.repeat({ until: (result) => result !== undefined }))
 })

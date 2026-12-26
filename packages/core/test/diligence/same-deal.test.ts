@@ -11,7 +11,6 @@ import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { Watcher } from "@opencode/core/filesystem/watcher"
 import { KV } from "@opencode/core/kv"
 import { KVTable } from "@opencode/core/kv/sql"
 import { Project } from "@opencode/core/project"
@@ -28,24 +27,21 @@ import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(
-  Layer.merge(
-    AppNodeBuilder.build(
-      LayerNode.group([
-        Global.node,
-        Project.node,
-        KV.node,
-        Database.node,
-        Bus.node,
-        SessionStore.node,
-        SessionProjector.node,
-      ]),
-      [
-        Global.node.replace(
-          Layer.unwrap(Effect.map(tmpdirScoped().pipe(Effect.orDie), (dir) => Global.layerWith({ data: dir.path }))),
-        ),
-      ],
-    ),
-    Watcher.testLayer,
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Global.node,
+      Project.node,
+      KV.node,
+      Database.node,
+      Bus.node,
+      SessionStore.node,
+      SessionProjector.node,
+    ]),
+    [
+      Global.node.replace(
+        Layer.unwrap(Effect.map(tmpdirScoped().pipe(Effect.orDie), (dir) => Global.layerWith({ data: dir.path }))),
+      ),
+    ],
   ),
 )
 
