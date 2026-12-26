@@ -493,9 +493,9 @@ const layer = Layer.effect(
           )
           .pipe(
             Effect.catchCause((cause) => {
-              // ReadAhead deletes it when the deal is first opened after a restart.
+              // ReadAhead deletes it when the deal is next opened.
               notices.push(
-                "Your changes were saved, but text saved from removed files could not be deleted from this computer. OpenDiligence tries again when you open the project after restarting the app.",
+                "Your changes were saved, but text saved from removed files could not be deleted from this computer. OpenDiligence tries again when you next open the project.",
               )
               return Effect.logWarning("Saved document text could not be deleted", cause)
             }),
