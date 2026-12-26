@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 import { NodeServices } from "@effect/platform-node"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ProxyLogin } from "@opencode/core/diligence/proxy-login"
 import { Hash } from "@opencode/util/hash"
 import { Effect } from "effect"
 import { HttpServer } from "effect/http"
@@ -116,6 +117,23 @@ const chat = await Effect.gen(function* () {
     })
   for (const route of routes) assert.equal(yield* request(route, auth), 403)
   yield* Effect.promise(async () => {
+    // A proxy can need its sign-in before anything can be connected.
+    const saved: string[] = []
+    await ProxyLogin.open({ read: async () => undefined, save: async (value) => void saved.push(value) })
+    const address = "http://proxy.example.test:3128"
+    const answer = async (key: string, input: object) => {
+      const target = new URL(`/api/integration/${ProxyLogin.id}/connect/key`, url)
+      const headers = { ...auth, "content-type": "application/json" }
+      const response = await fetch(target, { method: "POST", headers, body: JSON.stringify({ key, answer: input }) })
+      assert.equal(response.status, 204, await response.text())
+      return JSON.stringify(await api(url)("integration", "GET"))
+    }
+    const listed = await answer("s3cret", { action: "save", address, username: "jdoe" })
+    assert.ok(listed.includes(JSON.stringify([{ address, username: "jdoe", refused: false }])), listed)
+    assert.ok(!listed.includes("s3cret"))
+    assert.ok(!(await answer("", { action: "remove", address, username: "" })).includes(address))
+    assert.deepEqual(saved, [JSON.stringify({ [address]: { username: "jdoe", password: "s3cret" } }), "{}"])
+    assert.equal(await Bun.file(file).text(), text)
     await Bun.write("note.txt", "test")
     await Installation.lock(Installation.prepare("openai", { type: "key", key: "test" }))
     assert.equal((await Installation.verified())?.state, "locked")

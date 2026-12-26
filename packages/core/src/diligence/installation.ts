@@ -9,6 +9,7 @@ import { Hash } from "@opencode/util/hash"
 import type { Form } from "@opencode/schema/form"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
+import { ProxyLogin } from "./proxy-login.js"
 import { Renewal } from "./renewal.js"
 
 // Set once, before importing the service graph. The shared library also runs
@@ -458,6 +459,7 @@ export function project(info: Integration.Info, manualModels = false): Integrati
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
   const renewal = Renewal.current()
+  const proxies = ProxyLogin.list()
   const key = info.methods.find((method) => method.type === "key")
   const installation = {
     id: marker?.id,
@@ -466,6 +468,7 @@ export function project(info: Integration.Info, manualModels = false): Integrati
     baseURL: saved?.baseURL ?? (key && defaultEndpoint(key)) ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
     ...(renewal && { renewal }),
+    ...(proxies.length && { proxies }),
     ...(state === "unavailable"
       ? {
           message:

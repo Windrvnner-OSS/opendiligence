@@ -208,6 +208,24 @@ pub fn confirmation<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
     sized_modal("provider-removal-modal", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
 }
 
+/// This computer's proxy with the name it signs in with. Its dialog changes or removes the sign-in.
+#[cfg(not(target_arch = "wasm32"))]
+fn proxy_row<H: SettingsHost + 'static>(p: &Pal, proxy: &opencode_kit::integration::Proxy) -> El {
+    let status = match &proxy.username {
+        Some(_) if proxy.refused => "The proxy didn’t accept the saved sign-in.".to_owned(),
+        Some(name) => format!("Signed in as {name}"),
+        None => "Asks for a name and password.".to_owned(),
+    };
+    let address = proxy.address.clone();
+    let label = if proxy.username.is_some() { "Change sign-in…" } else { "Sign in…" };
+    let change = button(label, ButtonVariant::Neutral).on_press(move |s: &mut H, tx: &mut Tx| s.open_proxy(&address, tx)).build(&kit(p));
+    row().key(format!("settings-proxy-{}", proxy.address)).w_full().py(10.0).gap(16.0).center_y()
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(4.0)
+            .child(text(format!("Proxy {}", proxy.host())).font(NAME).color(p.text).wrap_anywhere())
+            .child(text(status).font(BODY).color(p.muted).wrap()))
+        .child(change)
+}
+
 fn source(i: Option<&Integration>) -> &'static str {
     let Some(i) = i else { return t!("settings.providers.tag.other") };
     match i.connections.iter().find(|c| c.credential) {
@@ -342,7 +360,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         ));
         let connected = connected_row_frame(p, &pi, Some(i), None, trailing, false);
         let connected = if crate::rows_wrap() { connected.flex_wrap() } else { connected };
-        return page(p, "settings-providers-page", header, catalog(p, "connected-providers", vec![connected]));
+        #[allow(unused_mut)]
+        let mut rows = vec![connected];
+        #[cfg(not(target_arch = "wasm32"))]
+        rows.extend(i.installation.iter().flat_map(|it| &it.proxies).map(|proxy| proxy_row::<H>(p, proxy)));
+        return page(p, "settings-providers-page", header, catalog(p, "connected-providers", rows));
     }
     let integration = |pi: &ProviderRow| integrations.iter().find(|i| i.id == pi.integration.as_deref().unwrap_or(&pi.id)).map(std::sync::Arc::as_ref);
     let provider_rows = s.provider_rows(None);

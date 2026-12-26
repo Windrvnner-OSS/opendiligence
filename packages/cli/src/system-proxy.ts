@@ -1,8 +1,11 @@
 export * as SystemProxy from "./system-proxy"
 
 import { dlopen } from "bun:ffi"
+import { once } from "node:events"
+import http from "node:http"
+import https from "node:https"
 import { BlockList, isIP } from "node:net"
-import { Installation } from "@opencode/server/installation"
+import { Installation, ProxyLogin } from "@opencode/server/installation"
 import { ProxyScript } from "./proxy-script"
 import { SocksRelay } from "./socks-relay"
 
@@ -18,12 +21,19 @@ export interface Settings {
   readonly script?: string
   /** Look for a setup script on the network. */
   readonly detect?: boolean
+  /** Some of the settings couldn't be read. */
+  readonly unread?: boolean
 }
 
 /** Sends each request the way the computer's settings say at that moment: a laptop changes networks while this runs. */
 export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof fetch {
   const script = ProxyScript.make(send)
   const relay = SocksRelay.make()
+  let logged: string | undefined
+  const through = async (proxy: string, login?: Login) => {
+    if (proxy.startsWith("socks")) return relay(proxy)
+    return login ? { url: origin(proxy), headers: { "Proxy-Authorization": basic(login) } } : { url: proxy }
+  }
   return Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input)
@@ -31,13 +41,51 @@ export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof 
       const settings = await read()
       const find = await script(settings)
       const proxy = find ? await find(url) : choose(url, settings)
-      const via = proxy?.startsWith("socks") ? await relay(proxy) : proxy
-      return send(input, via ? { ...init, proxy: via } : init).catch((error: unknown) => {
-        throw explain(error, url, proxy, find ? undefined : settings.script)
+      const unusable = find
+        ? undefined
+        : settings.script
+          ? `proxy setup script (${settings.script}) can't be used`
+          : settings.unread
+            ? "proxy settings can't be read"
+            : undefined
+      if (!proxy) {
+        if (unusable && unusable !== logged) console.warn(`Connecting without a proxy: this computer's ${unusable}.`)
+        logged = unusable
+      }
+      const login = proxy
+        ? await ProxyLogin.ready(origin(proxy), async (login) => accepts(await through(proxy, login), url))
+        : undefined
+      return send(input, proxy ? { ...init, proxy: await through(proxy, login) } : init).catch((error: unknown) => {
+        throw explain(error, url, proxy, unusable, login)
       })
     },
     { preconnect: send.preconnect },
   )
+}
+
+/** A proxy's address as the user sees it and as its login is kept: no path, and no name before an `@`. */
+const origin = (proxy: string) => {
+  const url = URL.parse(proxy)
+  return url ? `${url.protocol}//${url.host}` : proxy
+}
+
+type Login = NonNullable<ReturnType<typeof ProxyLogin.get>>
+
+const basic = (login: Login) => "Basic " + Buffer.from(`${login.username}:${login.password}`).toString("base64")
+
+/** Signs in on a connection of its own, as a request would. */
+async function accepts(via: { url: string; headers?: Record<string, string> }, url: URL) {
+  const host = `${url.hostname}:${url.port || 443}`
+  const options = {
+    method: "CONNECT",
+    path: host,
+    headers: { ...via.headers, host },
+    signal: AbortSignal.timeout(10_000),
+  }
+  const request = (via.url.startsWith("https:") ? https : http).request(via.url, options)
+  const [response, socket] = await once(request.end(), "connect")
+  socket.destroy()
+  return response.statusCode !== 407
 }
 
 export function choose(url: URL, settings: Settings) {
@@ -72,16 +120,22 @@ function within(host: string, network: string, prefix: number) {
 
 const unreachable = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"])
 
-function explain(error: unknown, url: URL, proxy: string | undefined, script: string | undefined) {
+function explain(
+  error: unknown,
+  url: URL,
+  proxy: string | undefined,
+  unusable: string | undefined,
+  login: Login | undefined,
+) {
   if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return error
   const failed = (message: string) => new Installation.ProxyError(message, String(error.code), error)
   if (!proxy)
-    return script && unreachable.has(error.code)
+    return unusable && unreachable.has(error.code)
       ? failed(
-          `Can't connect directly, and this computer's proxy setup script (${script}) can't be used. Check the network connection and the proxy settings.`,
+          `Can't connect directly, and this computer's ${unusable}. Check the network connection and the proxy settings.`,
         )
       : error
-  const address = proxy.replace(/^\w+:\/\//, "")
+  const address = origin(proxy).replace(/^\w+:\/\//, "")
   // Through a proxy, the only connection this computer makes is to the proxy. A mistyped address is an invalid argument.
   const relayed = proxy.startsWith("socks") && error.message.includes("504")
   if (unreachable.has(error.code) || error.code === "ERR_INVALID_ARG_VALUE" || relayed)
@@ -89,24 +143,36 @@ function explain(error: unknown, url: URL, proxy: string | undefined, script: st
       `Can't connect to this computer's proxy (${address}). Check the network connection and the proxy settings.`,
     )
   if (error.code !== "ERR_PROXY_TUNNEL") return error
-  if (error.message.includes("407"))
-    return failed(`This computer's proxy (${address}) asks for a sign-in, which OpenDiligence doesn't support.`)
-  return failed(`This computer's proxy (${address}) refused to connect to ${url.hostname}.`)
+  if (!error.message.includes("407"))
+    return failed(`This computer's proxy (${address}) refused to connect to ${url.hostname}.`)
+  const methods = "headers" in error && error.headers instanceof Headers ? error.headers.get("proxy-authenticate") : ""
+  if (!/(^|,)\s*basic\b/i.test(methods ?? ""))
+    return failed(
+      `This computer's proxy (${address}) asks for a ${/\b(negotiate|ntlm)\b/i.test(methods ?? "") ? "Windows " : ""}sign-in, which OpenDiligence doesn't support.`,
+    )
+  return failed(
+    ProxyLogin.refuse(origin(proxy), login)
+      ? `This computer's proxy (${address}) didn't accept your name and password. Change them when OpenDiligence asks, or in Settings → Providers.`
+      : `This computer's proxy (${address}) asks for a name and password. Enter them when OpenDiligence asks, or in Settings → Providers.`,
+  )
 }
 
-/** The computer's settings now. Anything unreadable counts as no proxy. */
-export async function read(): Promise<Settings> {
+/** The computer's settings now. Without them, the app connects directly, as browsers do. */
+export const read = () => current().catch((): Settings => ({ bypass: [], unread: true }))
+
+async function current() {
   if (process.platform === "win32") return windows(registry())
   if (process.platform === "darwin") return mac(await output(["/usr/sbin/scutil", "--proxy"]))
   return gnome(await output(["/usr/bin/gsettings", "list-recursively", "org.gnome.system.proxy"]))
 }
 
-async function output(command: string[]) {
+export async function output(command: string[]) {
   // The desktop's settings live in the user's own config directory, not in this installation's.
   const env = { ...process.env, XDG_CONFIG_HOME: undefined }
-  const run = async () =>
-    new Response(Bun.spawn(command, { env, stdin: "ignore", stderr: "ignore", timeout: 2_000 }).stdout).text()
-  return run().catch(() => "")
+  const child = Bun.spawn(command, { env, stdin: "ignore", stderr: "ignore", timeout: 2_000 })
+  const text = await new Response(child.stdout).text()
+  if ((await child.exited) !== 0) throw new Error(`${command[0]} failed`)
+  return text
 }
 
 const address = (host: string | undefined, port?: string, scheme = "http") =>
@@ -164,6 +230,7 @@ export function windows(values: {
   readonly bypass?: string
   readonly script?: string
   readonly detect?: boolean
+  readonly unread?: boolean
 }): Settings {
   // Either one server for everything, or `http=server;https=server`.
   const servers = new Map(
@@ -180,6 +247,7 @@ export function windows(values: {
     bypass: (values.bypass ?? "").split(/[;\s]+/).filter(Boolean),
     script: values.script,
     detect: values.detect ?? false,
+    unread: values.unread,
   }
 }
 
@@ -189,6 +257,7 @@ const HKEY_LOCAL_MACHINE = -0x7ffffffe
 const RRF_RT_REG_SZ = 0x2
 const RRF_RT_REG_BINARY = 0x8
 const RRF_RT_REG_DWORD = 0x10
+const ERROR_FILE_NOT_FOUND = 2
 const SETTINGS = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 const POLICY = "Software\\Policies\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 
@@ -197,11 +266,14 @@ function registry() {
   const advapi32 = dlopen("advapi32.dll", {
     RegGetValueW: { args: ["i64", "ptr", "ptr", "u32", "ptr", "ptr", "ptr"], returns: "i32" },
   })
+  let unread = false
   const query = (root: number, key: string, name: string, type: number) => {
     const data = Buffer.alloc(16_384)
     const size = new Uint32Array([data.length])
     const wide = (text: string) => Buffer.from(text + "\0", "utf16le")
     const status = advapi32.symbols.RegGetValueW(root, wide(key), wide(name), type, null, data, size)
+    // Most of these are normally not set.
+    unread ||= status !== 0 && status !== ERROR_FILE_NOT_FOUND
     return status === 0 ? data.subarray(0, size[0]) : undefined
   }
   const number = (root: number, key: string, name: string) => query(root, key, name, RRF_RT_REG_DWORD)?.readUInt32LE()
@@ -220,6 +292,7 @@ function registry() {
       // https://learn.microsoft.com/en-us/archive/blogs/askie/what-is-defaultconnectionsettings-key
       detect:
         ((query(root, SETTINGS + "\\Connections", "DefaultConnectionSettings", RRF_RT_REG_BINARY)?.[8] ?? 0) & 8) !== 0,
+      unread,
     }
   } finally {
     advapi32.close()

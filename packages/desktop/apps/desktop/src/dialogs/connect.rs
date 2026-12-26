@@ -4,6 +4,8 @@ pub use opencode_feature_connect::*;
 pub(crate) mod installation;
 #[cfg(not(target_arch = "wasm32"))]
 mod north;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod proxy;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::{InstallationState, Integration};
@@ -423,6 +425,8 @@ impl Feature<App> for ConnectFeature {
         {
             builder.schedule(crate::tick::stage::REACT_PANELS, "connect.north", north::poll);
             north::renewal::register(builder);
+            builder.schedule(crate::tick::stage::REACT_PANELS, "connect.proxy", proxy::poll);
+            proxy::register(builder);
         }
         builder.add_command(
             CommandEntry::<App>::from_key(
