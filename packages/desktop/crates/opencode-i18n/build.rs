@@ -35,15 +35,6 @@ fn product_locales(out: &Path) -> io::Result<PathBuf> {
                     catalog.push_str("  \"settings.about.description\": \"OpenDiligence\",\n");
                 } else if key == "settings.general.row.showCustomAgents.description" {
                     catalog.push_str(&line.replace("Build", "Analyze"));
-                } else if ["desktop.backgroundNotice.detail", "settings.general.row.keepServiceRunning.description"].contains(&key) {
-                    // The installed app has no terminals or command line.
-                    catalog.push_str(&line.replace("sessions, terminals and", "sessions and")
-                        .replace("OpenCode, including for the CLI, when", "OpenDiligence when").replace("OpenCode", "OpenDiligence"));
-                } else if ["command.provider.connect", "command.provider.connect.description"].contains(&key) {
-                    // Another provider means a reinstall.
-                    catalog.push_str(&line.replace("Connect an integration", "Provider connection")
-                        .replace("Sign in to OpenCode or connect another model provider", "See or repair your provider connection")
-                        .replace("OpenCode", "OpenDiligence"));
                 } else if ["dialog.provider.description", "provider.connect.apiKey.description",
                     "provider.connect.oauth.paste.description", "provider.connect.chatgptWelcome.description",
                     "provider.connect.chatgptUsageLimit.request", "desktop.", "rune.crash.", "rune.browser.", "rune.files.", "rune.home.",
