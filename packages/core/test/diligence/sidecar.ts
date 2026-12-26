@@ -1827,15 +1827,29 @@ it.live("financial models receive only selected data and no host tools or bindin
         details: [unfollowed, expect.stringContaining("Inputs/windows.csv")],
       })
     }
-    // ripgrep can't read UTF-16 without a byte order mark, or UTF-32. A stray zero byte or padding hides no words.
+    // Text in UTF-16 without a byte order mark, or in UTF-32, reads like any other. One that starts with other letters
+    // than those of Western Europe, or is too large to convert, is named. A stray zero byte or padding hides no words.
     yield* Effect.promise(async () => {
-      const file = (name: string) => path.join(location.directory, "Inputs", name)
-      const utf32 = Uint32Array.from("\ufeffMeier", (letter) => letter.codePointAt(0)!)
-      await Bun.write(file("wide-unmarked.csv"), Buffer.from("Meier\t1\r\n", "utf16le"))
-      await Bun.write(file("wide-32.txt"), Buffer.from(utf32.buffer))
-      await Bun.write(file("wide-large.txt"), Buffer.from("Meier ".repeat(3 * 1024 * 1024), "utf16le"))
-      await Bun.write(file("wide-stray.txt"), "Page 1\0\nMeier\n\0\0\0\0")
+      const write = (name: string, data: string | Uint8Array) =>
+        Bun.write(path.join(location.directory, "Inputs", name), data)
+      const four = (text: string) => Buffer.from(Uint32Array.from(text, (letter) => letter.codePointAt(0)!).buffer)
+      const text = "Übertrag\t1\r\nMeier 😀\t2\r\n"
+      await write("wide-16.csv", Buffer.from(text, "utf16le"))
+      await write("wide-16-big.dat", Buffer.from(text, "utf16le").swap16())
+      await write("wide-32.txt", four("\ufeff" + text))
+      await write("wide-32-big.txt", four(text).swap32())
+      await write("wide-foreign.txt", Buffer.from("Договор, Meier\r\n", "utf16le"))
+      await write("wide-large.txt", Buffer.from("Meier ".repeat(3 * 1024 * 1024), "utf16le"))
+      await write("wide-picture.emf", Buffer.from("010000006c00000000000000", "hex"))
+      await write("wide-stray.txt", "Page 1\0\nMeier\n\0\0\0\0")
     })
+    const converted = ["wide-16-big.dat", "wide-16.csv", "wide-32-big.txt", "wide-32.txt"].map((name) => `Inputs/${name}`)
+    for (const file of converted) {
+      const opened = yield* open(file)
+      expect(JSON.stringify(opened.content), file).toContain("1: Übertrag\\t1\\n2: Meier 😀\\t2")
+      expect(opened.metadata, file).not.toHaveProperty("warning")
+    }
+    expect((yield* read("Inputs/wide-picture.emf").pipe(Effect.flip)).message).toContain("binary file")
     for (const slow of [Number.POSITIVE_INFINITY, 0]) {
       const found = yield* selected.tools
         .execute({
@@ -1844,13 +1858,15 @@ it.live("financial models receive only selected data and no host tools or bindin
           call: { type: "tool-call", id: "grep", name: "grep", input: { pattern: "Meier", include: "wide*" } },
         })
         .pipe(Effect.provideService(Documents.SlowStart, slow))
-      const missed = "Unreviewed Inputs/wide-32.txt, Inputs/wide-large.txt, Inputs/wide-unmarked.csv: Its text encoding"
+      const missed = "Unreviewed Inputs/wide-foreign.txt, Inputs/wide-large.txt: Its text encoding"
       const text = JSON.stringify(found.content)
+      for (const file of converted) expect(text).toContain(`${file}:\\n  Line 2: Meier 😀`)
+      expect(text).toContain("Inputs/wide-stray.txt:\\n  Line 2: Meier")
+      expect(text).toContain("Found 5 matches")
       expect(text).toContain(missed)
-      expect(text).toContain("Found 1 matches\\n\\nInputs/wide-stray.txt")
       expect(found.metadata?.warning).toEqual({
         summary: "3 files not searched",
-        details: [unfollowed, expect.stringContaining(missed)],
+        details: [unfollowed, expect.stringContaining(missed), expect.stringContaining("Inputs/wide-picture.emf")],
       })
     }
     // One that is too large to convert is searched as it is, and named if letters can be missed in it.

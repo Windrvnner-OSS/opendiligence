@@ -8,6 +8,7 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
 import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
+import iconv from "iconv-lite"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
 import { Mime } from "../mime.js"
@@ -561,13 +562,22 @@ export const slow = Effect.fn("Documents.slow")(function* (files: Environment.Fi
   return sample.length > 0
 })
 
-// A byte order mark says that a text file is UTF-16, which has zero bytes in ordinary text.
-const utf16 = (bytes: Buffer) => {
-  // The mark of UTF-32 starts with the one of UTF-16.
-  if (bytes.toString("hex", 0, 4) === "fffe0000") return
-  const mark = bytes.toString("hex", 0, 2)
-  return mark === "fffe" ? "utf-16le" : mark === "feff" ? "utf-16be" : undefined
+// How a text file starts in an encoding that has zero bytes in ordinary text: with a byte order mark, or else with two
+// letters, whose zero bytes tell the encoding as they do for JSON in RFC 4627. Below 9 are bytes that no text has.
+const wideEncodings = [
+  ["utf-32le", /^(?:\xff\xfe\0\0|(?:[^\0-\x08]\0{3}){2})/],
+  ["utf-32be", /^(?:\0\0\xfe\xff|(?:\0{3}[^\0-\x08]){2})/],
+  ["utf-16le", /^(?:\xff\xfe|(?:[^\0-\x08]\0){2})/],
+  ["utf-16be", /^(?:\xfe\xff|(?:\0[^\0-\x08]){2})/],
+] as const
+const wideStart = 8
+const wideEncoding = (bytes: Uint8Array) => {
+  const start = Buffer.from(bytes.subarray(0, wideStart)).toString("latin1")
+  return wideEncodings.find(([, pattern]) => pattern.test(start))?.[0]
 }
+
+// Whether ripgrep reads the file as UTF-16. It needs the byte order mark for that.
+const marked = (bytes: Uint8Array) => /^(?:fffe(?!0000)|feff)/.test(Buffer.from(bytes.subarray(0, 4)).toString("hex"))
 
 /** Whether a file of a type that isn't known here has text to search. Outlook emails, ZIP files and pictures don't. */
 export const searchable = Effect.fn("Documents.searchable")(function* (
@@ -575,7 +585,7 @@ export const searchable = Effect.fn("Documents.searchable")(function* (
   absolute: AbsolutePath,
 ) {
   const { bytes } = yield* files.read(absolute, { offset: 0, length: 1_024 })
-  return !bytes.includes(0) || !!utf16(Buffer.from(bytes))
+  return !bytes.includes(0) || !!wideEncoding(bytes)
 })
 
 // How many bytes of text files are read at the same time. The text of a larger file is not saved.
@@ -617,8 +627,7 @@ export const converted = Effect.fn("Documents.converted")(
     const { size } = yield* files.stat(absolute)
     if (size > copyLimit) return
     return yield* contents(files, absolute, size).pipe(
-      Effect.map(plainText),
-      Effect.map((text) => (text.warnings.length ? text : undefined)),
+      Effect.map((bytes) => (marked(bytes) || (isUtf8(bytes) && !bytes.includes(0)) ? undefined : plainText(bytes))),
       copies.withPermits(Math.max(size, 1)),
     )
   },
@@ -634,7 +643,7 @@ export const unconverted = Effect.fn("Documents.unconverted")(
     const length = 4 * 1024 * 1024
     for (let offset = 0; offset < size; offset += length) {
       const { bytes } = yield* files.read(absolute, { offset, length })
-      if (!offset && utf16(Buffer.from(bytes))) return
+      if (!offset && marked(bytes)) return
       if (wide(Buffer.from(bytes))) return DealSearch.unknown
       const valid = yield* Effect.try(() => decoder.decode(bytes, { stream: offset + length < size })).pipe(
         Effect.option,
@@ -654,20 +663,19 @@ const wide = (bytes: Buffer) =>
 function plainText(input: Uint8Array) {
   const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
   const values = terminated(decoded(bytes))
-  if (utf16(bytes)) return { values, warnings: [] }
-  if (wide(bytes)) return { warnings: [DealSearch.unknown] }
-  return { values, warnings: isUtf8(bytes) ? [] : [DealSearch.guessed] }
+  if (!values && !marked(bytes) && wide(bytes)) return { warnings: [DealSearch.unknown] }
+  return { values, warnings: isUtf8(bytes) || wideEncoding(bytes) ? [] : [DealSearch.guessed] }
 }
 
 const terminated = (text?: Buffer) =>
   !text?.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
 
-// The text in UTF-8, without a byte order mark. A file with zero bytes that are not part of UTF-16 is not text.
+// The text in UTF-8, without a byte order mark. A file with zero bytes that are not part of its letters is not text.
 function decoded(input: Uint8Array) {
   const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
-  const encoding = utf16(bytes)
+  const encoding = wideEncoding(bytes)
   const text = encoding
-    ? Buffer.from(new TextDecoder(encoding).decode(bytes))
+    ? Buffer.from(iconv.decode(bytes, encoding))
     : western(bytes.subarray(bytes.toString("hex", 0, 3) === "efbbbf" ? 3 : 0))
   return text.includes(0) ? undefined : text
 }
@@ -703,8 +711,8 @@ export const readPlain = Effect.fn("Documents.readPlain")(function* (
       ? found.failure instanceof ReadToolFileSystem.BinaryFileError
       : found.success.type === "text" && (found.success.oversized?.excerpt ?? found.success.content).includes("\ufffd")
   if (!garbled) return { output: yield* Effect.fromResult(found) }
-  const { bytes: start, info } = yield* files.read(absolute, { offset: 0, length: 4 })
-  const unicode = utf16(Buffer.from(start))
+  const { bytes: start, info } = yield* files.read(absolute, { offset: 0, length: wideStart })
+  const unicode = wideEncoding(start)
   if (found._tag === "Failure" && !unicode) return yield* Effect.fail(found.failure)
   const unread = `Some letters in ${resource} could not be read and show as \ufffd.`
   if (info.size > copyLimit)
@@ -714,10 +722,10 @@ export const readPlain = Effect.fn("Documents.readPlain")(function* (
           notice: unread,
           warning: { summary: "Some letters could not be read", details: [unread] },
         }
-      : yield* new ToolFailure({ message: `${resource} is too large to convert from UTF-16. Save it as UTF-8 first.` })
+      : yield* new ToolFailure({ message: `${resource} is too large to convert. Save it as UTF-8 first.` })
   const bytes = yield* contents(files, absolute, info.size)
   const text = decoded(bytes)
-  if (!text || isUtf8(bytes)) return { output: yield* Effect.fromResult(found) }
+  if (!text || (!unicode && isUtf8(bytes))) return { output: yield* Effect.fromResult(found) }
   const memory = Environment.makeFiles(Environment.makeMemoryDriver())
   const file = AbsolutePath.make("/text")
   yield* memory.write(file, text)
