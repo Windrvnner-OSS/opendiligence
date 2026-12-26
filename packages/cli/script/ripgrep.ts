@@ -29,7 +29,9 @@ export async function resolveRipgrep(target: { readonly os: string; readonly arc
   if (await Bun.file(executable).exists()) return withHash(executable)
 
   const filename = `ripgrep-${VERSION}-${config.platform}.${config.extension}`
-  const bytes = await download(`https://github.com/BurntSushi/ripgrep/releases/download/${VERSION}/${filename}`)
+  const response = await fetch(`https://github.com/BurntSushi/ripgrep/releases/download/${VERSION}/${filename}`)
+  if (!response.ok) throw new Error(`Failed to download ${filename}: ${response.status}`)
+  const bytes = new Uint8Array(await response.arrayBuffer())
   if (createHash("sha256").update(bytes).digest("hex") !== config.sha256)
     throw new Error(`Checksum mismatch for ${filename}`)
 
@@ -42,20 +44,6 @@ export async function resolveRipgrep(target: { readonly os: string; readonly arc
   await rm(archive)
   if (!(await Bun.file(executable).exists())) throw new Error(`${filename} did not contain ${executable}`)
   return withHash(executable)
-}
-
-// A server error, a rate limit or a lost connection often clears up on its own, so wait and try again before failing the build.
-export async function download(url: string, waits = [2_000, 5_000, 10_000]): Promise<Uint8Array> {
-  const result = await fetch(url)
-    .then(async (response) => (response.ok ? new Uint8Array(await response.arrayBuffer()) : response.status))
-    .catch((error: unknown) => String(error))
-  if (result instanceof Uint8Array) return result
-  const [wait, ...rest] = waits
-  if (wait === undefined || (typeof result === "number" && result < 500 && result !== 429))
-    throw new Error(`Failed to download ${url}: ${result}`)
-  console.log(`Download failed (${result}), trying again in ${wait / 1000} s: ${url}`)
-  await Bun.sleep(wait)
-  return download(url, rest)
 }
 
 async function withHash(file: string) {
