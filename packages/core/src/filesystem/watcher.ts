@@ -32,16 +32,10 @@ function getBackend() {
 export const hasNativeBinding = () => !!watcher()
 export type Update = ParcelWatcher.Event
 
-/**
- * Windows refuses to rename a folder while a watch is open on anything below it, but not while the folder itself is
- * watched. There, a watch with a `root` above its path is opened on that root, so people can still rename it.
- */
-type Rooted = { readonly root?: string }
-
 export type WatchInput =
-  | ({ readonly path: string; readonly type: "file" } & Rooted)
+  | { readonly path: string; readonly type: "file" }
   | { readonly path: string; readonly type: "entries"; readonly names: readonly string[] }
-  | ({ readonly path: string; readonly type: "directory"; readonly ignore?: readonly string[] } & Rooted)
+  | { readonly path: string; readonly type: "directory"; readonly ignore?: readonly string[] }
 
 type Subscription = {
   readonly unsubscribe: () => Promise<void>
@@ -52,7 +46,6 @@ type Subscription = {
 type Target = {
   readonly target: string
   readonly ignore: readonly string[]
-  readonly root?: string
 } & (
   | { readonly type: "entries"; readonly names: readonly string[] }
   | { readonly type: "file" | "directory"; readonly names?: readonly string[] }
@@ -136,7 +129,6 @@ export const layer = (options?: Options) =>
         const target = path.resolve(input.path)
         const ignore = [...new Set(input.type === "directory" ? (input.ignore ?? []) : [])].toSorted()
         const names = [...new Set(input.type === "entries" ? input.names : [])].toSorted()
-        const root = input.type !== "entries" && input.root ? path.resolve(input.root) : undefined
         yield* Effect.logInfo("watcher subscribe", {
           path: target,
           type: input.type,
@@ -144,7 +136,7 @@ export const layer = (options?: Options) =>
         })
         return Stream.unwrap(
           Effect.gen(function* () {
-            const pubsub = yield* RcMap.get(watchers, { type: input.type, target, ignore, names, root })
+            const pubsub = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
             const subscription = yield* PubSub.subscribe(pubsub)
             if (yield* PubSub.isShutdown(pubsub)) return Stream.empty
             yield* onReady
@@ -215,8 +207,6 @@ export const nativeLayer = Layer.effect(
     const runFork = yield* FiberSet.makeRuntime()
     return Native.of({
       subscribe: (input) => {
-        if (process.platform === "win32" && input.root && FSUtil.contains(input.root, input.target))
-          return watchTree(input.root, input.ignore, input.publish, runFork, input.target)
         if (input.type === "file" || input.type === "entries") {
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
           const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
@@ -268,22 +258,18 @@ function watchTree(
   ignore: readonly string[],
   publish: (update: Update) => void,
   runFork: (effect: Effect.Effect<void>) => unknown,
-  /** The path below `directory` to report on: itself, what is in it, and the folders it is in. */
-  target = directory,
 ): Effect.Effect<Subscription | undefined> {
   // Like Parcel, an entry covers the path it names and everything below it, and a glob covers the folder itself.
   const ignored = ignore.map((entry) => {
     const matches = Glob.matcher(entry.replaceAll("\\", "/"))
-    const literal = path.resolve(target, entry)
-    return (file: string) => {
-      const relative = path.relative(target, file).replaceAll("\\", "/")
-      return FSUtil.contains(literal, file) || matches(relative) || matches(`${relative}/`)
+    const literal = path.resolve(directory, entry)
+    return (target: string) => {
+      const relative = path.relative(directory, target).replaceAll("\\", "/")
+      return FSUtil.contains(literal, target) || matches(relative) || matches(`${relative}/`)
     }
   })
-  const skipped = (file: string) =>
-    (!FSUtil.contains(target, file) && !FSUtil.contains(file, target)) || ignored.some((matches) => matches(file))
   const report = (update: Update) => {
-    if (!skipped(update.path)) publish(update)
+    if (!ignored.some((matches) => matches(update.path))) publish(update)
   }
   // The folder's own entries, to tell which ones a dropped burst removed.
   const entries = new Set<string>()
@@ -308,18 +294,18 @@ function watchTree(
           subscription.close()
           return publish({ path: directory, type: "delete" })
         }
-        const changed = path.join(directory, file)
-        if (skipped(changed)) return
-        void stat(changed).then(
+        const target = path.join(directory, file)
+        if (ignored.some((matches) => matches(target))) return
+        void stat(target).then(
           (info) => {
             if (path.dirname(file) === ".") entries.add(file)
-            if (event === "rename") return publish({ path: changed, type: "create" })
+            if (event === "rename") return publish({ path: target, type: "create" })
             // A folder changes whenever its entries do, and those are reported themselves.
-            if (!info.isDirectory()) publish({ path: changed, type: "update" })
+            if (!info.isDirectory()) publish({ path: target, type: "update" })
           },
           () => {
             entries.delete(file)
-            publish({ path: changed, type: "delete" })
+            publish({ path: target, type: "delete" })
           },
         )
       })
