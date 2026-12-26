@@ -1643,6 +1643,41 @@ it.live("financial models use full-precision cells and label estimates and incom
       outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
       scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
     })
+    // Results for the unchanged inputs are compared with the saved ones. The figures come back either way.
+    expect(yield* calculate(source, "return { unchanged: { 'Forecast!A4': 1234.6 } }")).toMatchObject({
+      warnings: [expect.stringContaining("Forecast!A4 (saved 2469.2, calculated 1234.6)")],
+      result: { unchanged: { "Forecast!A4": 1234.6 } },
+    })
+    expect(yield* calculate(source, "return { unchanged: { 'Forecast!A4': 2469.2 } }")).not.toHaveProperty("warnings")
+    // The chat shows the same on the calculation's row.
+    expect((yield* invoke("financial_model", { source, code: "return 1" })).metadata).toMatchObject({
+      warning: {
+        summary: "Not compared with the workbook",
+        details: ["Not compared with the results saved in the workbook."],
+      },
+    })
+    expect(yield* calculate(source, "return 1")).toMatchObject({
+      warnings: ["Not compared with the results saved in the workbook."],
+      result: 1,
+    })
+    // This file has formulas without saved results, so the figures are the app's own.
+    const unsaved = "Model/Unsaved.xlsx"
+    yield* Effect.promise(async () =>
+      Bun.write(
+        path.join(location.directory, unsaved),
+        await Bun.file(path.join(fixtures, "office/model.xlsx")).bytes(),
+      ),
+    )
+    expect(
+      (yield* invoke("financial_model", { source: unsaved, code: "return { unchanged: { 'Model!B3': 400 } }" }))
+        .metadata,
+    ).toMatchObject({ warning: { summary: "Compared with the app's own calculation only", minor: true } })
+    expect(yield* calculate(unsaved, "return { unchanged: { 'Model!B3': 1 } }")).toMatchObject({
+      warnings: [
+        expect.stringContaining("Does not match the app's own calculation: Model!B3 (app 400, calculated 1)"),
+        expect.stringContaining("not with results saved by Excel"),
+      ],
+    })
     // A helper recalculates the same model.
     const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
     const delegated = yield* (yield* context.select(helper.id)).tools.execute({
