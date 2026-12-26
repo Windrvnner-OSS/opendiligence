@@ -262,7 +262,8 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             let confirm = button("Remove access", ButtonVariant::Danger)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
                 .build(&kit(p));
-            let message = format!("Chats go on, but can no longer open {}. Text they have already read stays in the chat.", item.name);
+            let mut message = format!("Chats go on, but can no longer open {}. Text they have already read stays in the chat.", item.name);
+            message.push_str(&workbook::lost_with(&selection, &item.name, item.folder));
             body = body.child(text(message).font(COPY).color(p.muted).wrap())
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }

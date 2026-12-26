@@ -4,8 +4,10 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use opencode_kit::project::{ProjectSelection, SelectedSheet};
-use opencode_ui::palette::Pal;
+use opencode_ui::palette::{Pal, kit};
+use opencode_ui::widgets::button;
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col, row, text};
+use rune_kit::ButtonVariant;
 use serde_json::{Value, json};
 
 use super::access::{self, Access};
@@ -17,6 +19,48 @@ pub(super) enum Draft {
     #[default]
     Saved,
     New(String),
+    /// Asks before this log is removed.
+    Removing(SelectedSheet),
+}
+
+enum DraftEvent {
+    Create(String),
+    AskRemoval(SelectedSheet),
+    Confirm,
+    Cancel,
+}
+
+enum DraftEffect {
+    None,
+    Redraw,
+    /// Redraws and moves the focus: the pressed button goes away, and focus would move to the project's name.
+    Close,
+    SaveNew(String),
+    Remove(SelectedSheet),
+}
+
+impl Draft {
+    fn step(&mut self, event: DraftEvent) -> DraftEffect {
+        match event {
+            DraftEvent::Create(file) => {
+                *self = Self::New(file);
+                DraftEffect::Redraw
+            }
+            DraftEvent::AskRemoval(log) => {
+                *self = Self::Removing(log);
+                DraftEffect::Redraw
+            }
+            DraftEvent::Confirm => match std::mem::take(self) {
+                Self::Saved => DraftEffect::None,
+                Self::New(file) => DraftEffect::SaveNew(file),
+                Self::Removing(log) => DraftEffect::Remove(log),
+            },
+            DraftEvent::Cancel => {
+                *self = Self::Saved;
+                DraftEffect::Close
+            }
+        }
+    }
 }
 
 fn xlsx(file: &str) -> bool {
@@ -81,7 +125,7 @@ fn choose(s: &mut dyn SettingsHost, file: String, create: bool, tx: &mut Tx) {
         return;
     }
     if create {
-        s.settings_pages_mut().project.workbook = Draft::New(file);
+        draft(s, DraftEvent::Create(file), tx);
         return;
     }
     qa_dialog::open(s, id, qa_dialog::Target { file, sheet: None });
@@ -155,41 +199,81 @@ fn pick<H: SettingsHost + 'static>(s: &mut dyn SettingsHost, create: bool, tx: &
     }
 }
 
+fn name(log: &SelectedSheet) -> String {
+    format!("{} · {}", log.file, log.sheet)
+}
+
+/// The workbooks that must exist. A new log is created on its first save.
+pub(super) fn saved(selection: &ProjectSelection) -> Vec<String> {
+    selection.experimental.qa.iter().filter(|log| !log.create).map(|log| log.file.clone()).collect()
+}
+
+/// Which of `logs` are gone from the project folder `dir`.
+pub(crate) fn missing(dir: &str, mut logs: Vec<String>) -> Vec<String> {
+    logs.retain(|file| {
+        std::fs::symlink_metadata(Path::new(dir).join(file)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    });
+    logs
+}
+
+/// What the question before removing access to `item` adds, when Q&A logs go with it.
+pub(super) fn lost_with(selection: &ProjectSelection, item: &str, folder: bool) -> String {
+    let within = |file: &str| if folder { file.split_once('/').is_some_and(|(top, _)| top == item) } else { file == item };
+    let lost: Vec<_> = selection.experimental.qa.iter().filter(|log| within(&log.file)).map(name).collect();
+    match lost.as_slice() {
+        [] => String::new(),
+        [log] => format!(" This also removes the Q&A log {log} from the project. The workbook stays, but its last save can't be undone here afterwards, and you will have to choose the log again."),
+        logs => format!(" This also removes {} Q&A logs from the project: {}. The workbooks stay, but their last saves can't be undone here afterwards, and you will have to choose the logs again.", logs.len(), logs.join(", ")),
+    }
+}
+
 /// A saved log as the server knows it. It keeps the saved columns when none are sent.
 fn entry(log: &SelectedSheet) -> Value {
     json!({ "file": log.file, "sheet": log.sheet, "create": log.create })
 }
 
-fn save_new(s: &mut dyn SettingsHost, tx: &mut Tx) {
+/// Steps the draft and carries out what follows from it.
+fn draft(s: &mut dyn SettingsHost, event: DraftEvent, tx: &mut Tx) {
+    // Keep the draft while its result can't be saved.
+    if matches!(event, DraftEvent::Confirm) && target(s).is_none() {
+        return;
+    }
+    match s.settings_pages_mut().project.workbook.step(event) {
+        DraftEffect::None => {}
+        DraftEffect::Redraw => tx.instant(),
+        DraftEffect::Close => {
+            tx.instant();
+            tx.focus_when_shown("qa-browse", tx.focus_visible());
+        }
+        DraftEffect::SaveNew(file) => {
+            save(s, None, Some(json!({ "file": file, "sheet": "Q&A", "create": true })), tx);
+        }
+        DraftEffect::Remove(log) => save(s, Some(&log), None, tx),
+    }
+}
+
+/// Saves the logs without `removed` and with `added`.
+fn save(s: &mut dyn SettingsHost, removed: Option<&SelectedSheet>, added: Option<Value>, tx: &mut Tx) {
     let Some((id, selection)) = target(s) else {
         return;
     };
-    let project = &mut s.settings_pages_mut().project;
-    let Draft::New(file) = &project.workbook else {
-        return;
-    };
-    if !allowed(&selection, file, true) {
-        return;
-    }
-    let mut logs: Vec<_> = selection.experimental.qa.iter().map(entry).collect();
-    logs.push(json!({ "file": file, "sheet": "Q&A", "create": true }));
-    project.workbook = Draft::Saved;
-    // The pressed button goes away, and focus would move to the project's name.
+    let kept = selection.experimental.qa.iter().filter(|saved| !removed.is_some_and(|log| same(saved, log)));
+    let logs = kept.map(entry).chain(added).collect();
     tx.focus_when_shown("qa-browse", tx.focus_visible());
     bind(s, &id, &selection, logs, None, tx);
 }
 
-fn remove(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
-    let Some((id, selection)) = target(s) else {
+fn ask_removal(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
+    let Some((_, selection)) = target(s) else {
         return;
     };
-    let mut logs: Vec<_> = selection.experimental.qa.iter().map(entry).collect();
-    if index >= logs.len() {
-        return;
+    if let Some(log) = selection.experimental.qa.get(index) {
+        draft(s, DraftEvent::AskRemoval(log.clone()), tx);
     }
-    logs.remove(index);
-    tx.focus_when_shown("qa-browse", tx.focus_visible());
-    bind(s, &id, &selection, logs, None, tx);
+}
+
+fn same(a: &SelectedSheet, b: &SelectedSheet) -> bool {
+    a.file == b.file && a.sheet == b.sheet
 }
 
 /// Saves the dialog's `log` in the place of the one it was opened to change, or after the others.
@@ -213,6 +297,7 @@ pub(super) fn save_chosen(
         .filter(|&(i, saved)| Some(i) != changed && !is(saved, log["sheet"].as_str()));
     let mut logs: Vec<_> = others.map(|(_, saved)| entry(saved)).collect();
     logs.insert(changed.unwrap_or(logs.len()).min(logs.len()), log);
+    s.settings_pages_mut().project.missing_logs.retain(|file| *file != target.file);
     bind(s, id, selection, logs, Some(attempt), tx);
 }
 
@@ -253,7 +338,12 @@ pub(super) fn view<H: SettingsHost + 'static>(
     let enabled = target(s).is_some();
     let saving = matches!(s.settings_pages().project.access, Access::Saving(_));
     let logs = selection.experimental.qa.iter().enumerate().map(|(i, log)| {
-        let name = format!("{} · {}", log.file, log.sheet);
+        let missing = !log.create && s.settings_pages().project.missing_logs.contains(&log.file);
+        let (label, color) = if missing {
+            (format!("{}: the workbook is missing. Put it back, or remove this log.", name(log)), p.danger)
+        } else {
+            (name(log), p.text)
+        };
         // A new log has nothing to choose from until its first save.
         let change = (!log.create).then(|| {
             ghost_button::<H>(p, &format!("qa-change-{i}"), "Change…", None, false, enabled, move |s, tx| {
@@ -261,14 +351,14 @@ pub(super) fn view<H: SettingsHost + 'static>(
             })
         });
         let remove = ghost_button::<H>(p, &format!("qa-remove-{i}"), "Remove", None, true, enabled, move |s, tx| {
-            remove(s, i, tx)
+            ask_removal(s, i, tx)
         });
         row()
             .key(format!("qa-log-{i}"))
             .w_full()
             .center_y()
             .gap(6.0)
-            .child(text(name).font(COPY).color(p.text).grow(1.0).wrap_anywhere())
+            .child(text(label).font(COPY).color(color).grow(1.0).wrap_anywhere())
             .children(change)
             .child(remove)
     });
@@ -285,7 +375,26 @@ pub(super) fn view<H: SettingsHost + 'static>(
         )
         .children(logs);
     let file = match &s.settings_pages().project.workbook {
-        Draft::Saved => {
+        Draft::Removing(log) if selection.experimental.qa.iter().any(|saved| same(saved, log)) => {
+            let consequence = if log.create {
+                "Its workbook hasn't been created yet."
+            } else if s.settings_pages().project.missing_logs.contains(&log.file) {
+                "Its last save can't be undone here afterwards."
+            } else {
+                "The workbook stays, but its last save can't be undone here afterwards."
+            };
+            let question = format!("Remove {} from the Q&A logs? {consequence}", name(log));
+            let no = button("Cancel", ButtonVariant::Ghost).on_press(|s: &mut H, tx: &mut Tx| draft(s, DraftEvent::Cancel, tx)).build(&kit(p));
+            let yes = button("Remove log", ButtonVariant::Danger)
+                .disabled(!enabled)
+                .on_press(|s: &mut H, tx: &mut Tx| draft(s, DraftEvent::Confirm, tx))
+                .build(&kit(p));
+            return body
+                .child(text(question).font(COPY).color(p.muted).wrap_anywhere())
+                .child(row().gap(8.0).child(no).child(yes));
+        }
+        // The log to remove is already gone.
+        Draft::Saved | Draft::Removing(_) => {
             let folders = new_log_folder(selection).is_some();
             let can_choose = !selection.folders.is_empty() || selection.files.iter().any(|file| xlsx(file));
             return body
@@ -343,7 +452,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
                     None,
                     false,
                     enabled && allowed(selection, file, true),
-                    save_new,
+                    |s, tx| draft(s, DraftEvent::Confirm, tx),
                 ))
                 .child(ghost_button::<H>(
                     p,
@@ -352,11 +461,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
                     None,
                     true,
                     true,
-                    |s, tx| {
-                        tx.instant();
-                        tx.focus_when_shown("qa-browse", tx.focus_visible());
-                        s.settings_pages_mut().project.workbook = Draft::Saved;
-                    },
+                    |s, tx| draft(s, DraftEvent::Cancel, tx),
                 )),
         )
 }
