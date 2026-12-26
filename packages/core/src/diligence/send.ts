@@ -259,7 +259,9 @@ export function guarded(
           throw new Error(Installation.restore)
         issued.add("Bearer " + token)
         const signal = AbortSignal.any([login, request.signal])
-        const response = await send(request, { redirect: "error", signal }).catch((error: unknown) => {
+        // Bun ends a request after five quiet minutes. OpenCode's own header and chunk timeouts decide instead.
+        const init: BunFetchRequestInit = { redirect: "error", signal, timeout: false }
+        const response = await send(request, init).catch((error: unknown) => {
           login.throwIfAborted()
           throw error
         })
