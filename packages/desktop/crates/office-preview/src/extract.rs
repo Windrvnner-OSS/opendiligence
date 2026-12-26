@@ -452,9 +452,11 @@ impl Text {
                         None => self.note(diagnostic.message),
                     }
                 }
+                // Only a large workbook that `open_workbook` calculated in parts still has these, with the right results.
+                CalculationFailure => {}
                 code => {
                     let message = match code {
-                        CalculationFailure | FormulaResultMissing => "Some formula results could not be read",
+                        FormulaResultMissing => "Some formula results could not be read",
                         CommentsOmitted => "Comments are omitted",
                         FormattingApproximate => "Some formats are approximate",
                         FormulaCacheUnverified => CACHED,

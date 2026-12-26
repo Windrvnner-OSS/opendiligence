@@ -10,6 +10,7 @@ mod text;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, SheetId, Viewport, Workbook};
@@ -19,6 +20,7 @@ use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
 use crate::fonts::{FontPacks, cjk_text};
+use crate::recalculate::calculated;
 use crate::rewrite::rewritten;
 use crate::shared::PageScene;
 
@@ -83,6 +85,7 @@ pub(crate) type Originals = HashMap<(u32, String), String>;
 /// reads differently from Excel is written out first. `now_serial` is the local time as a 1900-system serial, for `NOW()`
 /// and `TODAY()`.
 pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Workbook, Results, Originals)> {
+    let start = Instant::now();
     let mut workbook = Workbook::open_for_read(bytes)?;
     let sheets = || (0..workbook.sheet_count()).filter_map(|i| workbook.sheet(SheetId(i as u32)).ok());
     let formulas = || sheets().flat_map(|sheet| sheet.iter_cells().filter(|(_, cell)| cell.formula.is_some()));
@@ -91,7 +94,7 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
         return Ok((workbook, Results::Saved, Originals::new()));
     }
     let (mut originals, mut ops) = (Originals::new(), Vec::new());
-    for (sheet, at, formula) in rewritten(workbook.model()) {
+    for (sheet, at, formula) in rewritten(workbook.model(), true) {
         let stored = workbook.model().sheets[sheet.0 as usize].cell(at).context("Missing cell")?;
         // Excel saves a prefix with the name of a newer function, and does not show it. Every second part is a text in quotes.
         let named = |part: &str| part.replace("_xlfn.", "").replace("_xlws.", "").replace("_xlpm.", "");
@@ -103,6 +106,21 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
     let options = CalculationOptions { now_serial };
     // Changed formulas calculate the whole workbook.
     let result = if workbook.apply_ops(ops, options)?.applied { workbook.last_calculation().clone() } else { workbook.recalculate_all(options) };
+    // The engine left out some formulas of a large workbook. They are calculated on a copy, and the workbook keeps the results
+    // for those that it leaves out again. Core stops waiting for the text of a file after 80 seconds, and what follows takes
+    // about as long as what came before.
+    if !result.limited_cells.is_empty() {
+        let longest = Duration::from_secs(70).saturating_sub(start.elapsed() * 2);
+        let calculated = calculated(Workbook::open_for_read(bytes)?.model(), now_serial, longest).ok();
+        if let Some(book) = calculated.and_then(|(book, _, circular)| circular.is_empty().then_some(book)) {
+            let cells = (0..).map(SheetId).zip(book.sheets.iter().zip(&workbook.model().sheets)).flat_map(|(id, (after, before))| {
+                let moved = after.iter_cells().filter(|(at, cell)| before.cell(*at).is_none_or(|before| before.value != cell.value));
+                moved.map(move |(at, cell)| Op::SetCell { sheet: id, at, cell: CellState::from(cell) })
+            });
+            workbook.apply_ops(cells.collect(), options)?;
+            return Ok((workbook, Results::Calculated, originals));
+        }
+    }
     // One that did not settle puts a circular cell at 0, and everything that reads it follows.
     if result.budget_exhausted || !result.cycle_cells.is_empty() || !result.limited_cells.is_empty() {
         return Ok((Workbook::open_for_read(bytes)?, Results::Unsettled, Originals::new()));

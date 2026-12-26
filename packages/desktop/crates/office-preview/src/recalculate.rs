@@ -1,6 +1,7 @@
 //! Changes inputs of a workbook in memory and calculates what follows, for Core. The unchanged workbook is calculated first
 //! and checked against the results Excel saved in it. Nothing is written back.
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use betteroffice_xlsx::{CellRange, CellRef, CellValue, Sheet, SheetId, WorkbookModel};
@@ -22,9 +23,12 @@ const MAX_OUTPUTS: usize = 200;
 const MAX_LISTED: usize = 20;
 /// Excel stops after 100 rounds unless the workbook says otherwise.
 const MAX_ROUNDS: usize = 200;
+/// The longest that one calculation goes on. Core stops waiting for all of them after 5 minutes.
+const LONGEST: Duration = Duration::from_secs(120);
 
 const DIFFERENT: &str = "The recalculated result does not match the saved one, so no scenario results are given.";
 const NOT_SAVED: &str = "The file holds no saved result to check against. Open and save it in Excel first.";
+const TOO_LARGE: &str = "This workbook is too large for the app to recalculate. Its saved values can still be read.";
 const DOUBTFUL: &str = "Matches its saved result, but may depend on cells that do not.";
 const TYPED: &str = "A typed value with no formula, so no other input changes it.";
 
@@ -56,7 +60,7 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
     // What reads a gap, also through a circle. Closing the circles again leaves them at 0, so this is on a copy.
     held.iter().for_each(|(at, _)| graph.set_formula(at.0, at.1, formula(&saved, *at)));
     let seeds: Vec<At> = gaps.iter().map(|(at, _)| *at).collect();
-    let doubtful = if seeds.is_empty() { HashSet::new() } else { recalculate(&mut book.clone(), &mut graph, &seeds, now)?.1 };
+    let doubtful = if seeds.is_empty() { Vec::new() } else { recalc_after_with_recomputed(&mut book.clone(), &mut graph, &seeds, now, None).1 };
 
     let gap = |at: &At| gaps.iter().find(|(cell, _)| cell == at).map(|(_, gap)| gap);
     let reported: Vec<At> = outputs.iter().filter(|at| gap(at).is_none()).copied().collect();
@@ -106,16 +110,87 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
     }))
 }
 
-/// Calculates every formula. Each circular reference is opened at one cell, which holds its saved value until the rest gives
-/// that value back.
-fn calculate(saved: &WorkbookModel, now: Option<f64>) -> Result<(WorkbookModel, DepGraph, Vec<Held>)> {
+/// `saved` with every formula calculated, and the cells of circular references, which are at 0.
+pub(crate) fn calculated(saved: &WorkbookModel, now: Option<f64>, longest: Duration) -> Result<(WorkbookModel, DepGraph, Vec<At>)> {
+    let until = Instant::now() + longest;
     let mut book = saved.clone();
-    for (sheet, at, formula) in rewritten(saved) {
+    for (sheet, at, formula) in rewritten(saved, true) {
         book.sheets[sheet.0 as usize].cell_mut(at).context("Missing cell.")?.formula = Some(formula);
     }
     let (mut graph, result) = rebuild_and_recalc_all(&mut book, now);
-    fits(&result)?;
-    let (mut held, mut circular) = (Vec::new(), result.cycle_cells);
+    let (mut circular, _, left) = finish(&mut book, &mut graph, result, now, until)?;
+    if !left.is_empty() {
+        // Comparing a long list with all its digits, as the file does, reads far fewer cells.
+        let shorter: HashMap<At, String> = rewritten(saved, false).into_iter().map(|(sheet, at, formula)| ((sheet, at), formula)).collect();
+        for at in &left {
+            let formula = shorter.get(at).map(String::as_str).or(formula(saved, *at));
+            book.sheets[at.0.0 as usize].cell_mut(at.1).context("Missing cell.")?.formula = formula.map(Into::into);
+            graph.set_formula(at.0, at.1, formula);
+        }
+        let (found, again) = recalculate(&mut book, &mut graph, &left, now, until)?;
+        circular.retain(|cell| !again.contains(cell));
+        circular.extend(found);
+    }
+    Ok((book, graph, circular))
+}
+
+/// The engine reads at most 10 million cells in one go, and leaves the formulas after that. This goes on with those and all
+/// that depends on them. Gives the cells of circular references, those it calculated, and what is left: a formula that reads
+/// over a million cells by itself is never done.
+fn finish(book: &mut WorkbookModel, graph: &mut DepGraph, result: RecalcResult, now: Option<f64>, until: Instant) -> Result<(Vec<At>, HashSet<At>, Vec<At>)> {
+    let (mut circular, mut left, mut reached) = (result.cycle_cells, result.limited_cells, HashSet::new());
+    ensure!(!left.is_empty() || !result.budget_exhausted, TOO_LARGE);
+    if left.is_empty() {
+        return Ok((circular, reached, left));
+    }
+    // The engine calculates each `OFFSET`, `INDIRECT` and `TODAY` in every round, and all that depends on them. So they keep
+    // their results here, and are calculated by themselves when nothing else is left, until none of them changes.
+    let stay: HashSet<At> = result.unevaluated_cells.iter().map(|cell| (cell.sheet, cell.cell)).chain(circular.iter().copied()).collect();
+    let apart: Vec<At> = graph.volatile_cells().filter(|at| !stay.contains(at)).collect();
+    apart.iter().for_each(|at| graph.set_formula(at.0, at.1, None));
+    let sheets = book.sheets.iter().map(|sheet| Sheet::new(&sheet.name)).collect();
+    let empty = WorkbookModel { sheets, defined_names: book.defined_names.clone(), tables: book.tables.clone(), ..Default::default() };
+    let mut fewest = usize::MAX;
+    'rounds: while !left.is_empty() {
+        ensure!(Instant::now() < until, TOO_LARGE);
+        let (result, again) = recalc_after_with_recomputed(book, graph, &left, now, None);
+        left = result.limited_cells;
+        ensure!(!left.is_empty() || !result.budget_exhausted, TOO_LARGE);
+        let stuck = again.len() >= std::mem::replace(&mut fewest, again.len());
+        let again: HashSet<At> = again.into_iter().collect();
+        circular.retain(|cell| !again.contains(cell));
+        circular.extend(result.cycle_cells);
+        reached.extend(again);
+        if !left.is_empty() {
+            if stuck {
+                break;
+            }
+            continue;
+        }
+        let mut rest = apart.clone();
+        while !rest.is_empty() {
+            ensure!(Instant::now() < until, TOO_LARGE);
+            let mut alone = DepGraph::build(&empty);
+            rest.iter().for_each(|at| alone.set_formula(at.0, at.1, formula(book, *at)));
+            let (result, _) = recalc_after_with_recomputed(book, &mut alone, &[], now, Some(0));
+            if result.limited_cells.len() == rest.len() {
+                left = rest;
+                break 'rounds;
+            }
+            (rest, fewest) = (result.limited_cells, usize::MAX);
+            left.extend(result.changed);
+        }
+    }
+    apart.iter().for_each(|at| graph.set_formula(at.0, at.1, formula(book, *at)));
+    graph.refresh_spills(book);
+    Ok((circular, reached, left))
+}
+
+/// Calculates every formula. Each circular reference is opened at one cell, which holds its saved value until the rest gives
+/// that value back.
+fn calculate(saved: &WorkbookModel, now: Option<f64>) -> Result<(WorkbookModel, DepGraph, Vec<Held>)> {
+    let (mut book, mut graph, mut circular) = calculated(saved, now, LONGEST)?;
+    let mut held = Vec::new();
     let single = |at: &At| saved.sheets[at.0.0 as usize].array_formula(at.1).is_none();
     let can_hold = |at: &&At| matches!(value(saved, **at), CellValue::Number { .. }) && single(at);
     while let Some(first) = circular.first() {
@@ -125,9 +200,9 @@ fn calculate(saved: &WorkbookModel, now: Option<f64>) -> Result<(WorkbookModel, 
         held.push((at, expr));
         set(&mut book, at, value(saved, at).clone());
         graph.set_formula(at.0, at.1, None);
-        let (result, again) = recalculate(&mut book, &mut graph, &[at], now)?;
+        let (found, again) = recalculate(&mut book, &mut graph, &[at], now, Instant::now() + LONGEST)?;
         circular.retain(|cell| *cell != at && !again.contains(cell));
-        circular.extend(result.cycle_cells);
+        circular.extend(found);
     }
     settle(&mut book, &mut graph, &held, now)?;
     Ok((book, graph, held))
@@ -141,8 +216,8 @@ fn apply(base: &WorkbookModel, before: &DepGraph, held: &[Held], changes: &[(At,
     let held: Vec<Held> = held.iter().filter(|(at, _)| !seeds.contains(at)).cloned().collect();
     let mut graph = DepGraph::build(&book);
     graph.adopt_unevaluated(before);
-    let (result, _) = recalculate(&mut book, &mut graph, &seeds, now)?;
-    ensure!(result.cycle_cells.is_empty(), "This change makes a new circular reference.");
+    let (circular, _) = recalculate(&mut book, &mut graph, &seeds, now, Instant::now() + LONGEST)?;
+    ensure!(circular.is_empty(), "This change makes a new circular reference.");
     settle(&mut book, &mut graph, &held, now)?;
     let missing = graph.unevaluated_cells().into_iter().map(|cell| (cell.sheet, cell.cell)).collect();
     Ok((book, missing))
@@ -168,20 +243,17 @@ fn settle(book: &mut WorkbookModel, graph: &mut DepGraph, held: &[Held], now: Op
         }
         let seeds: Vec<At> = moved.iter().map(|(at, _)| *at).collect();
         moved.into_iter().for_each(|(at, value)| set(book, at, value));
-        recalculate(book, graph, &seeds, now)?;
+        recalculate(book, graph, &seeds, now, Instant::now() + LONGEST)?;
     }
     bail!("The circular references did not settle in {MAX_ROUNDS} rounds.")
 }
 
-fn recalculate(book: &mut WorkbookModel, graph: &mut DepGraph, seeds: &[At], now: Option<f64>) -> Result<(RecalcResult, HashSet<At>)> {
-    let (result, reached) = recalc_after_with_recomputed(book, graph, seeds, now, None);
-    fits(&result)?;
-    Ok((result, reached.into_iter().collect()))
-}
-
-fn fits(result: &RecalcResult) -> Result<()> {
-    ensure!(!result.budget_exhausted && result.limited_cells.is_empty(), "This workbook is too large for the app to recalculate. Its saved values can still be read.");
-    Ok(())
+fn recalculate(book: &mut WorkbookModel, graph: &mut DepGraph, seeds: &[At], now: Option<f64>, until: Instant) -> Result<(Vec<At>, HashSet<At>)> {
+    let (result, first) = recalc_after_with_recomputed(book, graph, seeds, now, None);
+    let (circular, mut reached, left) = finish(book, graph, result, now, until)?;
+    ensure!(left.is_empty(), TOO_LARGE);
+    reached.extend(first);
+    Ok((circular, reached))
 }
 
 /// The cells that don't give their saved result back, in order.

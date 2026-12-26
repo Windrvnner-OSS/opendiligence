@@ -44,15 +44,16 @@ const OF_CELLS: [&str; 22] = [
     "XLOOKUP", "XMATCH",
 ];
 
-/// Each formula in `book` that the engine reads differently from Excel, written for the engine.
-pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)> {
+/// Each formula in `book` that the engine reads differently from Excel, written for the engine. Lists are compared to 15 digits
+/// only with `digits`, because that makes a formula read many more cells.
+pub(crate) fn rewritten(book: &WorkbookModel, digits: bool) -> Vec<(SheetId, CellRef, String)> {
     let sheets = || (0..).map(SheetId).zip(&book.sheets);
     let long: Vec<_> = sheets().map(|(_, sheet)| long_numbers(sheet)).collect();
     let names = RefCell::default();
     let formulas = sheets().flat_map(|(id, sheet)| sheet.iter_cells().filter_map(move |(at, cell)| Some((id, at, cell.formula.as_deref()?))));
     let written = formulas.filter_map(|(sheet, at, formula)| {
         let own = book.sheets[sheet.0 as usize].array_formula(at).is_none().then_some(at);
-        Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet, own, arrays: cell::Cell::default(), too_long: cell::Cell::default() })?))
+        Some((sheet, at, for_engine(formula, &Cells { book, digits, long: &long, names: &names, sheet, own, arrays: cell::Cell::default(), too_long: cell::Cell::default() })?))
     });
     written.collect()
 }
@@ -60,6 +61,7 @@ pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)>
 /// What a formula on `sheet` finds in the workbook.
 struct Cells<'a> {
     book: &'a WorkbookModel,
+    digits: bool,
     long: &'a [BTreeSet<(u32, u32)>],
     names: &'a RefCell<HashMap<(SheetId, String), Option<Expr>>>,
     sheet: SheetId,
@@ -277,7 +279,7 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
     // Brackets around the whole formula turn this off in Excel.
     let inner = formula.trim().strip_prefix('(').and_then(|formula| formula.strip_suffix(')'));
     if matches!(before, Expr::Binary { .. }) && !inner.is_some_and(|inner| parse_formula(inner).is_ok_and(|read| read == before)) {
-        replace(&mut after, ending_at_zero);
+        replace(&mut after, |expr| ending_at_zero(expr, cells));
     }
     if after == before {
         return None;
@@ -490,9 +492,17 @@ fn chooses_cells(expr: &Expr, of_one: bool, cells: &Cells) -> bool {
 }
 
 /// Excel gives 0 for a formula that ends by subtracting nearly the same amount, such as `1.333+1.225-1.333-1.225`.
-fn ending_at_zero(expr: &Expr) -> Option<Expr> {
+fn ending_at_zero(expr: &Expr, cells: &Cells) -> Option<Expr> {
     let Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub, rhs, .. } = expr else { return None };
-    form("IF(ABS(ALL)<ABS(LAST)*1.8E-15,0,ALL)", &[("ALL", expr), ("LAST", rhs)])
+    let (mut all, mut ranges) = (expr.clone(), false);
+    visit(&mut all, &mut |part| ranges |= cells.several(part));
+    if !ranges || cells.several(expr) {
+        return form("IF(ABS(ALL)<ABS(LAST)*1.8E-15,0,ALL)", &[("ALL", expr), ("LAST", rhs)]);
+    }
+    // Reads each range once, because the engine limits how many cells a formula reads. `CHOOSE` keeps `LET` from reading them
+    // as arrays.
+    *children(&mut all)[1] = Expr::Name { scope: None, name: "_last".into() };
+    form("LET(_last,CHOOSE(1,LAST),_all,CHOOSE(1,ALL),IF(ABS(_all)<ABS(_last)*1.8E-15,0,_all))", &[("ALL", &all), ("LAST", rhs)])
 }
 
 /// Excel compares the first 15 digits of two numbers, the ones it writes when a number becomes a text. The engine compares
@@ -511,7 +521,7 @@ fn comparison(op: BinaryOp, lhs: &Expr, rhs: &Expr, cells: &Cells) -> Option<Exp
     let labels = [lhs, rhs].iter().any(|side| matches!(side, Expr::Range { .. } | Expr::ColumnRange { .. }));
     let exact = |side: &Expr| matches!(side, Expr::Number(_)) || cells.short(side, labels);
     // Rounding to 15 digits makes no number 0.
-    if [lhs, rhs].iter().any(|side| matches!(side, Expr::Text(_) | Expr::Bool(_)) || zero(side)) || (exact(lhs) && exact(rhs)) {
+    if [lhs, rhs].iter().any(|side| matches!(side, Expr::Text(_) | Expr::Bool(_)) || zero(side) || !cells.digits && cells.several(side)) || (exact(lhs) && exact(rhs)) {
         return None;
     }
     let sides = [("LHS", lhs), ("RHS", rhs)];
@@ -602,11 +612,27 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
         ("XLOOKUP", [key, table, values, missing, modes @ ..]) if reference(table) && (empty(missing) || !modes.is_empty()) => {
             let search = modes.get(1).cloned().unwrap_or(Expr::Number(1.0));
             let mode = modes.first().filter(|mode| !empty(mode)).cloned().unwrap_or(Expr::Number(0.0));
+            let missing = if empty(missing) { &Expr::func_call("NA", vec![]) } else { missing };
             let parts = [("KEY", key), ("CELLS", table), ("VALUES", values), ("MISSING", missing), ("MODE", &mode), ("SEARCH", &search)];
             let plain = "XLOOKUP(KEY,IF(ISBLANK(CELLS),\"\",CELLS),VALUES,MISSING,MODE,SEARCH)";
             let texts = "XLOOKUP(\"x\"&KEY,IF(ISTEXT(CELLS),\"x\"&CELLS,\"\"),VALUES,MISSING,2,SEARCH)";
-            let wild = number(&mode) == Some(2.0);
-            form(&if wild { format!("IF(ISNUMBER(KEY),{},{texts})", plain.replace("MODE", "0")) } else { plain.into() }, &parts)
+            // Calculating a whole column again for each formula takes long, so usual keys are looked up in the cells themselves.
+            let alike = !cells.several(key)
+                && match (table, values) {
+                    (Expr::TableRef { table, spec }, Expr::TableRef { table: other, spec: result }) => {
+                        (table, &spec.bands) == (other, &result.bands) && [spec, result].iter().all(|spec| spec.first_column.is_some() && spec.last_column.is_none())
+                    }
+                    _ => cells.shape(table).is_some_and(|(rows, columns)| rows.min(columns) == 1 && cells.shape(values) == Some((rows, columns))),
+                };
+            let nearest = "IFNA(INDEX(VALUES,XMATCH(KEY,CELLS,MODE,SEARCH)),IF(ISNUMBER(XMATCH(KEY,CELLS,MODE,SEARCH)),NA(),MISSING))";
+            let form_text = match [&mode, &search].map(sign) {
+                _ if number(&mode) == Some(2.0) => format!("IF(ISNUMBER(KEY),{},{texts})", plain.replace("MODE", "0")),
+                [Some(0), Some(1)] if alike => format!("IF(KEY=\"\",{plain},XLOOKUP(KEY,CELLS,VALUES,MISSING))"),
+                [Some(0), Some(-1)] if alike => format!("IF(KEY=\"\",{plain},{nearest})"),
+                [Some(-1 | 1), Some(-1 | 1)] if alike => format!("IF(ISNUMBER(KEY),{nearest},{plain})"),
+                _ => plain.into(),
+            };
+            form(&form_text, &parts)
         }
         // The engine sorts rows only.
         ("SORTBY", [_, Expr::Range { range, .. }, ..]) if range.start.row == range.end.row && range.start.col != range.end.col => {
@@ -733,6 +759,15 @@ fn empty(expr: &Expr) -> bool {
 
 fn number(expr: &Expr) -> Option<f64> {
     if let Expr::Number(number) = expr { Some(*number) } else { None }
+}
+
+/// A match or search mode of 0, 1 or -1.
+fn sign(mode: &Expr) -> Option<i8> {
+    match mode {
+        Expr::Unary { op: UnaryOp::Neg, expr } => sign(expr).map(|mode| -mode),
+        mode if zero(mode) => Some(0),
+        mode => (number(mode) == Some(1.0)).then_some(1),
+    }
 }
 
 fn zero(expr: &Expr) -> bool {

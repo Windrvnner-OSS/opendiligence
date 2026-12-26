@@ -64,6 +64,11 @@ lto = "thin"
 codegen-units = 16
 incremental = false
 
+# A large workbook takes minutes to calculate, so these two are built for speed.
+[profile.release.package]
+betteroffice-xlsx-calc = { opt-level = 3 }
+betteroffice-xlsx-model = { opt-level = 3 }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"

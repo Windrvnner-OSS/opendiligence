@@ -2377,21 +2377,95 @@ office("says so when a changed circular model does not settle", () =>
   }),
 )
 
-office("refuses a model past the engine's calculation limit", () =>
+// A table of 2,000 amounts, each twice its key, and the usual kinds of lookup for 1,200 keys. The engine reads at most 10
+// million cells in one go, and these formulas read more than 20 million.
+const lookups = [
+  "VLOOKUP(KEY,OFFSET(Data!$A$1,0,0,COUNT(Data!$A:$A),2),2,FALSE)",
+  "INDEX(Data!$B$1:$B$2000,MATCH(KEY,Data!$A$1:$A$2000,0))",
+  "_xlfn.XLOOKUP(KEY,Data!$A$1:$A$2000,Data!$B$1:$B$2000)",
+  "_xlfn.XLOOKUP(KEY,Data!$A$1:$A$2000,Data!$B$1:$B$2000,0,0)",
+  "_xlfn.XLOOKUP(KEY+0.5,Data!$A$1:$A$2000,Data!$B$1:$B$2000,,-1)",
+  "SUMIFS(Data!$B$1:$B$2000,Data!$A$1:$A$2000,KEY)",
+  "SUMIFS(Data!$B$1:$B$2000,Data!$A$1:$A$2000,KEY)-SUMIFS(Data!$C$1:$C$2000,Data!$A$1:$A$2000,KEY)",
+  "SUMIFS(OFFSET(Data!$B$1,0,0,COUNT(Data!$A:$A)),OFFSET(Data!$A$1,0,0,COUNT(Data!$A:$A)),KEY)",
+]
+const lookupKeys = Array.from({ length: 1200 }, (_, i) => ((i * 7) % 2000) + 1)
+const lookupTotal = lookupKeys.reduce((sum, key) => sum + 2 * key, 0)
+const lookupOutputs = ["Cover!A1", ...lookups.map((_, i) => `Totals!${String.fromCharCode(65 + i)}1`)]
+// Every key depends on Model!A1. The first output is the sum of the others.
+const lookupModel = (first: string, save: (value: number) => number): ReadonlyArray<readonly [string, string]> => {
+  const cell = (at: string, text: string, value: number) => formula(at, text, save(value))
+  const columns = lookups.map((_, i) => String.fromCharCode(66 + i))
+  const data = Array.from({ length: 2000 }, (_, i) =>
+    row(i + 1, number(`A${i + 1}`, i + 1), number(`B${i + 1}`, 2 * i + 2)),
+  )
+  const model = lookupKeys.map((key, i) =>
+    row(
+      i + 2,
+      cell(`A${i + 2}`, `${key}+MOD($A$1,1)`, key),
+      ...lookups.map((text, j) => cell(`${columns[j]}${i + 2}`, text.replaceAll("KEY", `$A${i + 2}`), 2 * key)),
+    ),
+  )
+  const totals = columns.map((column, i) =>
+    cell(`${String.fromCharCode(65 + i)}1`, `SUM(Model!${column}2:${column}1201)`, lookupTotal),
+  )
+  return [
+    ["Data", data.join("")],
+    ["Model", row(1, first) + model.join("")],
+    ["Cover", row(1, cell("A1", "SUM(OFFSET(Totals!A1,0,0,1,COUNT(Model!B2:I2)))", 8 * lookupTotal))],
+    ["Totals", row(1, ...totals)],
+  ]
+}
+
+office("calculates a model with thousands of lookups", () =>
   Effect.gen(function* () {
-    // Each formula reads 200,000 cells. Together they pass the engine's limit of 10 million.
-    const cells = Array.from({ length: 200_000 }, (_, i) => row(i + 1, number(`A${i + 1}`, 1))).join("")
-    const totals = Array.from({ length: 60 }, (_, i) =>
-      row(i + 1, formula(`A${i + 1}`, "SUM(Data!A1:A200000)", 200_000)),
-    )
-    const error = yield* recalculate(
-      [
-        ["Data", cells],
-        ["Model", totals.join("")],
-      ],
-      [[["Data!A1", 2]]],
-      ["Model!A1"],
-    ).pipe(Effect.flip)
+    // XlsxWriter saves 0 for every formula.
+    const sheets = lookupModel(formula("A1", "TODAY()", 0), () => 0)
+    const bytes = workbook(sheets, "", '<calcPr calcId="124519" fullCalcOnLoad="1"/>')
+    const doc = yield* extractFile("model.xlsx", bytes)
+    expect(lookupOutputs.map((cell) => Number(shown(doc, cell)?.split(" ")[0]))).toEqual([
+      8 * lookupTotal,
+      ...lookups.map(() => lookupTotal),
+    ])
+    expect(doc.notice).toContain("Formulas show the app's own calculation")
+    expect(doc.notice).not.toContain("could not")
+  }),
+)
+
+office("recalculates a model with thousands of lookups", () =>
+  Effect.gen(function* () {
+    const sheets = lookupModel(formula("A1", "OFFSET(Data!A1,COUNT(Data!A1),0)", 2), (value) => value)
+    const result = yield* recalculate(sheets, [[["Data!B8", 116]]], lookupOutputs)
+    expect(result).toMatchObject({ different: { count: 0 }, notCalculated: { count: 0 } })
+    // The amount of key 8 goes up by 100.
+    expect(Object.values(result.scenarios[0].results)).toEqual([
+      8 * (lookupTotal + 100),
+      ...lookups.map(() => lookupTotal + 100),
+    ])
+  }),
+)
+
+office("recalculates a check over a long ledger, and refuses a formula that reads over a million cells", () =>
+  Effect.gen(function* () {
+    const cells = Array.from({ length: 200_000 }, (_, i) =>
+      row(i + 1, number(`A${i + 1}`, 1), ...(i < 70_000 ? [formula(`B${i + 1}`, `A${i + 1}`, 1)] : [])),
+    ).join("")
+    const ledger = "Data!A1:A200000"
+    const check = (text: string, value: number) =>
+      recalculate(
+        [
+          ["Data", cells],
+          ["Model", row(1, formula("A1", text, value))],
+        ],
+        [[["Data!A1", 2]]],
+        ["Model!A1"],
+      )
+    const difference = yield* check(`SUM(${ledger},${ledger})-SUM(${ledger})`, 200_000)
+    expect(difference.scenarios[0].results).toEqual({ "Model!A1": 200_001 })
+    const between = "(Data!B1:B70000>=1)*(Data!B1:B70000<=2)*Data!A1:A70000"
+    const part = yield* check(`SUMPRODUCT(${between.replaceAll("<", "&lt;").replaceAll(">", "&gt;")})`, 70_000)
+    expect(part.scenarios[0].results).toEqual({ "Model!A1": 70_001 })
+    const error = yield* check(`SUM(${Array(6).fill(ledger).join()})`, 1_200_000).pipe(Effect.flip)
     expect(String(error.message)).toContain("too large")
   }),
 )
