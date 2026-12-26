@@ -154,10 +154,10 @@ const durableJobs = (options: { startGate?: Promise<void> } = {}) => {
           waiting.resolve()
           return job.result.promise.then((value) => ({ value }))
         }),
-      cancel: ({ job }, { key }) =>
+      cancel: ({ job }) =>
         Effect.sync(() => {
           log.push(`cancel ${job}`)
-          jobs.get(key)!.cancelled += 1
+          jobs.get(job)!.cancelled += 1
         }),
     }),
   })

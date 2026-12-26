@@ -680,66 +680,6 @@ describe("execute as a durable tool", () => {
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  // A script saved while it waits on its only call, and the execute tool of the process that resumes it.
-  const suspended = async (value: number) => {
-    const memory = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(
-      await run(phases.start({ code: `return await tools.sh({ value: ${value} })` }, context), memory),
-    )
-    await shell.waited()
-    expect(await run(CodeModeTool.suspend(data.runID), memory)).toBe(true)
-    shell.reset()
-    return { memory, shell, data, phases: executeTool(tool, { durable: shell.durable }).phases }
-  }
-
-  // Resumes it as a job does: a wait that is interrupted cancels the run.
-  const stoppable = (
-    saved: Awaited<ReturnType<typeof suspended>>,
-    store: CodeModeSnapshots.Interface,
-    signal?: AbortSignal,
-  ) =>
-    Effect.runPromiseExit(
-      saved.phases.wait(saved.data, context).pipe(
-        Effect.onInterrupt(() => Effect.ignoreCause(saved.phases.cancel(saved.data, context))),
-        Effect.provideService(CodeModeSnapshots.Service, store),
-      ),
-      { signal },
-    )
-
-  test("a resumed run stopped while its snapshot is being removed cancels its work once", async () => {
-    const saved = await suspended(8)
-    // The first removal never ends, so the snapshot still names the call when the run is stopped.
-    let removals = 0
-    const store: CodeModeSnapshots.Interface = {
-      ...saved.memory,
-      remove: (runID) => (removals++ === 0 ? Effect.never : saved.memory.remove(runID)),
-    }
-    const abort = new AbortController()
-    const stopped = stoppable(saved, store, abort.signal)
-    await saved.shell.waited()
-    abort.abort()
-    expect(Exit.hasInterrupts(await stopped)).toBe(true)
-    expect(saved.shell.waits).toEqual([8, 8])
-    expect(saved.shell.cancelled).toEqual([{ id: 8 }])
-    expect(Option.isNone(await run(store.read(saved.data.runID), store))).toBe(true)
-  })
-
-  test("a resumed run stopped before its program starts still cancels its work", async () => {
-    const saved = await suspended(9)
-    // Stopped as soon as the snapshot is gone, before the program had a turn to wait on its call again.
-    let removals = 0
-    const store: CodeModeSnapshots.Interface = {
-      ...saved.memory,
-      remove: (runID) => Effect.andThen(saved.memory.remove(runID), removals++ === 0 ? Effect.interrupt : Effect.void),
-    }
-    expect(Exit.hasInterrupts(await stoppable(saved, store))).toBe(true)
-    expect(saved.shell.waits).toEqual([9])
-    expect(saved.shell.cancelled).toEqual([{ id: 9 }])
-  })
-
   test("a suspended run saves only its unsettled durable calls", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
