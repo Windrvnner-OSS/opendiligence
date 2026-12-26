@@ -160,13 +160,10 @@ struct Counts<'s> {
     seen_namespaces: FxHashSet<&'s str>,
     used: Vec<&'s str>,
     seen_used: FxHashSet<&'s str>,
-    // What was done, then what failed, of each kind.
-    searches: [u32; 2],
-    web_searches: [u32; 2],
-    pages: [u32; 2],
-    skills: [u32; 2],
-    failed_reads: u32,
-    failed_edits: u32,
+    searches: u32,
+    web_searches: u32,
+    pages: u32,
+    skills: u32,
     runs: u32,
     model_calls: u32,
     flags: u8,
@@ -203,9 +200,8 @@ impl<'s> Counts<'s> {
         }
     }
 
-    fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule, failed: bool, script_steps: bool) {
+    fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule, script_steps: bool) {
         match rule.mode {
-            Mode::Edit if failed => bump(&mut self.failed_edits, 1),
             Mode::Edit => {
                 self.set_flag(Self::FLAG_EDIT);
                 let mut any = false;
@@ -237,18 +233,16 @@ impl<'s> Counts<'s> {
             }
             Mode::Explore => self.set_flag(Self::FLAG_EXPLORE),
         }
-        let outcome = usize::from(failed);
         match rule.name {
-            "read" if failed => bump(&mut self.failed_reads, 1),
             "read" => {
                 if let Some(p) = summary.input.path() {
                     self.reads.insert(p);
                 }
             }
-            "glob" | "grep" | "list" | "codemode_search" => bump(&mut self.searches[outcome], 1),
-            "websearch" => bump(&mut self.web_searches[outcome], 1),
-            "webfetch" => bump(&mut self.pages[outcome], 1),
-            "skill" => bump(&mut self.skills[outcome], 1),
+            "glob" | "grep" | "list" | "codemode_search" => bump(&mut self.searches, 1),
+            "websearch" => bump(&mut self.web_searches, 1),
+            "webfetch" => bump(&mut self.pages, 1),
+            "skill" => bump(&mut self.skills, 1),
             _ => {}
         }
     }
@@ -268,10 +262,10 @@ impl<'s> Counts<'s> {
         for r in &g.reads {
             self.reads.insert(r.as_ref());
         }
-        for (n, by) in [(&mut self.runs, g.runs), (&mut self.model_calls, g.model_calls), (&mut self.searches[0], g.searches)] {
+        for (n, by) in [(&mut self.runs, g.runs), (&mut self.model_calls, g.model_calls), (&mut self.searches, g.searches)] {
             bump(n, by);
         }
-        for (n, by) in [(&mut self.web_searches[0], g.web_searches), (&mut self.pages[0], g.pages), (&mut self.skills[0], g.skills)] {
+        for (n, by) in [(&mut self.web_searches, g.web_searches), (&mut self.pages, g.pages), (&mut self.skills, g.skills)] {
             bump(n, by);
         }
         for tool in &g.tools {
@@ -308,7 +302,8 @@ struct LogFailures {
 }
 
 impl LogFailures {
-    fn record(&mut self, tool: &crate::turns::ToolRef<'_>, summary: &opencode_kit::model::ToolSummary, failed: bool) {
+    fn record(&mut self, tool: &crate::turns::ToolRef<'_>, summary: &opencode_kit::model::ToolSummary) {
+        let failed = rules::failed_summary(tool.name, tool.status, summary);
         if tool.name != "qa_write" {
             self.steps += usize::from(failed);
             return;
@@ -333,6 +328,20 @@ impl LogFailures {
             .chain(steps.map(|text| clause("log-failed", Some(self.steps), text)))
             .collect()
     }
+}
+
+/// The clause that a call counts in and the words for one or more that failed: "1 failed page".
+/// Commands and other tools have none, because they ran all the same.
+fn failed_as(name: &str) -> Option<(&'static str, [&'static str; 2])> {
+    Some(match name {
+        "read" => ("read", ["read", "reads"]),
+        "glob" | "grep" | "list" | "codemode_search" => ("search", ["search", "searches"]),
+        "websearch" => ("web-search", ["web search", "web searches"]),
+        "webfetch" => ("page", ["page", "pages"]),
+        "skill" => ("skill", ["skill", "skills"]),
+        "edit" | "write" | "patch" => ("edit", ["edit", "edits"]),
+        _ => return None,
+    })
 }
 
 /// Adds `by` to count `n`, saturating at `u32::MAX`.
@@ -388,6 +397,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
     let mut non_fallback_calls = false;
+    let mut failed: FxHashMap<&str, (usize, [&str; 2])> = FxHashMap::default();
     let mut log_failures = LogFailures::default();
     let mut progress = None;
     // Each is kept once. The same words can be about other files, so the details count too.
@@ -419,13 +429,17 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             warnings.push(warning);
         }
         progress = crate::tools::progress(t.status, true, sum).or(progress);
-        let failed = rules::failed_summary(t.name, t.status, sum);
-        if t.name.starts_with("qa_") {
+        if let Some((id, words)) = failed_as(rule.name).filter(|_| rules::failed_summary(t.name, t.status, sum)) {
+            failed.entry(id).or_insert((0, words)).0 += 1;
+            if rule.mode != Mode::Edit {
+                counts.set_flag(Counts::FLAG_EXPLORE);
+            }
+        } else if t.name.starts_with("qa_") {
             counts.set_flag(Counts::FLAG_TOOL);
             counts.use_tool("Q&A log", false);
-            log_failures.record(&t, sum, failed);
+            log_failures.record(&t, sum);
         } else {
-            counts.record_summary(t.name, sum, rule, failed, script_steps);
+            counts.record_summary(t.name, sum, rule, script_steps);
         }
     }
     let (buckets, _) = events::summarize_shells(work);
@@ -449,7 +463,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     }
     // Counting a script's steps, an edit step leads only once its files have landed
     // (`packages/session-ui/src/timeline-next/tools/activity-label.ts:53-59`).
-    let edits = |m: Mode| m == Mode::Edit && (!counts.files.is_empty() || counts.failed_edits > 0);
+    let edits = |m: Mode| m == Mode::Edit && (!counts.files.is_empty() || failed.contains_key("edit"));
     let Some(mode) = PRIORITY.into_iter().find(|&m| edits(m) || (!(m == Mode::Edit && script_steps) && counts.has_mode(m))) else {
         let first = buckets.first()?;
         let main = plural!("ui.timeline.event.shells", first.count);
@@ -466,29 +480,22 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         });
     };
     let files = &counts.files;
-    let failed = |n: usize, one: &str, many: &str| format!("{n} failed {}", if n == 1 { one } else { many });
-    let failed_edits = counts.failed_edits as usize;
-    let failed_edits = (failed_edits > 0).then(|| clause("failed-edit", Some(failed_edits), failed(failed_edits, "edit", "edits")));
+    let failed_clause = |id: &str| {
+        failed.get(id).map(|&(n, [one, many])| clause(format!("failed-{id}"), Some(n), format!("{n} failed {}", if n == 1 { one } else { many })))
+    };
     // Reads count as files where exploring names the group, and as reads beside other work.
     let explore = |main: bool| -> Vec<Clause> {
         let n = counts.reads.len();
-        let [searches, web_searches, pages, skills] = [counts.searches, counts.web_searches, counts.pages, counts.skills].map(|n| n.map(|n| n as usize));
-        let failed_reads = counts.failed_reads as usize;
+        let [searches, web_searches, pages, skills] = [counts.searches, counts.web_searches, counts.pages, counts.skills].map(|n| n as usize);
         [
             ("read", n, if main { plural!("ui.timeline.activity.files", n) } else { plural!("ui.timeline.activity.reads", n) }),
-            ("failed-read", failed_reads, failed(failed_reads, "read", "reads")),
-            ("search", searches[0], plural!("ui.timeline.activity.searches", searches[0])),
-            ("failed-search", searches[1], failed(searches[1], "search", "searches")),
-            ("web-search", web_searches[0], plural!("ui.timeline.activity.webSearches", web_searches[0])),
-            ("failed-web-search", web_searches[1], failed(web_searches[1], "web search", "web searches")),
-            ("page", pages[0], plural!("ui.timeline.activity.pages", pages[0])),
-            ("failed-page", pages[1], failed(pages[1], "page", "pages")),
-            ("skill", skills[0], plural!("ui.timeline.activity.skills", skills[0])),
-            ("failed-skill", skills[1], failed(skills[1], "skill", "skills")),
+            ("search", searches, plural!("ui.timeline.activity.searches", searches)),
+            ("web-search", web_searches, plural!("ui.timeline.activity.webSearches", web_searches)),
+            ("page", pages, plural!("ui.timeline.activity.pages", pages)),
+            ("skill", skills, plural!("ui.timeline.activity.skills", skills)),
         ]
         .into_iter()
-        .filter(|&(_, n, _)| n > 0)
-        .map(|(id, n, text)| clause(id, Some(n), text))
+        .flat_map(|(id, n, text)| (n > 0).then(|| clause(id, Some(n), text)).into_iter().chain(failed_clause(id)))
         .chain(progress.clone().map(|text| clause("search-progress", None, text)))
         .collect()
     };
@@ -508,27 +515,25 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let others_of = |m: Mode| -> Vec<Clause> {
         match m {
             Mode::Explore => explore(false),
-            Mode::Edit => (!files.is_empty())
-                .then(|| clause("edit", Some(files.len()), plural!("ui.timeline.activity.editedFiles", files.len())))
-                .into_iter()
-                .chain(failed_edits.clone())
-                .collect(),
+            Mode::Edit if !files.is_empty() => vec![clause("edit", Some(files.len()), plural!("ui.timeline.activity.editedFiles", files.len()))],
+            Mode::Edit => Vec::new(),
             Mode::Run => commands.clone(),
             Mode::Tool => used.clone(),
         }
     };
     // Up to two edited files are named, more are counted.
     let edit_clauses = || -> Vec<Clause> {
-        let named = files.iter().map(|p| {
-            let name = crate::tools::file_name(p).to_owned();
-            clause(format!("edit-file-{name}"), None, name)
-        });
-        let edited = if files.len() > 2 {
-            vec![clause("edit", Some(files.len()), plural!("ui.timeline.activity.files", files.len()))]
-        } else {
-            named.collect()
-        };
-        edited.into_iter().chain(failed_edits.clone()).collect()
+        if files.len() > 2 {
+            return std::iter::once(clause("edit", Some(files.len()), plural!("ui.timeline.activity.files", files.len()))).chain(failed_clause("edit")).collect();
+        }
+        files
+            .iter()
+            .map(|p| {
+                let name = crate::tools::file_name(p).to_owned();
+                clause(format!("edit-file-{name}"), None, name)
+            })
+            .chain(failed_clause("edit"))
+            .collect()
     };
     let main_clauses: Vec<Clause> = match mode {
         Mode::Edit => edit_clauses(),
@@ -573,7 +578,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         cars.push(car("warning", "", Vec::new(), vec![warned]));
     }
     if edits(Mode::Edit) {
-        cars.push(car("edit", mode_verb(Mode::Edit), Vec::new(), edit_clauses()));
+        cars.push(car("edit", if files.is_empty() { "" } else { mode_verb(Mode::Edit) }, Vec::new(), edit_clauses()));
     }
     if !commands.is_empty() {
         cars.push(car("run", mode_verb(Mode::Run), Vec::new(), commands.clone()));
