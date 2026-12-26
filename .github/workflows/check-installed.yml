@@ -12,7 +12,6 @@ on:
       - packages/desktop/apps/office-engine/**
       - packages/desktop/crates/office-*/**
       - script/owner-test/**
-      - .github/actions/engines-key/**
       - .github/workflows/check-installed.yml
 
 permissions:
@@ -36,16 +35,8 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bash script/owner-test/linux.sh setup
       - run: sudo apt-get install -y --no-install-recommends ripgrep
-      - uses: ./.github/actions/engines-key
-        id: engines
-      # Builds on dev save these. A pull request that changes an engine builds the Office engine itself.
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/engines
-          key: engines-linux-x64-${{ steps.engines.outputs.key }}
       - name: Build the service and run it
         env:
-          OD_ENGINES: ${{ runner.temp }}/engines
           OD_OUTPUT: ${{ runner.temp }}/app
           OD_TARGET: linux-x64
         run: |
