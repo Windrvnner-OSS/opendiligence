@@ -701,10 +701,7 @@ export const Plugin = {
                   // the stat checks and the rename remain. Access can be withdrawn during the slow
                   // steps, so check it right before the copy as well.
                   const result = yield* Effect.gen(function* () {
-                    // A power cut must not leave a replaced log without its record, which may not be on the disk yet.
-                    yield* db.run("PRAGMA wal_checkpoint(FULL)")
-                    const copy = yield* Effect.gen(function* () {
-                      if (target.create) return
+                    if (!target.create) {
                       const original = yield* attempt(() => WorkbookFiles.verifyPin(scope, target))
                       yield* recorded
                       const folder = yield* attempt(() => WorkbookFiles.archiveFolder(target))
@@ -717,8 +714,8 @@ export const Plugin = {
                         )
                         yield* committed({ projectID: scope.projectId })
                       }
-                      return yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
-                    })
+                      yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
+                    }
                     return yield* Effect.acquireUseRelease(
                       attempt(() => WorkbookFiles.settle(scope, pins, prepared)),
                       () =>
@@ -726,7 +723,7 @@ export const Plugin = {
                           () =>
                             Effect.gen(function* () {
                               yield* recorded
-                              yield* attempt(() => WorkbookFiles.confirm(scope, pins, prepared, copy))
+                              yield* attempt(() => WorkbookFiles.confirm(scope, pins, prepared))
                               started = true
                               yield* attempt(() => WorkbookFiles.replace(target, prepared))
                               replaced = true
