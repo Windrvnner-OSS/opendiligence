@@ -842,6 +842,9 @@ it.live("deletes a removed deal's text when the database refuses, or fails", () 
         const release = yield* Effect.promise(() => keepDatabase(savedFile(data)))
         const exit = yield* store.remove("atlas").pipe(Effect.exit)
         yield* Effect.promise(release)
+        // Once the file can be opened again, text is saved again without a restart.
+        yield* saveMarker(store)
+        expect((yield* store.get("/atlas.pdf", ["1"]))?.values.equals(marker)).toBe(true)
         return exit
       }),
     )
