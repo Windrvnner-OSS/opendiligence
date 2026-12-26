@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use opencode_i18n::date::{self, Moment, Style, Unit, Width};
 use opencode_i18n::{list, t};
-use opencode_kit::model::{AutomationInfo, AutomationOutcome, AutomationProblem, AutomationStatus, AutomationTrigger};
+use opencode_kit::model::{AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTrigger};
 
 /// Fallback reference instant (2026-01-01T00:00:00Z) when a record has no timestamp yet.
 const FALLBACK_REF_MS: i64 = 1_767_225_600_000;
@@ -642,14 +642,6 @@ pub fn status_label(row: &AutomationInfo) -> &'static str {
         (AutomationStatus::Active, _) => t!("automations.status.active"),
         (AutomationStatus::Paused, _) => t!("automations.status.paused"),
         (AutomationStatus::Done, _) => t!("automations.status.done"),
-    }
-}
-
-/// What keeps the automation from running now, in a word or two.
-pub fn problem_note(problem: AutomationProblem) -> &'static str {
-    match problem {
-        AutomationProblem::ChatDeleted => "Chat deleted",
-        AutomationProblem::FolderUnavailable => "Folder not available",
     }
 }
 

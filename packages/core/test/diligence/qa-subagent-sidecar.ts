@@ -28,10 +28,9 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { and, eq } from "drizzle-orm"
-import { Context, Deferred, Effect, Exit, Latch, Layer, Schedule, Schema, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Schedule, Schema, Scope, Stream } from "effect"
 import { languageModel } from "../../../ai/test/lib/model"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
@@ -72,23 +71,6 @@ const models = Layer.succeed(
       ),
   }),
 )
-
-// Stands in for a share that doesn't answer until `answered` opens.
-const silent = { folder: "", looks: 0, answered: Latch.makeUnsafe() }
-const shares = Layer.effect(
-  FSUtil.Service,
-  Effect.map(FSUtil.Service, (files) =>
-    FSUtil.Service.of({
-      ...files,
-      realPath: (target) =>
-        Effect.suspend(() => {
-          if (target !== silent.folder) return files.realPath(target)
-          silent.looks++
-          return silent.answered.await.pipe(Effect.andThen(files.realPath(target)))
-        }),
-    }),
-  ),
-).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
 
 type Step = Effect.Effect<TestLLM.Response>
 
@@ -131,7 +113,6 @@ const deal = Effect.gen(function* () {
       AppNodeBuilder.build(nodes, [
         Database.node.replace(Layer.succeedContext(database)),
         Global.node.replace(Layer.succeedContext(global)),
-        FSUtil.node.replace(shares),
         offlineModels,
         LayerNodePlatform.aiClient.replace(Layer.succeedContext(ai as Context.Context<AI.Service>)),
         SessionRunnerModel.node.replace(models),
@@ -805,48 +786,6 @@ it.live("a scheduled run whose reply fails shows as failed until the next run", 
     yield* room.automations.runNow(automation.id)
     yield* room.settled(2)
     expect(yield* room.automations.get(automation.id)).toMatchObject({ status: "active", lastOutcome: "fired" })
-  }),
-)
-
-it.live("a run whose folder or chat went away says so, and works again once the folder is back", () =>
-  Effect.gen(function* () {
-    const room = yield* deal
-    const automation = yield* schedule(room)
-    const folder = path.dirname(path.dirname(room.workbook))
-    yield* Effect.promise(() => fs.promises.rename(folder, folder + "-away"))
-    // The folder's services are still loaded.
-    yield* room.automations.runNow(automation.id)
-    expect(yield* room.automations.list()).toMatchObject([
-      {
-        status: "active",
-        problem: "folder-unavailable",
-        runCount: 0,
-        lastOutcome: "failed",
-        lastOutput: `This folder can't be found: ${folder}`,
-      },
-    ])
-    // A share that dropped can fail with other errors too, here a link that leads to itself.
-    yield* Effect.promise(() => fs.promises.symlink(folder, folder))
-    yield* room.automations.runNow(automation.id)
-    expect(yield* room.automations.list()).toMatchObject([
-      { status: "active", problem: "folder-unavailable", lastOutput: `This folder can't be opened: ${folder}` },
-    ])
-    yield* Effect.promise(() => fs.promises.unlink(folder))
-    // Or never answer. Looking again must not add to the looks that already wait.
-    silent.folder = folder
-    yield* room.automations.runNow(automation.id)
-    expect(yield* room.automations.list().pipe(Effect.timeout("10 seconds"))).toMatchObject([
-      { status: "active", problem: "folder-unavailable", lastOutput: `This folder can't be opened: ${folder}` },
-    ])
-    expect(silent.looks).toBe(1)
-    yield* Effect.promise(() => fs.promises.rename(folder + "-away", folder))
-    yield* silent.answered.open
-    yield* room.automations.runNow(automation.id)
-    yield* room.settled(1)
-    expect(yield* room.automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
-    expect((yield* room.automations.get(automation.id)).problem).toBeUndefined()
-    yield* room.sessions.remove(room.sessionID)
-    expect(yield* room.automations.get(automation.id)).toMatchObject({ status: "active", problem: "chat-deleted" })
   }),
 )
 

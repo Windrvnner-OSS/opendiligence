@@ -14,7 +14,6 @@ import {
   DateTime,
   Deferred,
   Effect,
-  Exit,
   Fiber,
   FiberHandle,
   FiberMap,
@@ -162,8 +161,6 @@ const MIN_CODE_INTERVAL = 15_000
 const MAX_SLEEP = 30_000
 const LEADER_KEY = "automation:leader"
 const LEADER_TTL = 2 * MAX_SLEEP
-/** How long a folder may take to answer before it counts as unavailable, as in SameDeal. */
-const FOLDER_TIMEOUT = "2 seconds"
 /** How long a due automation waits before reading config again while automations are disabled there. */
 const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
@@ -277,16 +274,6 @@ const sameTrigger = (next: Trigger, previous: Trigger) => {
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
-/** A folder that is missing or refused, such as a network drive that isn't connected. */
-const folderUnavailable = (error: unknown): error is FileSystem.OpenError =>
-  error instanceof FileSystem.DirectoryNotFoundError || error instanceof FileSystem.DirectoryAccessDeniedError
-
-const failureReason = (error: unknown) => {
-  if (error instanceof FileSystem.DirectoryNotFoundError) return `This folder can't be found: ${error.directory}`
-  if (error instanceof FileSystem.DirectoryAccessDeniedError) return `This folder can't be opened: ${error.directory}`
-  return error instanceof Error ? error.message : String(error)
-}
-
 const toInfo = (record: Record, running: boolean): Info => ({
   id: record.id,
   name: record.name,
@@ -298,7 +285,7 @@ const toInfo = (record: Record, running: boolean): Info => ({
   action: record.action,
   expires: optionalTime(record.expiresAt),
   status: AutomationLifecycle.status(record.schedule),
-  nextDueAt: optionalTime(AutomationLifecycle.nextRun(record.schedule)),
+  nextDueAt: optionalTime(AutomationLifecycle.nextDue(record.schedule)),
   runCount: record.history.runCount,
   lastRunAt: optionalTime(record.history.lastRunAt),
   lastOutcome: record.history.lastOutcome,
@@ -346,60 +333,21 @@ const layer = Layer.effect(
       )
     const info = (record: Record) => toInfo(record, inflight.has(record.id))
 
-    // A share that never answers holds one thread, however often its folder is looked for.
-    const looks = new Map<string, Promise<Exit.Exit<unknown, FileSystem.OpenError>>>()
-
-    /**
-     * Fails unless the folder can be opened now. Its Location may still be loaded from before it went away, and a
-     * share that dropped can fail with any error or never answer. Only the installed app looks.
-     */
-    const openFolder = (folder: string) =>
-      Effect.suspend(() => {
-        if (!Installation.desktop) return Effect.void
-        const directory = AbsolutePath.make(folder)
-        const look =
-          looks.get(directory) ??
-          Effect.runPromiseExit(FileSystem.openDirectory(fs, directory)).finally(() => looks.delete(directory))
-        looks.set(directory, look)
-        return Effect.promise(() => look).pipe(
-          Effect.flatten,
-          Effect.timeout(FOLDER_TIMEOUT),
-          Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-            const error = Cause.squash(cause)
-            return Effect.fail(
-              folderUnavailable(error) ? error : new FileSystem.DirectoryAccessDeniedError({ directory, cause: error }),
-            )
-          }),
-          Effect.asVoid,
-        )
-      })
-
-    /** What keeps an automation from running now, before its next run finds out. */
-    const problem = Effect.fnUntraced(function* (record: Record) {
-      if (record.schedule.lifecycle._tag === "Done") return undefined
-      const chat = (record.action.type === "prompt" ? record.action.to.session : undefined) ?? record.sessionID
-      if (chat !== undefined && !(yield* existing(chat))) return "chat-deleted" as const
-      const open = yield* Effect.isSuccess(openFolder(record.directory))
-      return open ? undefined : ("folder-unavailable" as const)
-    })
-
     /**
      * A prompt run is recorded as fired once its message is in the chat. In the installed app the Automations page also
      * has to show when the reply to it failed, which the chat's next idle marker records.
      */
     const withReply = Effect.fnUntraced(function* (record: Record) {
-      if (!Installation.desktop) return info(record)
-      const shown = { ...info(record), problem: yield* problem(record) }
       const { lastOutcome, lastMessageID } = record.history
-      if (!lastMessageID || (lastOutcome !== "fired" && lastOutcome !== "late")) return shown
+      if (!Installation.desktop || !lastMessageID || (lastOutcome !== "fired" && lastOutcome !== "late"))
+        return info(record)
       const message = yield* db
         .select({ sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
         .from(SessionMessageTable)
         .where(eq(SessionMessageTable.id, lastMessageID))
         .get()
         .pipe(Effect.orDie)
-      if (!message) return shown
+      if (!message) return info(record)
       const row = yield* db
         .select()
         .from(SessionMessageTable)
@@ -414,8 +362,8 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       const idle = row && (yield* SessionHistory.decodeMessageRow(row).pipe(Effect.orElseSucceed(() => undefined)))
-      if (idle?.type !== "idle" || idle.outcome !== "failed") return shown
-      return { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+      if (idle?.type !== "idle" || idle.outcome !== "failed") return info(record)
+      return { ...info(record), lastOutcome: "failed" as const, lastOutput: idle.error?.message }
     })
 
     /**
@@ -482,16 +430,7 @@ const layer = Layer.effect(
     const inDirectory =
       (directory: string) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        openFolder(directory).pipe(
-          // A defect, as when the Location is loaded.
-          Effect.catchTag("FileSystem.DirectoryAccessDeniedError", (error) => Effect.die(error)),
-          Effect.andThen(
-            Effect.provide(
-              effect,
-              locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })),
-            ),
-          ),
-        )
+        Effect.provide(effect, locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })))
 
     // Config is per location, so an automation follows the config of the directory it runs in.
     const settings = (directory: string) =>
@@ -504,12 +443,11 @@ const layer = Layer.effect(
         }
       }).pipe(inDirectory(directory))
 
-    // An automation whose folder can't be opened stays manageable, so it can be inspected and deleted, and doesn't
-    // stop the others.
+    // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
     const visible = (directory: string) =>
       settings(directory).pipe(
         Effect.map((value) => value.enabled),
-        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(true))),
+        Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
       )
 
     /** No code path writes a row that doesn't decode, so one that doesn't is a defect. */
@@ -609,7 +547,7 @@ const layer = Layer.effect(
         .synthetic({
           sessionID: paused.sessionID,
           text: pauseNotice(paused, reason),
-          description: `Automation "${paused.name}" paused${reason ? `: ${reason}` : ""}`,
+          description: `Automation "${paused.name}" paused`,
           metadata: { automation: { id: paused.id, name: paused.name } },
         })
         .pipe(
@@ -787,7 +725,6 @@ const layer = Layer.effect(
       function* (record: Record, run: Run, now: number, event?: AutomationEvent.Message) {
         const action = record.action
         if (action.type === "shell") return yield* runShell(record, run, action, now)
-        yield* openFolder(record.directory)
         const number = run.runCount + 1
         const dueAt = run.due ?? now
         const late = now - dueAt >= AutomationLifecycle.LATE_AFTER
@@ -1000,10 +937,9 @@ const layer = Layer.effect(
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
           const error = Cause.squash(cause)
-          // A prompt that wasn't sent is tried again, for a network drive that comes back. Trying again after code ran
-          // would repeat what it did.
-          if (folderUnavailable(error) && record.action.type !== "prompt")
-            return pauseWith(record.id, run.runCount, now, failureReason(error))
+          // The folder (e.g. a removed worktree) is gone; pause rather than retrying every 5 minutes.
+          if (error instanceof FileSystem.DirectoryNotFoundError)
+            return pauseWith(record.id, run.runCount, now, `Directory no longer exists: ${error.directory}`)
           // Back off rather than retrying a failing run on every tick.
           return Effect.logWarning("automation failed to run", { automationID: record.id, cause }).pipe(
             Effect.andThen(
@@ -1012,7 +948,7 @@ const layer = Layer.effect(
                   current,
                   run.runCount,
                   now + FAILED_RETRY,
-                  { lastOutcome: "failed", lastOutput: failureReason(error) },
+                  { lastOutcome: "failed", lastOutput: error instanceof Error ? error.message : String(error) },
                   now,
                 ),
               ),
@@ -1107,7 +1043,7 @@ const layer = Layer.effect(
       )
 
     // A process whose config turns automations off for every active directory never takes the lease, so another
-    // process sharing the database can run them. A directory that can't be opened counts as enabled: the leader handles it.
+    // process sharing the database can run them. A missing directory counts as enabled: the leader pauses it.
     const hasEnabledRows = Effect.gen(function* () {
       const rows = yield* db
         .selectDistinct({ directory: AutomationTable.directory })
@@ -1116,7 +1052,11 @@ const layer = Layer.effect(
         .all()
         .pipe(Effect.orDie)
       for (const row of rows) {
-        if (yield* visible(row.directory)) return true
+        const enabled = yield* settings(row.directory).pipe(
+          Effect.map((config) => config.enabled),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        )
+        if (enabled) return true
       }
       return false
     })
@@ -1255,7 +1195,7 @@ const layer = Layer.effect(
               }
               yield* runAction(current, run, at, update).pipe(
                 Effect.catchIf(
-                  (error) => !folderUnavailable(error),
+                  (error) => !(error instanceof FileSystem.DirectoryNotFoundError),
                   (error) =>
                     settle(current, run, {
                       ended: at,
@@ -1305,20 +1245,13 @@ const layer = Layer.effect(
             : Effect.gen(function* () {
                 const reason = Cause.squash(cause)
                 const record = yield* find(id)
-                const now = yield* Clock.currentTimeMillis
-                if (record.schedule.lifecycle._tag !== "Active") return
-                // An event replayed after its code ran would repeat what the code did.
-                if (folderUnavailable(reason) && record.action.type === "prompt")
-                  return yield* apply(id, (current) =>
-                    AutomationLifecycle.defer(
-                      current,
-                      record.history.runCount,
-                      now + FAILED_RETRY,
-                      { lastOutcome: "failed", lastOutput: failureReason(reason) },
-                      now,
-                    ),
+                if (record.schedule.lifecycle._tag === "Active")
+                  yield* pauseWith(
+                    id,
+                    record.history.runCount,
+                    yield* Clock.currentTimeMillis,
+                    (reason instanceof Error ? reason.message : String(reason)).slice(0, 1024),
                   )
-                yield* pauseWith(id, record.history.runCount, now, failureReason(reason).slice(0, 1024))
               }),
         ),
         Effect.catchTag("Automation.NotFoundError", () => Effect.void),
@@ -1350,8 +1283,12 @@ const layer = Layer.effect(
         // An open watch whose directory turned automations off closes now, not on its next event. Its directory is
         // already loaded, so reading its config is cheap.
         if (yield* FiberMap.has(watches, record.id)) {
-          // A directory that can't be opened is left to the watch.
-          if (yield* visible(record.directory)) continue
+          // A missing directory is left to the watch, which pauses on it.
+          const enabled = yield* settings(record.directory).pipe(
+            Effect.map((config) => config.enabled),
+            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+          )
+          if (enabled) continue
           yield* FiberMap.remove(watches, record.id)
           yield* disableWatch(record, now)
           continue
@@ -1761,13 +1698,9 @@ const layer = Layer.effect(
           (row) => directory === undefined || row.project_id === owner || row.directory === directory,
         )
         const shown = new Set(
-          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item), {
-            concurrency: "unbounded",
-          }),
+          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return yield* Effect.forEach(yield* readable(matching.filter((row) => shown.has(row.directory))), withReply, {
-          concurrency: "unbounded",
-        })
+        return yield* Effect.forEach(yield* readable(matching.filter((row) => shown.has(row.directory))), withReply)
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
         return yield* withReply(yield* findVisible(id, options?.projectID))
@@ -1800,8 +1733,8 @@ const layer = Layer.effect(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
             const error = Cause.squash(cause)
-            if (folderUnavailable(error) && record.action.type !== "prompt")
-              return pauseWith(id, run.runCount, now, failureReason(error))
+            if (error instanceof FileSystem.DirectoryNotFoundError)
+              return pauseWith(id, run.runCount, now, `Directory no longer exists: ${error.directory}`)
             return apply(id, (current) =>
               current.schedule.lifecycle._tag === "Active"
                 ? AutomationLifecycle.note(
@@ -1809,7 +1742,7 @@ const layer = Layer.effect(
                     run.runCount,
                     {
                       lastOutcome: "failed",
-                      lastOutput: AutomationCode.boundedOutput(failureReason(error)),
+                      lastOutput: AutomationCode.boundedOutput(error instanceof Error ? error.message : String(error)),
                     },
                     now,
                   )
