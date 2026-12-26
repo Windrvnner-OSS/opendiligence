@@ -56,6 +56,30 @@ def is_macho(path):
         return stream.read(4) in MACHO
 
 
+def verify_backend(backend):
+    expected = {
+        "--version": f"OpenDiligence {os.environ['OPENCODE_VERSION']} {sys.platform}-{ARCH}",
+        "--office-sha256": os.environ["OPENDILIGENCE_OFFICE_SHA256"],
+        "--workbook-sha256": os.environ["OPENDILIGENCE_WORKBOOK_SHA256"],
+    }
+    failures = []
+    for option, value in expected.items():
+        probe = subprocess.run([backend, option], capture_output=True, timeout=30)
+        actual = probe.stdout.strip()
+        if probe.returncode or actual != value.encode():
+            # Report the distinction between skipped entry, absent pin and wrong digest
+            # without logging untrusted child output.
+            kind = "empty" if not probe.stdout else "blank" if not actual else "unexpected"
+            failures.append(f"{option} exit={probe.returncode} {kind} output ({len(probe.stdout)} bytes)")
+        else:
+            print(f"Verified backend {option} {value}", flush=True)
+    forbidden = subprocess.run([backend, "run"], capture_output=True, timeout=30)
+    if forbidden.returncode != 1 or forbidden.stdout:
+        failures.append(f"unsupported command exit={forbidden.returncode}, stdout={len(forbidden.stdout)} bytes")
+    if failures:
+        raise ValueError("Backend identity checks failed: " + ", ".join(failures))
+
+
 def verify_host(sha):
     target = f"{OS}-{ARCH}"
     machines = {"arm64": ("arm64", "aarch64"), "x64": ("amd64", "x86_64")}
@@ -145,6 +169,7 @@ def build_service(work, sha):
 
 def build(work, dest, sha):
     engines, backend = build_service(work, sha)
+    verify_backend(backend)
     os.environ["OPENCODE_RUNE_CLI_BIN"] = str(backend)
     renderer("browser", work, engines)
     if MAC:
