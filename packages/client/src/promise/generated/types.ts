@@ -483,6 +483,8 @@ export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
+export type AutomationProblem = "chat-deleted" | "folder-unavailable"
+
 export type ArtifactCapability =
   | "static"
   | "spa"
@@ -1131,7 +1133,10 @@ export type McpResourceContent = { server: string; uri: string; contents: Array<
 export type ProjectSavedSelection = {
   folders: Array<string>
   files: Array<string>
-  experimental?: { qa: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string } }
+  experimental?: {
+    qa?: Array<{ file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }>
+    web?: boolean
+  }
   revision: string
 }
 
@@ -2350,6 +2355,15 @@ export type ConfigUpdated = {
   data: {}
 }
 
+export type InstructionDiscoveryUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "instruction-discovery.updated"
+  location?: LocationRef
+  data: {}
+}
+
 export type SkillUpdated = {
   id: EventID
   created: number
@@ -2735,6 +2749,19 @@ export type Project = {
   selection?: ProjectSavedSelection
   time: ProjectTime
   sandboxes: Array<string>
+}
+
+export type ProjectUpdateResult = {
+  id: ProjectID
+  canonical: AbsolutePath
+  vcs?: ProjectVcs
+  name?: string
+  icon?: ProjectIcon
+  commands?: ProjectCommands
+  selection?: ProjectSavedSelection
+  time: ProjectTime
+  sandboxes: Array<string>
+  experimental?: { notice: string }
 }
 
 export type ProjectUpdated = {
@@ -3240,6 +3267,7 @@ export type ConfigEntry =
           no_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
+          own_mcp?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -3269,7 +3297,7 @@ export type ConfigEntry =
         }
       }
     }
-  | { type: "directory"; path: AbsolutePath }
+  | { type: "directory"; path: AbsolutePath; experimental?: { problems?: Array<string>; instructions?: Array<string> } }
 
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
@@ -3419,6 +3447,7 @@ export type AutomationInfo = {
   lastOutput?: string
   timeout?: AutomationDuration
   running?: boolean
+  problem?: AutomationProblem
   state?: JsonValue
   time: { created: number; updated: number }
 }
@@ -3676,6 +3705,7 @@ export type V2Event =
   | WorktreeResolved
   | CommandUpdated
   | ConfigUpdated
+  | InstructionDiscoveryUpdated
   | SkillUpdated
   | PtyCreated
   | PtyUpdated
@@ -4701,7 +4731,7 @@ export type ExperimentalSessionCitationInput = {
 }
 
 export type ExperimentalSessionCitationOutput = {
-  status: "available" | "stale" | "unavailable"
+  status: "available" | "stale" | "unreadable" | "unavailable"
   directory?: string
   visibility?: "hidden" | "unknown"
   version?: string
@@ -4710,7 +4740,20 @@ export type ExperimentalSessionCitationOutput = {
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
 
 export type ExperimentalSessionRestoreWorkbookOutput = {
-  status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+  status:
+    | "restored"
+    | "changed"
+    | "locked"
+    | "stale"
+    | "readonly"
+    | "full"
+    | "missing"
+    | "archive-missing"
+    | "archive-changed"
+    | "backup"
+    | "unchanged"
+    | "unavailable"
+    | "uncertain"
 }
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
@@ -5177,7 +5220,7 @@ export type ProjectUpdateInput = {
         readonly folders: ReadonlyArray<string>
         readonly files: ReadonlyArray<string>
         readonly experimental?: {
-          readonly qa?: {
+          readonly qa?: ReadonlyArray<{
             readonly file: string
             readonly sheet: string
             readonly create: boolean
@@ -5193,7 +5236,8 @@ export type ProjectUpdateInput = {
               readonly answer: string | null
               readonly reference: string | null
             }
-          } | null
+          }>
+          readonly web?: boolean
         }
       }
     | undefined
@@ -5203,7 +5247,7 @@ export type ProjectUpdateInput = {
   readonly commands?: { readonly start?: string } | undefined
 }
 
-export type ProjectUpdateOutput = Project
+export type ProjectUpdateOutput = ProjectUpdateResult
 
 export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
 
@@ -5442,6 +5486,7 @@ export type EventSubscribeInput = {
         | "worktree.resolved"
         | "command.updated"
         | "config.updated"
+        | "instruction-discovery.updated"
         | "skill.updated"
         | "pty.created"
         | "pty.updated"

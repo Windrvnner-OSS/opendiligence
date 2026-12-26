@@ -317,7 +317,7 @@ test("a firm that the log spells differently is only matched after the banker sa
   expect(compare(signed, [replies[0]!])).toMatchObject({ asked: [[firm("stonepeakpartners"), "stonepeak", "none"]] })
   // A hidden row doesn't stop the question.
   const [visible] = Replies.prepare({ working: log(working), returned: copy(replies, { hide: [3] }) }).questions
-  expect(visible!.text).toContain("“Stonepeak Partners”")
+  expect(visible!.text).toContain("“\\[hidden row 3\\] Stonepeak Partners”")
   const [blackstone, group] = ["Blackstone Group", "The Blackstone Group"]
   const added = [
     { Question: lease, Firm: blackstone! },
@@ -354,10 +354,9 @@ test("a firm that the log spells differently is only matched after the banker sa
   expect(
     compare([working[0]!], [answer({ Question: "Please provide the customer list.", Firm: "Apollo" }, "One.")]),
   ).toMatchObject({ asked: [], left: ["the log has no question with these words"] })
-  // A hidden name isn't shown.
+  // A hidden name is shown with where it is hidden.
   const secret = Replies.prepare({ working: log(working), returned: copy(replies, { hide: ["Firm"] }) })
-  expect(secret.questions[0]!.text).toStartWith("The returned copy has questions from a firm in a hidden cell ")
-  expect(JSON.stringify(secret).toLowerCase()).not.toContain("partners")
+  expect(secret.questions[0]!.text).toMatch(/^The returned copy has questions from “\\\[hidden column \w\\\] /)
 })
 
 test("numbers that added or sorted rows changed don't stop a reply", () => {
@@ -579,7 +578,8 @@ test("a reply is written with its date, and its line shows what the copy says di
     ])
   const concealed = copy([{ ...theirs, Replied: "2026-12-18" }], { hide: ["Replied"] })
   expect(Replies.prepare({ working: log([row]), returned: concealed }).changes).toMatchObject([
-    { cell: "H3", source: expect.stringContaining("date in a hidden column left out") },
+    { cell: "H3", source: expect.stringContaining("Return!H3 · ") },
+    { cell: "I3", value: { date: "2026-12-18" }, source: expect.stringContaining("Return!I3 (hidden column I) · ") },
   ])
   // The log has the reply already, but not its date.
   const { changes: dated } = prepare({ Replied: "2026-12-18" }, {}, { ...row, Answer: "Uploaded." })
@@ -611,7 +611,9 @@ test("a reply is written with its date, and its line shows what the copy says di
   expect(left(row, { merged: [["G3", "H3"]] })).toBe(place + "H3 is merged or a formula")
   // An area in one row is like a single cell.
   expect(prepare({}, { merged: [["H3", "K3"]] }).changes.map(({ cell }) => cell)).toEqual(["H3"])
-  expect(left(row, { cells: { ...sheet([row]).cells, H3: null } })).toBe(place + "H3 is merged or a formula")
+  expect(left(row, { cells: { ...sheet([row]).cells, H3: null } })).toBe(
+    place + "H3 holds a value that can't be read, such as #REF!",
+  )
   const headings = Object.values(chosen).filter((name) => name !== "Answer")
   const plain = Workbook.log([sheet([row], { headings })], "Q&A", { ...chosen, answer: null })
   expect(() => Replies.prepare({ working: plain, returned: copy([theirs]) })).toThrow("This log has no Answer column")
@@ -906,7 +908,7 @@ test("any other column of the log can tell two questions apart", () => {
   expect(low.changes[0]!.source).toEndWith('Priority: High · theirs: "Low"')
 })
 
-test("hidden cells are compared and counted, but never shown", () => {
+test("hidden cells are compared, copied and shown, always with where they are hidden", () => {
   const [north, south] = ["North", "South"].map((Reference) => ({ Question: lease, Reference }))
   const replies = [answer(south!, "For South."), answer(north!, "For North."), answer(others[0]!, "Secret reply.")]
   const run = (own: Options, theirs: Options, rows: Row[] = [north!, south!, others[0]!]) => {
@@ -925,14 +927,15 @@ test("hidden cells are compared and counted, but never shown", () => {
     "Hidden cells in the returned copy were compared too: column J",
   ])
   const rows = run({ hide: [4] }, { hide: [5] })
-  expect(rows.changes.map(({ value }) => value)).toEqual(["For North."])
-  expect(rows.text).not.toContain("Secret")
+  expect(rows.changes.map(({ cell, value, source }) => [cell, value, source])).toEqual([
+    [...["H4", "For South."], `Return!H3 · hidden row 4 of the log · [hidden row 4] ${lease} · [hidden row 4] South`],
+    ["H3", "For North.", `Return!H4 · ${lease} · North`],
+    ["H5", "Secret reply.", `Return!H5 (hidden row 5) · ${others[0]!.Question}`],
+  ])
   expect(rows.notes).toEqual([
-    "3 replies in the returned copy: 1 matched, 2 not copied",
+    "3 replies in the returned copy: 3 matched",
     "Hidden cells in the log were compared too: row 4",
     "Hidden cells in the returned copy were compared too: row 5",
-    'Not copied: Return!H3 · Please provide the lease. · "For South." · row 4 is hidden in the log',
-    "Not copied: returned row 5 · the reply is hidden in the copy",
   ])
   // A hidden row that has the reply already isn't listed.
   const recorded = run({ hide: [4] }, {}, [north!, answer(south!, "For South."), others[0]!])
@@ -942,7 +945,9 @@ test("hidden cells are compared and counted, but never shown", () => {
     working: log([old!], { hide: [3] }),
     returned: copy([{ ...old!, Replied: "2026-12-18" }]),
   })
-  expect(known.notes[0]).toBe("1 reply in the returned copy: 1 already in the log")
+  expect(known.changes).toMatchObject([
+    { cell: "I3", value: { date: "2026-12-18" }, source: expect.stringContaining("hidden row 3 of the log") },
+  ])
   const secret = Workbook.log(
     [sheet([{ ...old!, Answer: "Secret." }], { hide: ["Answer"], headings: ["No.", "Question", "Answer"] })],
     "Q&A",
@@ -951,38 +956,71 @@ test("hidden cells are compared and counted, but never shown", () => {
   const area = [answer(others[0]!, "Yes."), others[1]!]
   for (const row of [3, 4]) {
     const returned = copy(area, { hide: [row], merged: [["H3", "H4"]] })
-    const { notes } = Replies.prepare({ working: log(others), returned })
-    expect(notes).toContain(`Not copied: returned row ${row} · the reply is hidden in the copy`)
+    const { changes } = Replies.prepare({ working: log(others), returned })
+    expect(changes).toHaveLength(2)
+    expect(changes.find(({ cell }) => cell === `H${row}`)!.source).toStartWith(`Return!H3 (hidden row ${row}) · `)
   }
   const unseen = Replies.prepare({ working: log([{ Question: lease }]), returned: secret })
-  expect(unseen.changes).toEqual([])
-  expect(unseen.notes.at(-1)).toBe("Not copied: returned row 3 · the reply is hidden in the copy")
-  // A number and a firm aren't shown either, whichever file hides them.
+  expect(unseen.changes).toMatchObject([
+    { cell: "H3", value: "Secret.", source: expect.stringContaining("(hidden column C)") },
+  ])
+  // A number and a firm keep their marks, whichever file hides them.
   const headings = ["No.", "Question", "Asking party", "Reference", "Answer"]
   const full = { "No.": 77, Question: lease, "Asking party": "Orion", Reference: "East" }
   const hide = ["No.", "Asking party", "Reference"]
   const file = (rows: Row[], hide: string[]) => Workbook.log([sheet(rows, { headings, hide })], "Q&A")
   const all = "No. 77 · Orion"
+  const marked = "No. [hidden column A] 77 · [hidden column E] Orion"
   for (const [own, theirs, source, asked, choice] of [
-    [hide, [], `No. 77 · ${lease}`, all, "firm hidden"],
-    [[], hide, `No. 77 · Orion · ${lease} · East`, "firm hidden", all],
-    [hide, hide, lease, "firm hidden", "firm hidden"],
+    [hide, [], `${marked} · ${lease} · [hidden column D] East`, all, marked],
+    [[], hide, `${all} · ${lease} · East`, marked, all],
+    [hide, hide, `${marked} · ${lease} · [hidden column D] East`, marked, marked],
   ] as const) {
     const returned = file([answer(full, "Yes.")], [...theirs])
     const plan = (rows: Row[]) => Replies.prepare({ working: file(rows, [...own]), returned })
     expect(plan([full]).changes[0]!.source).toBe(`Q&A!C3 · ${source}`)
     const [question] = plan([full, { ...full, Reference: "West" }, full]).questions
-    expect(question!.text).toContain(`Row 3 of the returned copy · ${asked}: ${lease}`)
+    expect(question!.text.replaceAll("\\", "")).toContain(`Row 3 of the returned copy · ${asked}: ${lease}`)
     expect(question!.options[0]!.label).toBe(`Row 3 · ${choice}`)
   }
   const other = file([{ ...full, "Asking party": "KKR", Answer: "Yes." }], [])
-  const { questions, notes } = Replies.prepare({ working: file([full], hide), returned: other })
-  expect(questions).toEqual([])
-  expect(notes.at(-1)).toEndWith("in the log, only another firm asked this")
+  const logs = { working: file([full], hide), returned: other }
+  const { questions } = Replies.prepare(logs)
+  expect(questions[0]!.options[0]!.label).toBe("[hidden column E] Orion")
+  const { notes } = Replies.prepare(logs, { [firm("kkr")]: "none" })
+  expect(notes.at(-1)).toEndWith("in the log, only [hidden column E] Orion asked this")
   // A hidden cell can also be why the banker is asked.
   const asked = run({}, { hide: ["Reference"] }, [{ Question: lease, Reference: "West" }])
-  expect(asked.text).not.toMatch(/(?<!For )(North|South)/)
-  expect(asked.questions[0]!.text).toContain("Reference: (hidden)")
+  expect(asked.questions[0]!.text.replaceAll("\\", "")).toContain("Reference: [hidden column J] South")
+})
+
+test("replies in a later table without headings are matched, and a separate table is named", () => {
+  const rows = others.map((row) => answer(row, "Yes."))
+  const prepare = (headings: boolean) => {
+    const tables = [{ columns: ["A", "Z"], rows: [4, 5], totals: false, headings }] as const
+    return Replies.prepare({ working: log(others), returned: copy(rows, { tables }) })
+  }
+  expect(prepare(false).notes[0]).toBe("3 replies in the returned copy: 3 matched")
+  expect(prepare(false).notes.join()).not.toContain("separate table")
+  expect(prepare(true).notes[0]).toBe("1 reply in the returned copy: 1 matched")
+  expect(prepare(true).notes).toContain("Left out of the returned copy, as a separate table: rows 4–5")
+})
+
+test("the notes say which question numbers the log or the copy uses more than once", () => {
+  const rows = others.map((row) => ({ ...row, "No.": 2 }))
+  const { notes } = Replies.prepare({
+    working: log(rows.slice(0, 2)),
+    returned: copy(rows.map((row) => answer(row, "Yes."))),
+  })
+  expect(notes).toContain("In the log, number 2 is used in rows 3 and 4")
+  expect(notes).toContain("In the returned copy, number 2 is used in rows 3, 4 and 5")
+})
+
+test("the notes say which cells of the log or the copy can't be read", () => {
+  const working = Workbook.log([{ ...sheet(others), cells: { ...sheet(others).cells, G4: null } }], "Q&A", chosen)
+  const { notes } = Replies.prepare({ working, returned: copy(others.map((row) => answer(row, "Yes."))) })
+  expect(notes).toContain("In the log, cells that can't be read: G4")
+  expect(notes.join()).not.toContain("In the returned copy, cells")
 })
 
 test("a return that names another deal is matched, with a note that shows both names", () => {
@@ -1092,10 +1130,10 @@ test("a placeholder isn't copied, and the answer in the next copy is", () => {
       ...{ total: "1 reply in the returned copy: 1 not copied", left: ["a placeholder, not an answer"] },
     })
   }
-  // A hidden one is listed as any other hidden reply.
+  // A hidden one says where it is.
   const hidden = copy([{ ...working[0]!, Answer: "TBC" }, others[1]!], { hide: [3] })
   expect(Replies.prepare({ working: log(working), returned: hidden }).notes.at(-1)).toBe(
-    "Not copied: returned row 3 · the reply is hidden in the copy",
+    'Not copied: Return!H3 (hidden row 3) · No. [hidden row 3] 1 · [hidden row 3] Provide the articles. · "TBC" · a placeholder, not an answer',
   )
 })
 

@@ -81,6 +81,8 @@ impl FilterState {
 pub struct Entry {
     name: String,
     folder: bool,
+    /// Core never follows links, because they can lead out of the deal.
+    link: bool,
 }
 
 #[derive(Default)]
@@ -100,6 +102,7 @@ pub(crate) enum Event<'a> {
     ConfirmRemoval(Arc<ProjectSelection>),
     CancelRemoval,
     SaveWorkbook { body: Value, attempt: Option<u64> },
+    SaveWeb(Value),
     Saved,
 }
 
@@ -140,6 +143,11 @@ impl Access {
                 *self = Self::Saving(std::mem::take(items));
                 return Effect::Save { field: Field::Workbook(attempt), body };
             }
+            Event::SaveWeb(body) => {
+                let Self::Ready(items) = self else { return Effect::None };
+                *self = Self::Saving(std::mem::take(items));
+                return Effect::Save { field: Field::Web, body };
+            }
             Event::Saved => {
                 if let Self::Saving(items) = self {
                     *self = Self::Ready(std::mem::take(items));
@@ -176,9 +184,9 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
     for file in std::fs::read_dir(dir).ok()? {
         let file = file.ok()?;
         let kind = file.file_type().ok()?;
-        if !kind.is_dir() && !kind.is_file() { continue; }
+        if !kind.is_dir() && !kind.is_file() && !kind.is_symlink() { continue; }
         let Ok(name) = file.file_name().into_string() else { continue };
-        items.push(Entry { name, folder: kind.is_dir() });
+        items.push(Entry { name, folder: kind.is_dir(), link: kind.is_symlink() });
     }
     items.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
     Some(items)
@@ -187,7 +195,7 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
 pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
     let body = col().w_full().py(16.0).gap(8.0)
         .child(text("Agent file access").font(TITLE).color(p.text))
-        .child(text("Select what the agent can read. Folder access includes new files. Adding access keeps reviews running. Removing access cancels current and queued work in this project. You can continue in the same chat.").font(COPY).color(p.muted).wrap());
+        .child(text("Select what the agent can read. Folder access includes new files. If you remove access, chats go on but can't open those files any more.").font(COPY).color(p.muted).wrap());
     let settings = &s.settings_pages().project;
     if project.directory != settings.dir { return body; }
     let state = &settings.access;
@@ -201,6 +209,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     };
     let log = workbook::view(s, p, &selection);
     let enabled = s.can_write() && matches!(state, Access::Ready(_));
+    let web = web(s, p, selection.experimental.web, enabled);
     let filter = &settings.access_filter;
     let (selected_only, offset) = match filter.state {
         FilterState::All { start } => (false, start),
@@ -253,13 +262,18 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             let confirm = button("Remove access", ButtonVariant::Danger)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
                 .build(&kit(p));
-            let message = format!("Removing access to {} cancels current and queued work in this project. Your chats and unsent drafts stay here. You can continue with the remaining sources.", item.name);
+            let message = format!("Chats go on, but can no longer open {}. Text they have already read stays in the chat.", item.name);
             body = body.child(text(message).font(COPY).color(p.muted).wrap())
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }
     }
     let access = body.children(matches[start..end].iter().map(|&(i, item)| {
         let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
+        if item.link && !selected(item) {
+            return row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
+                .child(text(name).font(COPY).color(p.muted).grow(1.0).truncate())
+                .child(text("Link, can’t be read. Add the original instead.").font(COPY).color(p.muted));
+        }
         let control = switch(p, &format!("access-{i}"), selected(item)).label(format!("Allow reading {name}"));
         let control = if enabled {
             control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, tx))
@@ -269,7 +283,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             .child(control)
     }));
     if cfg!(target_arch = "wasm32") || !s.is_live() {
-        return col().w_full().child(log).child(access);
+        return col().w_full().child(log).child(web).child(access);
     }
     let status = if matches!(state, Access::Saving(_)) {
         "Saving access…"
@@ -290,7 +304,32 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     let footer = row().w_full().center_y().gap(12.0)
         .child(text(status).font(COPY).color(p.muted).grow(1.0).wrap())
         .children(done);
-    col().w_full().child(access.child(footer)).child(log.pb(16.0))
+    col().w_full().child(access.child(footer)).child(web).child(log.pb(16.0))
+}
+
+fn web<H: SettingsHost + 'static>(s: &H, p: &Pal, on: bool, enabled: bool) -> El {
+    let control = switch(p, "web-access", on).label("Web access");
+    let control = if enabled {
+        control.on_press(|s: &mut H, tx: &mut Tx| toggle_web(s, tx))
+    } else { control.disabled(true) };
+    let failed = s.settings_pages().project.failed.contains(&Field::Web);
+    col().w_full().pt(12.0).gap(8.0)
+        .child(row().w_full().center_y().gap(8.0)
+            .child(text("Web access").font(TITLE).color(p.text).grow(1.0))
+            .child(control))
+        .child(text("Let the agent open web pages, and show web pictures in its replies, in this project. Both load from this computer without asking you first, and each site sees the full address. The agent writes the addresses, so they can contain details from your documents. Each page it opens is listed in the chat.").font(COPY).color(p.muted).wrap())
+        .children(failed.then(|| text("Could not save web access. Try again.").font(COPY).color(p.danger)))
+}
+
+fn toggle_web(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    let Some((id, selection)) = editable_selection(s) else { return };
+    let body = json!({
+        "selection": { "folders": selection.folders, "files": selection.files, "experimental": { "web": !selection.experimental.web } },
+    });
+    let state = &mut s.settings_pages_mut().project.access;
+    if let Effect::Save { field, body } = state.step(Event::SaveWeb(body)) {
+        patch(s, &id, field, body, tx);
+    }
 }
 
 fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {

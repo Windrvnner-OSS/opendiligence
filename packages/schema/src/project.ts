@@ -66,17 +66,20 @@ const selectionSources = {
 const SavedLog = Schema.Struct({ ...Log.fields, revision: Schema.String })
 const Selection = Schema.Struct({
   ...selectionSources,
-  experimental: optional(Schema.Struct({ qa: optional(Schema.NullOr(Log)) })),
+  experimental: optional(Schema.Struct({ qa: optional(Schema.Array(Log)), web: optional(Schema.Boolean) })),
 })
 // Keep the persisted selection format independent of its public projection.
 export const StoredSelection = Schema.Struct({
   ...selectionSources,
+  // The only log of a project that was saved before it could have several.
   qa: optional(SavedLog),
+  logs: optional(Schema.Array(SavedLog)),
+  web: optional(Schema.Boolean),
   revision: Schema.String,
 })
 export const SavedSelection = Schema.Struct({
   ...selectionSources,
-  experimental: optional(Schema.Struct({ qa: SavedLog })),
+  experimental: optional(Schema.Struct({ qa: optional(Schema.Array(SavedLog)), web: optional(Schema.Boolean) })),
   revision: Schema.String,
 }).annotate({
   identifier: "Project.SavedSelection",
@@ -124,6 +127,16 @@ export const UpdateInput = Schema.Struct({
   commands: optional(Commands),
 }).annotate({ identifier: "Project.UpdateInput" })
 export interface UpdateInput extends Schema.Schema.Type<typeof UpdateInput> {}
+
+export const UpdateResult = Schema.Struct({
+  ...Info.fields,
+  experimental: optional(
+    Schema.Struct({
+      notice: Schema.String.annotate({ description: "What the user must know about an update that was saved." }),
+    }),
+  ),
+}).annotate({ identifier: "Project.UpdateResult" })
+export interface UpdateResult extends Schema.Schema.Type<typeof UpdateResult> {}
 
 const Updated = ephemeral({ type: "project.updated", schema: Info.fields })
 export const Event = { Updated, Definitions: inventory(Updated) }

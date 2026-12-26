@@ -2885,7 +2885,7 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "enum": ["available", "stale", "unavailable"]
+                      "enum": ["available", "stale", "unreadable", "unavailable"]
                     },
                     "directory": {
                       "type": "string"
@@ -2942,7 +2942,7 @@
             }
           }
         },
-        "description": "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. The version changes whenever the file's size or modification time does. Experimental: may change without compatibility guarantees.",
+        "description": "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. In an unreadable file, the location could not be checked. The version changes whenever the file's size or modification time does. Experimental: may change without compatibility guarantees.",
         "summary": "Check a selected source and its cited location"
       }
     },
@@ -2971,7 +2971,21 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "enum": ["restored", "changed", "locked", "stale", "unavailable"]
+                      "enum": [
+                        "restored",
+                        "changed",
+                        "locked",
+                        "stale",
+                        "readonly",
+                        "full",
+                        "missing",
+                        "archive-missing",
+                        "archive-changed",
+                        "backup",
+                        "unchanged",
+                        "unavailable",
+                        "uncertain"
+                      ]
                     }
                   },
                   "required": ["status"],
@@ -9958,11 +9972,11 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "Project",
+            "description": "Project.UpdateResult",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Project"
+                  "$ref": "#/components/schemas/Project.UpdateResult"
                 }
               }
             }
@@ -10037,32 +10051,31 @@
                         "type": "object",
                         "properties": {
                           "qa": {
-                            "anyOf": [
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "file": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "sheet": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "create": {
-                                    "type": "boolean"
-                                  },
-                                  "columns": {
-                                    "$ref": "#/components/schemas/Project.Columns"
-                                  }
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "file": {
+                                  "type": "string",
+                                  "minLength": 1
                                 },
-                                "required": ["file", "sheet", "create"],
-                                "additionalProperties": false
+                                "sheet": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "create": {
+                                  "type": "boolean"
+                                },
+                                "columns": {
+                                  "$ref": "#/components/schemas/Project.Columns"
+                                }
                               },
-                              {
-                                "type": "null"
-                              }
-                            ]
+                              "required": ["file", "sheet", "create"],
+                              "additionalProperties": false
+                            }
+                          },
+                          "web": {
+                            "type": "boolean"
                           }
                         },
                         "additionalProperties": false
@@ -12434,6 +12447,7 @@
                     "worktree.resolved",
                     "command.updated",
                     "config.updated",
+                    "instruction-discovery.updated",
                     "skill.updated",
                     "pty.created",
                     "pty.updated",
@@ -12552,6 +12566,7 @@
                           "worktree.resolved",
                           "command.updated",
                           "config.updated",
+                          "instruction-discovery.updated",
                           "skill.updated",
                           "pty.created",
                           "pty.updated",
@@ -21376,6 +21391,9 @@
           "running": {
             "type": "boolean"
           },
+          "problem": {
+            "$ref": "#/components/schemas/Automation.Problem"
+          },
           "state": {},
           "time": {
             "type": "object",
@@ -21397,6 +21415,10 @@
       "Automation.Outcome": {
         "type": "string",
         "enum": ["fired", "late", "skipped", "disabled", "failed", "expired"]
+      },
+      "Automation.Problem": {
+        "type": "string",
+        "enum": ["chat-deleted", "folder-unavailable"]
       },
       "Automation.PromptActionInput": {
         "type": "object",
@@ -22260,6 +22282,27 @@
           },
           "path": {
             "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "problems": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What the user has to correct in this directory's config files, such as a variable without a value"
+              },
+              "instructions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "On the user's own directory: the instruction files and addresses being followed"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Experimental: may change without compatibility guarantees."
           }
         },
         "required": ["type", "path"],
@@ -22862,6 +22905,9 @@
                 "type": "boolean"
               },
               "env_secrets": {
+                "type": "boolean"
+              },
+              "own_mcp": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -29124,31 +29170,36 @@
             "type": "object",
             "properties": {
               "qa": {
-                "type": "object",
-                "properties": {
-                  "file": {
-                    "type": "string",
-                    "minLength": 1
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sheet": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "create": {
+                      "type": "boolean"
+                    },
+                    "columns": {
+                      "$ref": "#/components/schemas/Project.Columns"
+                    },
+                    "revision": {
+                      "type": "string"
+                    }
                   },
-                  "sheet": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "create": {
-                    "type": "boolean"
-                  },
-                  "columns": {
-                    "$ref": "#/components/schemas/Project.Columns"
-                  },
-                  "revision": {
-                    "type": "string"
-                  }
-                },
-                "required": ["file", "sheet", "create", "revision"],
-                "additionalProperties": false
+                  "required": ["file", "sheet", "create", "revision"],
+                  "additionalProperties": false
+                }
+              },
+              "web": {
+                "type": "boolean"
               }
             },
-            "required": ["qa"],
             "additionalProperties": false
           },
           "revision": {
@@ -29183,6 +29234,54 @@
           }
         },
         "required": ["created", "updated", "active"],
+        "additionalProperties": false
+      },
+      "Project.UpdateResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "canonical": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "vcs": {
+            "$ref": "#/components/schemas/Project.Vcs"
+          },
+          "name": {
+            "type": "string"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/Project.Icon"
+          },
+          "commands": {
+            "$ref": "#/components/schemas/Project.Commands"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/Project.SavedSelection"
+          },
+          "time": {
+            "$ref": "#/components/schemas/Project.Time"
+          },
+          "sandboxes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "notice": {
+                "type": "string",
+                "description": "What the user must know about an update that was saved."
+              }
+            },
+            "required": ["notice"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "canonical", "time", "sandboxes"],
         "additionalProperties": false
       },
       "Project.Vcs": {
@@ -33747,6 +33846,9 @@
             "$ref": "#/components/schemas/config.updated"
           },
           {
+            "$ref": "#/components/schemas/instruction-discovery.updated"
+          },
+          {
             "$ref": "#/components/schemas/skill.updated"
           },
           {
@@ -35090,6 +35192,34 @@
             },
             "required": ["version"],
             "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "instruction-discovery.updated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["instruction-discovery.updated"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "not": {
+              "type": "null"
+            }
           }
         },
         "required": ["id", "created", "type", "data"],

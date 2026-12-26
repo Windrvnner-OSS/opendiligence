@@ -24,8 +24,8 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import modeling
-from verify import (ANSWER, CACHED_NOTE, CALCULATED_NOTE, EXPECTED_CELLS, QUESTION, SHEET, create_workbook,
-                    extract_cells, redact)
+from verify import (ANSWER, CALCULATED_NOTE, EXPECTED_CELLS, QUESTION, SHEET, create_workbook, extract_cells,
+                    redact)
 
 
 MODEL = "fixture-manual"
@@ -320,8 +320,8 @@ def check_chat(api, project, requests, notes, original, office, process):
             "The fixture was not offered as a Q&A log")
     binding = {"file": WORKBOOK, "sheet": SHEET, "create": False}
     bound = expected(project_path, 200, {
-        "selection": {"files": [WORKBOOK], "folders": [], "experimental": {"qa": binding}},
-    }, "PATCH")["selection"]["experimental"]["qa"]
+        "selection": {"files": [WORKBOOK], "folders": [], "experimental": {"qa": [binding]}},
+    }, "PATCH")["selection"]["experimental"]["qa"][0]
     require(all(bound[key] == value for key, value in binding.items()), "Project did not bind the expected Q&A log")
     agent = expected("/api/agent/build" + query, 200)["data"]
     require(agent["name"] == "Analyze", "The installed lead agent is not Analyze")
@@ -355,7 +355,7 @@ def check_chat(api, project, requests, notes, original, office, process):
     require(len(copies) == 1 and copies[0].suffix == ".xlsx" and copies[0].read_bytes() == original,
             "The approved save did not archive the exact original workbook")
     changed = workbook.read_bytes()
-    cells = extract_cells(office, changed, (CALCULATED_NOTE, CACHED_NOTE))
+    cells = extract_cells(office, changed, (CALCULATED_NOTE,))
     require(changed != original and cells == {**EXPECTED_CELLS, f"{SHEET}!B2": EDITED_QUESTION},
             "Installed Office did not reopen the saved edit with the other cells intact")
 

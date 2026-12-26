@@ -340,9 +340,10 @@ impl crate::Settings {
     }
 
     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
-    /// Roles page for subagent and background task models (off by default).
+    /// Roles page for subagent and background task models (off by default in the browser app). The
+    /// installed app has no Experimental page to turn it on, so it always shows Roles.
     pub fn model_roles(&self) -> bool {
-        self.model_roles.unwrap_or(false)
+        self.model_roles.unwrap_or(cfg!(not(target_arch = "wasm32")))
     }
 
     /// Experimental › Timeline icon tiles (`timelineTiles`): unified 22 pt whisper-outline tiles
