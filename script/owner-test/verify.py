@@ -367,7 +367,7 @@ def verify_workbook_edit(workbook, office, sample, original):
     require(edited.returncode == 0 and edited.stdout != original and edited.stdout.startswith(b"PK"),
             f"Workbook correction did not produce edited XLSX bytes (exit {edited.returncode})")
     # A separate read-only Office process checks the edit and every other cited cell.
-    require(extract_cells(office, edited.stdout, (CALCULATED_NOTE, CACHED_NOTE)) == {**EXPECTED_CELLS, "Q&A!C2": CORRECTION},
+    require(extract_cells(office, edited.stdout, (CALCULATED_NOTE,)) == {**EXPECTED_CELLS, "Q&A!C2": CORRECTION},
             "Reopened workbook did not retain the correction and surrounding cells")
     refused = invoke("workbook formula refusal", workbook, data=workbook_request("D2", 2, 7, edited.stdout))
     require(refused.returncode != 0 and not refused.stdout and b"Q&A!D2 is a formula" in refused.stderr,

@@ -81,6 +81,8 @@ impl FilterState {
 pub struct Entry {
     name: String,
     folder: bool,
+    /// Core never follows links, because they can lead out of the deal.
+    link: bool,
 }
 
 #[derive(Default)]
@@ -182,9 +184,9 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
     for file in std::fs::read_dir(dir).ok()? {
         let file = file.ok()?;
         let kind = file.file_type().ok()?;
-        if !kind.is_dir() && !kind.is_file() { continue; }
+        if !kind.is_dir() && !kind.is_file() && !kind.is_symlink() { continue; }
         let Ok(name) = file.file_name().into_string() else { continue };
-        items.push(Entry { name, folder: kind.is_dir() });
+        items.push(Entry { name, folder: kind.is_dir(), link: kind.is_symlink() });
     }
     items.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
     Some(items)
@@ -193,7 +195,7 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
 pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
     let body = col().w_full().py(16.0).gap(8.0)
         .child(text("Agent file access").font(TITLE).color(p.text))
-        .child(text("Select what the agent can read. Folder access includes new files. Adding access keeps reviews running. Removing access cancels current and queued work in this project. You can continue in the same chat.").font(COPY).color(p.muted).wrap());
+        .child(text("Select what the agent can read. Folder access includes new files. If you remove access, chats go on but can't open those files any more.").font(COPY).color(p.muted).wrap());
     let settings = &s.settings_pages().project;
     if project.directory != settings.dir { return body; }
     let state = &settings.access;
@@ -260,13 +262,18 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             let confirm = button("Remove access", ButtonVariant::Danger)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
                 .build(&kit(p));
-            let message = format!("Removing access to {} cancels current and queued work in this project. Your chats and unsent drafts stay here. You can continue with the remaining sources.", item.name);
+            let message = format!("Chats go on, but can no longer open {}. Text they have already read stays in the chat.", item.name);
             body = body.child(text(message).font(COPY).color(p.muted).wrap())
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }
     }
     let access = body.children(matches[start..end].iter().map(|&(i, item)| {
         let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
+        if item.link && !selected(item) {
+            return row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
+                .child(text(name).font(COPY).color(p.muted).grow(1.0).truncate())
+                .child(text("Link, can’t be read. Add the original instead.").font(COPY).color(p.muted));
+        }
         let control = switch(p, &format!("access-{i}"), selected(item)).label(format!("Allow reading {name}"));
         let control = if enabled {
             control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, tx))

@@ -68,6 +68,7 @@ pub(super) fn apply_reopened(
     *wants_cjk = opened.wants_cjk;
     open.pages = opened.pages;
     open.sheets = opened.sheets;
+    open.results = opened.results;
     #[cfg(target_os = "macos")]
     if open.bitmaps.values().any(|s| {
         s.bitmap.as_ref().is_some_and(|b| {

@@ -29,6 +29,15 @@ const noted = (file: string) =>
     ),
   )
 
+const texts = (root: string) =>
+  rows<{ file: string }>("opendiligence-text", "select file from document_text").pipe(
+    Effect.map((found) => found.filter((row) => row.file.startsWith(root + path.sep)).length),
+  )
+// Windows refuses to rename a folder while it is being listed. A deal is listed in the background when its selection
+// changes, before the text of its documents is saved.
+const listed = (root: string) => eventually(texts(root).pipe(Effect.map((count) => count === 1)))
+const pdf = path.join(import.meta.dir, "../../../core/test/fixtures/pdf/plain.pdf")
+
 // Runs in a child process, since the desktop installation is bound at startup.
 it.live("opening a deal at its new address brings its chat along", () =>
   Effect.gen(function* () {
@@ -37,6 +46,7 @@ it.live("opening a deal at its new address brings its chat along", () =>
     yield* Effect.promise(() => fs.mkdir(config))
     for (const file of ["VDR/Lease.txt", "VDR/Notice.txt"])
       yield* Effect.promise(() => Bun.write(path.join(old, file), file))
+    yield* Effect.promise(() => fs.cp(pdf, path.join(old, "VDR/Terms.pdf")))
     const handler = yield* ServerFetch.make({
       app: { version: "test", channel: "latest" },
       database: { path: "opendiligence.db" },
@@ -61,6 +71,7 @@ it.live("opening a deal at its new address brings its chat along", () =>
     yield* request("PATCH", `/api/project/${project.id}`, { selection: { folders: ["VDR"], files: [] } })
     const created = yield* request("POST", "/api/session", { location: { directory: old } })
     const chat = `/api/session/${created.data.id}`
+    yield* listed(old)
     yield* noted("Notice.txt")
     yield* Effect.promise(() => fs.rename(old, next))
     expect(yield* open(next)).toEqual({
@@ -78,7 +89,6 @@ it.live("a deal's saved text goes when the deal moves or is removed", () =>
   Effect.gen(function* () {
     const base = (yield* tmpdirScoped()).path
     const [old, next, config] = [path.join(base, "Deals"), path.join(base, "Deals-1"), path.join(base, "config")]
-    const pdf = path.join(import.meta.dir, "../../../core/test/fixtures/pdf/plain.pdf")
     yield* Effect.promise(() => fs.mkdir(config))
     yield* Effect.promise(() => fs.cp(pdf, path.join(old, "VDR/Terms.pdf")))
     yield* Effect.promise(() => Bun.write(path.join(old, "VDR/Lease.txt"), "Lease"))
@@ -103,14 +113,9 @@ it.live("a deal's saved text goes when the deal moves or is removed", () =>
       request("GET", `/api/location?${new URLSearchParams({ "location[directory]": directory })}`).pipe(
         Effect.flatMap((reply) => Effect.promise(async () => (await reply.json()).project)),
       )
-    const texts = (root: string) =>
-      rows<{ file: string }>("opendiligence-text", "select file from document_text").pipe(
-        Effect.map((found) => found.filter((row) => row.file.startsWith(root + path.sep)).length),
-      )
-
     const before = yield* project(old)
     yield* request("PATCH", `/api/project/${before.id}`, { selection: { folders: ["VDR"], files: [] } })
-    yield* eventually(texts(old).pipe(Effect.map((count) => count === 1)))
+    yield* listed(old)
     yield* noted("Terms.pdf")
     yield* Effect.promise(() => fs.rename(old, next))
     const opened = yield* request("POST", "/api/experimental/project/open", { directory: next })
@@ -118,7 +123,7 @@ it.live("a deal's saved text goes when the deal moves or is removed", () =>
     expect(yield* texts(old)).toBe(0)
 
     const after = yield* project(next)
-    yield* eventually(texts(next).pipe(Effect.map((count) => count === 1)))
+    yield* listed(next)
     expect((yield* request("DELETE", `/api/experimental/project/${after.id}/text`)).status).toBe(204)
     expect(yield* texts(next)).toBe(0)
   }).pipe(Effect.scoped),

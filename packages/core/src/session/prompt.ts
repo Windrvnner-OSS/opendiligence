@@ -89,8 +89,6 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
         uri: "",
         message: "This chat belongs to an earlier installation or sign-in. Start a new chat.",
       })
-    if (input.skills?.length)
-      return yield* new AttachmentError({ uri: "", message: "Skill attachments are unavailable." })
     const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
     const refs = yield* Schema.decodeUnknownEffect(References)(options.metadata ?? {}).pipe(Effect.mapError(denied))
     for (const ref of [...(refs.attachments ?? []), ...(refs.comments ?? [])]) {

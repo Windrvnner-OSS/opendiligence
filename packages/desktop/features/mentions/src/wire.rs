@@ -260,12 +260,14 @@ strict_map!('de, WireSkill, WireSkill(None), |map| {
     let mut id: Option<String> = None;
     let mut name: Option<String> = None;
     let mut description: Option<String> = None;
+    let mut path: Option<String> = None;
 
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "id" => id = map.next_value::<StrictLenientString>()?.0,
             "name" => name = map.next_value::<StrictLenientString>()?.0,
             "description" => description = map.next_value::<StrictLenientString>()?.0,
+            "path" => path = map.next_value::<StrictLenientString>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -276,7 +278,7 @@ strict_map!('de, WireSkill, WireSkill(None), |map| {
         return Ok(WireSkill(None));
     };
     let name = name.unwrap_or_else(|| id.clone());
-    Ok(WireSkill(Some(crate::Skill { id, name, description: description.unwrap_or_default() })))
+    Ok(WireSkill(Some(crate::Skill { id, name, description: description.unwrap_or_default(), path: path.unwrap_or_default() })))
 });
 
 /// Streams `GET /api/skill` JSON bytes directly into [`crate::Skill`] entries, draining multi-20 KiB

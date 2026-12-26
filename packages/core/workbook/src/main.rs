@@ -102,21 +102,30 @@ fn shows_dates(styles: &Stylesheet, sheet: &Sheet, at: CellRef) -> bool {
     )
 }
 
-// Only a cell that already shows dates gets a real one. Others get the text.
+// Only a cell that already shows dates gets a real one. Others get the text. The app also names a date that was there by
+// its text.
 fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
     let (_, sheet) = book
         .sheet_by_name(&batch.sheet)
         .context("Confirm the sheet name")?;
+    let text =
+        |value| format_value(&CellValue::Number { value }, "yyyy-mm-dd", book.date_system).text;
     for change in &mut batch.changes {
+        let at = change.at()?;
+        if let Some(&CellValue::Number { value }) = sheet.cell(at).map(|cell| &cell.value)
+            && shows_dates(&book.styles, sheet, at)
+            && change.before == text(value)
+        {
+            change.before = json!(value);
+        }
         let Some(days) = change.value.get("days").and_then(Value::as_i64) else {
             continue;
         };
         let value = serial(book.date_system, days)?;
-        change.value = if shows_dates(&book.styles, sheet, change.at()?) {
+        change.value = if shows_dates(&book.styles, sheet, at) {
             json!(value)
         } else {
-            let value = value as f64;
-            json!(format_value(&CellValue::Number { value }, "yyyy-mm-dd", book.date_system).text)
+            json!(text(value as f64))
         };
     }
     Ok(())
@@ -203,9 +212,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .entry([range.start, range.end].map(|at| at.to_a1()))
                 .or_default();
             match cell {
-                Some((own, at)) => {
-                    (cells.entry((own.0, at.col, owner)).or_default()).push(at.row)
-                }
+                Some((own, at)) => (cells.entry((own.0, at.col, owner)).or_default()).push(at.row),
                 None => names.push(owner),
             }
         }
@@ -231,14 +238,16 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let in_totals = |at| totals.iter().any(|range| range.contains(at));
         let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
         let mut formulas = BTreeMap::<_, Vec<_>>::new();
-        // The app needs hidden cells only to find free rows, columns and numbers and to compare questions, so a date
-        // stays a number.
+        let mut uncalculated = Vec::new();
         for (at, cell) in model.iter_cells().filter(|&(at, _)| !in_totals(at)) {
             if let Some(formula) = &cell.formula {
                 // Moved to the same row far below, the formulas of a column that was filled down are equal.
                 let moved = translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col))?;
                 let same = formulas.entry((at.col, moved)).or_default();
                 same.push(at.to_a1());
+                if cell.value == CellValue::Empty {
+                    uncalculated.push(at.to_a1());
+                }
             }
             let blank = cell.formula.is_none() && cell.value == CellValue::Empty;
             let shown = !model.row_hidden(at.row) && !model.col_hidden(at.col);
@@ -249,11 +258,11 @@ fn catalog(book: &Workbook) -> Result<Value> {
             }
             let value = match cell.value {
                 _ if area.is_some_and(|area| area.start != at) => Value::Null,
+                // The first cell of a merged area. Without a value it is empty, not unreadable.
+                _ if blank => json!(""),
                 CellValue::Text { ref value } => json!(value),
                 CellValue::Number { value } => {
-                    let date = shown
-                        && value.fract() == 0.0
-                        && shows_dates(&book.model().styles, model, at);
+                    let date = value.fract() == 0.0 && shows_dates(&book.model().styles, model, at);
                     match unix_days(book.model().date_system, value) {
                         Some(days) if date => json!({"days":days}),
                         _ => json!(value),
@@ -269,7 +278,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
             .map(|table| {
                 let (start, end) = (table.range.start, table.range.end);
                 let columns = [start.col, end.col].map(col_to_letters);
-                json!({"columns":columns,"rows":[start.row + 1, end.row + 1],"totals":table.totals_rows > 0})
+                json!({"columns":columns,"rows":[start.row + 1, end.row + 1],"totals":table.totals_rows > 0,"headings":table.header_rows > 0})
             })
             .collect::<Vec<_>>();
         let merged = (model.merges.iter())
@@ -287,7 +296,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .next()
                 .is_some()
         });
-        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"reads":reads[index as usize].iter().map(|([from, to], (cells, names))| json!([from, to, places(cells, names)])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
+        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"uncalculated":uncalculated,"reads":reads[index as usize].iter().map(|([from, to], (cells, names))| json!([from, to, places(cells, names)])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     Ok(sheets.into())
 }
@@ -440,7 +449,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             .version;
     }
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
-    let staged = if text_only {
+    let staged = if text_only && batch.changes.iter().all(|change| change.before.is_string()) {
         package::replace_text(&bytes, &part(&book, id.0)?, texts)?
     } else {
         package::preserve(&bytes, book.save()?)?

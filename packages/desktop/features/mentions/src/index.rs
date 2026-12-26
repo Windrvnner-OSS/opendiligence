@@ -400,7 +400,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         content: format!("@{}", r.name),
         recent: false,
     });
-    let skills = m.skills(server).iter().filter(|s| host.mention_skill_visible(&s.id)).map(|s| Item {
+    let skills = m.skills(server).iter().filter(|s| host.mention_skill_visible(s)).map(|s| Item {
         key: format!("skill:{}", s.id),
         kind: Kind::Skill,
         label: format!("@{}", s.id),

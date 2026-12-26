@@ -1,10 +1,14 @@
 export * as ConfigMcpPlugin from "./mcp.js"
 
+import { homedir } from "node:os"
+import path from "node:path"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Document, type Entry } from "@opencode/schema/config"
 import type { ServerConfig } from "@opencode/schema/mcp"
 import { Effect, Stream } from "effect"
 import { Config } from "../../config.js"
+import { Installation } from "../../diligence/installation.js"
+import { FileAccess } from "../../file-access.js"
 import { Mcp } from "../../mcp/index.js"
 
 export const Plugin = define({
@@ -46,7 +50,12 @@ export const register = Effect.fn("ConfigMCPPlugin.register")(function* (
     const servers = new Map<string, ServerConfig>()
     for (const document of documents) {
       for (const [name, server] of Object.entries(document.info.mcp?.servers ?? {})) {
-        servers.set(name, server)
+        // The open folder is a deal folder in the installed app, where `npx` would run a planted program.
+        const cwd = Installation.desktop &&
+          server.type === "local" && {
+            cwd: FileAccess.resolvePath(document.path ? path.dirname(document.path) : homedir(), server.cwd ?? "."),
+          }
+        servers.set(name, { ...server, ...cwd })
       }
     }
     for (const [name, server] of servers) {

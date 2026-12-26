@@ -43,7 +43,7 @@ export const make = Effect.gen(function* () {
         : { status: "available" as const }
       // The viewer keeps an open copy while this is unchanged, so a citation on a share is not downloaded again.
       const info = yield* target.environment.files.stat(target.absolute)
-      return { ...result, directory: scope.root, version: `${info.size}:${info.mtimeMs}` }
+      return { ...result, directory: scope.root, version: Environment.versionOf(info) }
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => unavailable)),
   )

@@ -26,6 +26,9 @@ export function message(cause: Cause.Cause<unknown>) {
     .find((found) => found !== undefined)
 }
 
+/** Whether an effect failed because the database file is damaged. */
+export const damaged = (cause: Cause.Cause<unknown>) => message(cause) === messages.get(11)
+
 /** The readable message for a SqlError the driver reported as a storage failure. */
 export function fromSqlError(error: SqlError) {
   const code = resultCode(error.reason.cause)

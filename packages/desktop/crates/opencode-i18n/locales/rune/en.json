@@ -707,6 +707,8 @@
   "rune.plugins.settingsError.description": "This settings page stopped after a script error. Reload the plugin to try again.",
   "rune.codemode.interrupted": "Tool execution interrupted",
   "rune.office.openFailed": "This file could not be shown.",
+  "rune.office.results.calculated": "The app calculated these figures itself. Excel can show other results.",
+  "rune.office.results.unsettled": "The app could not calculate this workbook. Some figures can be missing or out of date.",
   "rune.sidecar.startFailed": "Failed to start server: {{error}}",
   "rune.sidecar.missingCommand": "Missing service command",
   "rune.sidecar.exitedWithCode": "Server process exited with code {{code}}",

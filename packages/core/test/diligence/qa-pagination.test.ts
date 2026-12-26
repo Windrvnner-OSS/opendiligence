@@ -43,3 +43,111 @@ test("workbook pages keep different physical row offsets and stop independently"
   expect(page(returned, "returned.xlsx", r2.next)).toBeUndefined()
   expect(page(working, "working.xlsx", w2.next)?.rows.map(([row]) => row)).toEqual([76, 77])
 })
+
+const sheet = {
+  ...{ name: "Requests", visibility: "visible", editable: true, internal: true },
+  ...{ tables: [], merged: [["B9", "B10"]], formulas: [], reads: [], hiddenColumns: [["F", "F"]] },
+  hiddenRows: [
+    [3, 3],
+    [12, 14],
+  ],
+  // The helper gives null for a cell it can't read, such as #REF!, and for the rest of a merged area.
+  cells: {
+    ...{ A1: "Number", B1: "Question", C1: "Answer", D1: "Response Date", E1: "Status" },
+    ...{ A2: 1, B2: "Provide the schedule.", C2: "Uploaded.", D2: "2026-12-04", E2: "Closed" },
+    ...{ A4: 3, B4: "Provide the leases.", C4: null, E4: "Open" },
+    ...{ A5: 4, B5: 2025, C5: "See VDR 4.", A6: 5, B6: "2026-12-01", A7: 6, B7: null, C7: "Yes." },
+    ...{ C8: "Also VDR 5.", A9: 7, B9: "Provide the permits.", C9: "VDR 6", B10: null, C10: "VDR 7", A11: 8 },
+  },
+  hidden: { A3: 2, B3: "Any audits?", C3: "None.", D3: "2026-12-05", F3: "Call first", F2: "Internal", A13: "Note" },
+} satisfies Parameters<typeof Workbook.log>[0][number]
+
+const none = { raised: null, party: null, category: null, priority: null, reference: null }
+const named = { number: "Number", question: "Question", answer: "Answer", date: "Response Date", status: "Status" }
+const log = () => Workbook.log([sheet], sheet.name, { ...none, ...named })
+
+test("a page leaves out no question or hidden cell, and says what is hidden or can't be read", () => {
+  const unreadable = "(can't be read)"
+  const hidden = "[hidden row 3]"
+  for (const file of ["Log.xlsx", "Return.xlsx"]) {
+    const page = WorkbookTools.page(log(), file, 1)!
+    expect(page.rows).toEqual([
+      [2, "1", "Provide the schedule.", "", "Uploaded.", "2026-12-04", "Closed", "F2: [hidden column F] Internal"],
+      [
+        ...[3, `${hidden} 2`, `${hidden} Any audits?`, "", `${hidden} None.`, `${hidden} 2026-12-05`, ""],
+        "F3: [hidden row 3, column F] Call first",
+      ],
+      [4, "3", "Provide the leases.", "", unreadable, "", "Open"],
+      [5, "4", "2025", "", "See VDR 4.", "", "", "the question is only a number or date"],
+      [6, "5", "2026-12-01", "", "", "", "", "the question is only a number or date"],
+      [7, "6", unreadable, "", "Yes.", "", ""],
+      [8, "", "", "", "Also VDR 5.", "", "", "no question in this row"],
+      [9, "7", "Provide the permits.", "", "VDR 6", "", ""],
+      [10, "", "", "", "VDR 7", "", "", "no question in this row"],
+      [13, "[hidden row 13] Note", "", "", "", "", "", "no question in this row"],
+    ])
+  }
+})
+
+test("a formula that Excel hasn't calculated yet isn't an error", () => {
+  const cells = { ...sheet.cells, A9: null, E9: null, C9: null }
+  const waiting = { ...sheet, cells, formulas: [["A9", "C9", "E9"]], uncalculated: ["A9", "C9", "E9"] }
+  const read = Workbook.log([waiting], sheet.name, { ...none, ...named })
+  // Only an answer is needed before Excel opens the workbook.
+  expect(Workbook.unread(read)).toContain("cells that can't be read: C4, B7 and C9")
+  const later = "(not calculated yet)"
+  expect(WorkbookTools.page(read, "Log.xlsx", 1)!.rows).toContainEqual([
+    ...[9, later, "Provide the permits.", "", later, "", later],
+  ])
+})
+
+test("the banker is told which cells of a log aren't read as they are", () => {
+  expect(WorkbookTools.warning([{ file: "Log.xlsx", log: log() }])).toEqual({
+    summary: "Some cells of the Q&A log can't be read",
+    details: [
+      "Log.xlsx: Cells that can't be read: C4 and B7",
+      "Log.xlsx: Questions that are only a number or date: B5 and B6",
+      "Log.xlsx: Answers without a question in their row: C8 and C10",
+    ],
+  })
+  const chosen = { ...none, ...named, date: null, status: null }
+  const cells = { A1: "Number", B1: "Question", C1: "Answer", A2: 1, B2: "Any audits?" }
+  const warned = (more: object) => {
+    const plain = { ...sheet, cells: { ...cells, ...more }, hidden: {} }
+    return WorkbookTools.warning([{ file: "Log.xlsx", log: Workbook.log([plain], sheet.name, chosen) }])
+  }
+  expect(warned({})).toBeUndefined()
+  expect(warned({ C4: "VDR 2" })).toEqual({
+    summary: "Some rows of the Q&A log have no text question",
+    details: ["Log.xlsx: Answers without a question in their row: C4"],
+  })
+})
+
+test("a page says which question numbers are used more than once", () => {
+  const twice = { ...sheet, cells: { ...sheet.cells, A7: " 3 ", A9: 2 } }
+  const chosen = { ...none, ...named }
+  const page = WorkbookTools.page(Workbook.log([twice], sheet.name, chosen), "Log.xlsx", 1)!
+  expect(page.repeated).toBe("Number 2 is used in rows 3 (hidden) and 9; number 3 is used in rows 4 and 7")
+  expect(WorkbookTools.page(log(), "Log.xlsx", 1)!.repeated).toBeUndefined()
+})
+
+test("a page says which rows it leaves out because they are a separate table", () => {
+  const table = { columns: ["A", "C"], rows: [7, 9], totals: false, headings: true } as const
+  const page = (headings: boolean) =>
+    WorkbookTools.page(
+      Workbook.log([{ ...sheet, tables: [{ ...table, headings }] }], sheet.name, { ...none, ...named }),
+      "Log.xlsx",
+      1,
+    )!
+  expect(page(true).separate).toBe("rows 7–9")
+  expect(page(true).rows.map(([row]) => row)).not.toContain(7)
+  expect(page(false).separate).toBeUndefined()
+  expect(page(false).rows.map(([row]) => row)).toContain(7)
+})
+
+test("the headings of hidden columns are listed with their mark", () => {
+  const { hidden, ...rest } = sheet
+  const working = Workbook.log([{ ...rest, hidden: { ...hidden, F1: "Comments" } }], sheet.name, { ...none, ...named })
+  const page = WorkbookTools.page(working, "Log.xlsx", 1)!
+  expect(page.headings).toMatchObject({ E: "Status", F: "[hidden column F] Comments" })
+})

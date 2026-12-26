@@ -483,6 +483,8 @@ export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
+export type AutomationProblem = "chat-deleted" | "folder-unavailable"
+
 export type ArtifactCapability =
   | "static"
   | "spa"
@@ -1132,7 +1134,7 @@ export type ProjectSavedSelection = {
   folders: Array<string>
   files: Array<string>
   experimental?: {
-    qa?: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }
+    qa?: Array<{ file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }>
     web?: boolean
   }
   revision: string
@@ -3265,6 +3267,7 @@ export type ConfigEntry =
           no_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
+          own_mcp?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -3444,6 +3447,7 @@ export type AutomationInfo = {
   lastOutput?: string
   timeout?: AutomationDuration
   running?: boolean
+  problem?: AutomationProblem
   state?: JsonValue
   time: { created: number; updated: number }
 }
@@ -4727,7 +4731,7 @@ export type ExperimentalSessionCitationInput = {
 }
 
 export type ExperimentalSessionCitationOutput = {
-  status: "available" | "stale" | "unavailable"
+  status: "available" | "stale" | "unreadable" | "unavailable"
   directory?: string
   visibility?: "hidden" | "unknown"
   version?: string
@@ -4744,6 +4748,8 @@ export type ExperimentalSessionRestoreWorkbookOutput = {
     | "readonly"
     | "full"
     | "missing"
+    | "archive-missing"
+    | "archive-changed"
     | "backup"
     | "unchanged"
     | "unavailable"
@@ -5214,7 +5220,7 @@ export type ProjectUpdateInput = {
         readonly folders: ReadonlyArray<string>
         readonly files: ReadonlyArray<string>
         readonly experimental?: {
-          readonly qa?: {
+          readonly qa?: ReadonlyArray<{
             readonly file: string
             readonly sheet: string
             readonly create: boolean
@@ -5230,7 +5236,7 @@ export type ProjectUpdateInput = {
               readonly answer: string | null
               readonly reference: string | null
             }
-          } | null
+          }>
           readonly web?: boolean
         }
       }

@@ -9,6 +9,7 @@ import {
   isValidReadRange,
   NotFound,
   paginate,
+  stampOf,
   WrongKind,
   type FileInfo,
   type Files,
@@ -197,8 +198,15 @@ const readUnknownRange = async (handle: fs.FileHandle, offset: number, length: n
 }
 
 const stat = (value: string, follow: boolean) =>
-  attempt(value, () => (follow ? fs.stat(value) : fs.lstat(value)), true).pipe(
-    Effect.map((stats): FileInfo => ({ type: fileType(stats), size: stats.size, mtimeMs: stats.mtimeMs })),
+  attempt(value, () => (follow ? fs.stat : fs.lstat)(value, { bigint: true }), true).pipe(
+    Effect.map(
+      (stats): FileInfo => ({
+        type: fileType(stats),
+        size: Number(stats.size),
+        mtimeMs: Number(stats.mtimeNs) / 1_000_000,
+        stamp: stampOf(stats),
+      }),
+    ),
   )
 
 const fileType = (entry: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): FileType => {

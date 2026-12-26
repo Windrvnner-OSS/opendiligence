@@ -686,7 +686,7 @@ impl session_view::TimelineHost for App {
     }
     fn message_footer(&self, p: &palette::Pal, info: &session_view::timeline::MessageFooterInfo<'_>) -> Vec<rune::El> {
         let mut footer = plugin_host::message_footer_slots(self, p, info);
-        footer.extend(super::workbook::action(self, p, info));
+        footer.extend(super::workbook::actions(self, p, info));
         footer
     }
     fn message_footer_version(&self) -> u64 {

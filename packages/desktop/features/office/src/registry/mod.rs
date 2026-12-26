@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
-use office_protocol::{Kind, PageInfo, Request, SheetLayout};
+use office_protocol::{Kind, PageInfo, Request, Results, SheetLayout};
 use rustc_hash::FxHashMap;
 
 use super::engine::{self, EngineStatus};
@@ -179,10 +179,11 @@ pub(super) struct Open {
     page_ratio: f64,
     pub(super) sheet: Sheet,
     pub(super) sheets: Vec<String>,
+    pub(super) results: Results,
 }
 
 impl Open {
-    fn new(pages: Vec<PageInfo>, sheets: Vec<String>) -> Self {
+    fn new(pages: Vec<PageInfo>, sheets: Vec<String>, results: Results) -> Self {
         Self {
             pages,
             bitmaps: FxHashMap::default(),
@@ -195,6 +196,7 @@ impl Open {
             page_ratio: 1.0,
             sheet: Sheet::default(),
             sheets,
+            results,
         }
     }
 
@@ -228,6 +230,7 @@ pub(super) struct Sheet {
 pub struct Snapshot {
     pub pages: Vec<PageInfo>,
     pub sheets: Vec<String>,
+    pub results: Results,
     pub active_sheet: usize,
     pub failed_pages: Vec<usize>,
     pub render_error: Option<String>,
@@ -331,6 +334,7 @@ pub fn snapshot(id: u64) -> Option<Snapshot> {
             State::Open(open) => {
                 snap.pages.clone_from(&open.pages);
                 snap.sheets.clone_from(&open.sheets);
+                snap.results = open.results;
                 snap.active_sheet = open.sheet.index;
                 snap.failed_pages = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
                 snap.layout.clone_from(&open.sheet.layout);

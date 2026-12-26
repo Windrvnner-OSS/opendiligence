@@ -85,6 +85,23 @@ impl AutomationOutcome {
     }
 }
 
+/// What keeps an automation from running now (`Automation.Problem`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AutomationProblem {
+    ChatDeleted,
+    FolderUnavailable,
+}
+
+impl AutomationProblem {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "chat-deleted" => Some(Self::ChatDeleted),
+            "folder-unavailable" => Some(Self::FolderUnavailable),
+            _ => None,
+        }
+    }
+}
+
 /// Creation and last-update timestamps in Unix milliseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AutomationTime {
@@ -112,7 +129,18 @@ pub struct AutomationInfo {
     pub last_output: Option<String>,
     /// True while a shell command or code run is in progress on the server (`opencode#68521`).
     pub running: bool,
+    pub problem: Option<AutomationProblem>,
     pub time: AutomationTime,
+}
+
+impl AutomationInfo {
+    /// The chat it needs: the one it prompts, or else the one that created it.
+    pub fn chat(&self) -> Option<&str> {
+        match &self.action {
+            AutomationAction::Prompt { to: AutomationTarget::Session(id), .. } => Some(id),
+            _ => self.session_id.as_deref(),
+        }
+    }
 }
 
 /// Parses the JSON array returned by `GET /api/experimental/automation` (`{ data: [...] }` or `[...]`).
@@ -155,6 +183,7 @@ pub fn parse_automation(v: &Value) -> Option<AutomationInfo> {
         last_outcome: v.get("lastOutcome").and_then(Value::as_str).and_then(AutomationOutcome::parse),
         last_output: v.get("lastOutput").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
         running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
+        problem: v.get("problem").and_then(Value::as_str).and_then(AutomationProblem::parse),
         time,
     })
 }
@@ -332,6 +361,7 @@ struct WireAutomationFields {
     last_outcome: Option<AutomationOutcome>,
     last_output: Option<String>,
     running: bool,
+    problem: Option<AutomationProblem>,
     time: AutomationTime,
 }
 
@@ -354,6 +384,7 @@ impl WireAutomationFields {
             last_outcome: self.last_outcome,
             last_output: self.last_output.filter(|s| !s.is_empty()),
             running: self.running,
+            problem: self.problem,
             time: self.time,
         })
     }
@@ -393,6 +424,13 @@ fn fill_automation_field<'de, A: MapAccess<'de>>(
         }
         "lastOutput" => out.last_output = map.next_value::<StrictLenientString>()?.0,
         "running" => out.running = map.next_value::<StrictLenientBool>()?.0 == Some(true),
+        "problem" => {
+            out.problem = map
+                .next_value::<StrictLenientStr<'de>>()?
+                .0
+                .as_deref()
+                .and_then(AutomationProblem::parse);
+        }
         "time" => out.time = map.next_value::<WireAutomationTime>()?.0,
         _ => {
             map.next_value::<StrictIgnored>()?;

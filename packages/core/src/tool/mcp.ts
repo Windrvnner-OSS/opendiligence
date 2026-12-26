@@ -8,6 +8,7 @@ import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
 import { extension } from "mime-types"
 import { Bus } from "../bus.js"
+import { Diligence } from "../diligence/scope.js"
 import { Flag } from "../flag.js"
 
 import { Mcp } from "../mcp/index.js"
@@ -85,6 +86,7 @@ export const layer = Layer.effect(
               // MCP Apps: a tool the server shows only to its app is never offered to the model.
               if (apps && !appView(tool).visibility.includes("model")) continue
               const view = apps ? appView(tool).resourceUri : undefined
+              Diligence.mcpTools.add(name(tool.server, tool.name))
               editor.add({
                 name: tool.name,
                 options: {

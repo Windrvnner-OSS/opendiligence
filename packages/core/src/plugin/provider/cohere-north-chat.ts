@@ -12,6 +12,7 @@ import {
 import { Effect, Option, Schedule, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { Installation } from "../../diligence/installation.js"
+import { ModelRetry } from "../../model-retry.js"
 import { send } from "./cohere-north-auth.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
@@ -233,6 +234,8 @@ const chat = Effect.fn("North.chat")(function* (
       const cause = error.reason.cause
       // A gateway can lose the upstream reply after North has accepted the request.
       if (status === 502 || status === 504) return lost
+      // The connection was refused before the question was sent.
+      if (cause instanceof AIError && ModelRetry.isCertificateFailure(cause.reason)) return cause
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
         return failed(Installation.unreachable(cause.reason.cause, uncertain).message)
       if (!status || !(cause instanceof AIError)) return failed("North Chat delivery is uncertain.")

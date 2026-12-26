@@ -92,6 +92,7 @@ pub struct Skill {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub path: String,
 }
 
 /// Callback invoked when a context menu item is chosen (or `None` when dismissed).
@@ -104,7 +105,7 @@ type Catalog = (ServerKey, Attempt, Option<Vec<(String, String)>>, Option<Vec<Sk
 /// session chips.
 pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn mention_agent_label(&self, id: &str) -> String { id.to_owned() }
-    fn mention_skill_visible(&self, _id: &str) -> bool { true }
+    fn mention_skill_visible(&self, _skill: &Skill) -> bool { true }
 
     fn mentions(&self) -> &Mentions;
     fn mentions_mut(&mut self) -> &mut Mentions;
@@ -562,7 +563,7 @@ fn skills(v: &Value) -> Vec<Skill> {
     data_list(v)
         .filter_map(|s| {
             let id = s["id"].as_str()?.to_owned();
-            Some(Skill { name: s["name"].as_str().unwrap_or(&id).to_owned(), description: s["description"].as_str().unwrap_or("").to_owned(), id })
+            Some(Skill { name: s["name"].as_str().unwrap_or(&id).to_owned(), description: s["description"].as_str().unwrap_or("").to_owned(), path: s["path"].as_str().unwrap_or("").to_owned(), id })
         })
         .collect()
 }

@@ -3,7 +3,7 @@
 use std::path::{Component, Path};
 use std::sync::Arc;
 
-use opencode_kit::project::ProjectSelection;
+use opencode_kit::project::{ProjectSelection, SelectedSheet};
 use opencode_ui::palette::Pal;
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col, row, text};
 use serde_json::{Value, json};
@@ -56,7 +56,7 @@ fn is_archive_folder(name: &str) -> bool {
             && number.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The open project and its access, while its log can be changed.
+/// The open project and its access, while its logs can be changed.
 pub(super) fn target(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
     let project = &s.settings_pages().project;
     if project.server.as_ref() != Some(&s.active_server_key())
@@ -84,7 +84,7 @@ fn choose(s: &mut dyn SettingsHost, file: String, create: bool, tx: &mut Tx) {
         s.settings_pages_mut().project.workbook = Draft::New(file);
         return;
     }
-    qa_dialog::open(s, id, file);
+    qa_dialog::open(s, id, qa_dialog::Target { file, sheet: None });
 }
 
 fn pick<H: SettingsHost + 'static>(s: &mut dyn SettingsHost, create: bool, tx: &mut Tx) {
@@ -155,40 +155,94 @@ fn pick<H: SettingsHost + 'static>(s: &mut dyn SettingsHost, create: bool, tx: &
     }
 }
 
-fn save(s: &mut dyn SettingsHost, tx: &mut Tx) {
+/// A saved log as the server knows it. It keeps the saved columns when none are sent.
+fn entry(log: &SelectedSheet) -> Value {
+    json!({ "file": log.file, "sheet": log.sheet, "create": log.create })
+}
+
+fn save_new(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let Some((id, selection)) = target(s) else {
         return;
     };
     let project = &mut s.settings_pages_mut().project;
-    let qa = match &project.workbook {
-        Draft::Saved => Value::Null,
-        Draft::New(file) if allowed(&selection, file, true) => {
-            json!({ "file": file, "sheet": "Q&A", "create": true })
-        }
-        Draft::New(_) => return,
+    let Draft::New(file) = &project.workbook else {
+        return;
     };
+    if !allowed(&selection, file, true) {
+        return;
+    }
+    let mut logs: Vec<_> = selection.experimental.qa.iter().map(entry).collect();
+    logs.push(json!({ "file": file, "sheet": "Q&A", "create": true }));
     project.workbook = Draft::Saved;
     // The pressed button goes away, and focus would move to the project's name.
     tx.focus_when_shown("qa-browse", tx.focus_visible());
-    bind(s, &id, &selection, qa, None, tx);
+    bind(s, &id, &selection, logs, None, tx);
 }
 
-/// Saves `qa` as the project's log, for the dialog numbered `attempt` if it asked.
-pub(super) fn bind(
+fn remove(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
+    let Some((id, selection)) = target(s) else {
+        return;
+    };
+    let mut logs: Vec<_> = selection.experimental.qa.iter().map(entry).collect();
+    if index >= logs.len() {
+        return;
+    }
+    logs.remove(index);
+    tx.focus_when_shown("qa-browse", tx.focus_visible());
+    bind(s, &id, &selection, logs, None, tx);
+}
+
+/// Saves the dialog's `log` in the place of the one it was opened to change, or after the others.
+pub(super) fn save_chosen(
     s: &mut dyn SettingsHost,
     id: &str,
     selection: &ProjectSelection,
-    qa: Value,
+    target: &qa_dialog::Target,
+    log: Value,
+    attempt: u64,
+    tx: &mut Tx,
+) {
+    let saved = &selection.experimental.qa;
+    let is = |saved: &SelectedSheet, sheet: Option<&str>| {
+        saved.file == target.file && Some(saved.sheet.as_str()) == sheet
+    };
+    let changed = saved.iter().position(|saved| is(saved, target.sheet.as_deref()));
+    let others = saved
+        .iter()
+        .enumerate()
+        .filter(|&(i, saved)| Some(i) != changed && !is(saved, log["sheet"].as_str()));
+    let mut logs: Vec<_> = others.map(|(_, saved)| entry(saved)).collect();
+    logs.insert(changed.unwrap_or(logs.len()).min(logs.len()), log);
+    bind(s, id, selection, logs, Some(attempt), tx);
+}
+
+/// Saves `logs` as the project's logs, for the dialog numbered `attempt` if it asked.
+fn bind(
+    s: &mut dyn SettingsHost,
+    id: &str,
+    selection: &ProjectSelection,
+    logs: Vec<Value>,
     attempt: Option<u64>,
     tx: &mut Tx,
 ) {
     let body = json!({
-        "selection": { "folders": selection.folders, "files": selection.files, "experimental": { "qa": qa } },
+        "selection": { "folders": selection.folders, "files": selection.files, "experimental": { "qa": logs } },
     });
     let access = &mut s.settings_pages_mut().project.access;
     if let access::Effect::Save { field, body } = access.step(access::Event::SaveWorkbook { body, attempt }) {
         patch(s, id, field, body, tx);
     }
+}
+
+fn change(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
+    let Some((id, selection)) = target(s) else {
+        return;
+    };
+    let Some(log) = selection.experimental.qa.get(index) else {
+        return;
+    };
+    tx.instant();
+    qa_dialog::open(s, id, qa_dialog::Target { file: log.file.clone(), sheet: Some(log.sheet.clone()) });
 }
 
 pub(super) fn view<H: SettingsHost + 'static>(
@@ -198,21 +252,38 @@ pub(super) fn view<H: SettingsHost + 'static>(
 ) -> El {
     let enabled = target(s).is_some();
     let saving = matches!(s.settings_pages().project.access, Access::Saving(_));
-    let workbook = selection.experimental.qa.as_deref();
-    let replacing = workbook.is_some();
-    let saved = workbook.map_or_else(
-        || {
-            "Choose one workbook and sheet for Q&A updates. Other workbooks stay read-only."
-                .to_owned()
-        },
-        |log| format!("{} · {}", log.file, log.sheet),
-    );
-    let mut body = col()
+    let logs = selection.experimental.qa.iter().enumerate().map(|(i, log)| {
+        let name = format!("{} · {}", log.file, log.sheet);
+        // A new log has nothing to choose from until its first save.
+        let change = (!log.create).then(|| {
+            ghost_button::<H>(p, &format!("qa-change-{i}"), "Change…", None, false, enabled, move |s, tx| {
+                change(s, i, tx)
+            })
+        });
+        let remove = ghost_button::<H>(p, &format!("qa-remove-{i}"), "Remove", None, true, enabled, move |s, tx| {
+            remove(s, i, tx)
+        });
+        row()
+            .key(format!("qa-log-{i}"))
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(text(name).font(COPY).color(p.text).grow(1.0).wrap_anywhere())
+            .children(change)
+            .child(remove)
+    });
+    let body = col()
         .w_full()
         .pt(12.0)
         .gap(8.0)
-        .child(text("Q&A log").font(TITLE).color(p.text))
-        .child(text(saved).font(COPY).color(p.muted).wrap_anywhere());
+        .child(text("Q&A logs").font(TITLE).color(p.text))
+        .child(
+            text("Choose the workbooks and sheets for Q&A updates. Other workbooks stay read-only.")
+                .font(COPY)
+                .color(p.muted)
+                .wrap(),
+        )
+        .children(logs);
     let file = match &s.settings_pages().project.workbook {
         Draft::Saved => {
             let folders = new_log_folder(selection).is_some();
@@ -226,11 +297,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
                         .child(ghost_button::<H>(
                             p,
                             "qa-browse",
-                            if replacing {
-                                "Change workbook…"
-                            } else {
-                                "Choose workbook…"
-                            },
+                            "Choose workbook…",
                             None,
                             false,
                             // Keeps the focus during a save.
@@ -245,18 +312,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
                             false,
                             enabled && folders,
                             |s, tx| pick::<H>(s, true, tx),
-                        ))
-                        .children(replacing.then(|| {
-                            ghost_button::<H>(
-                                p,
-                                "qa-clear",
-                                "Clear selection",
-                                None,
-                                true,
-                                enabled,
-                                save,
-                            )
-                        })),
+                        )),
                 )
                 .children((!folders).then(|| {
                     let hint = if can_choose {
@@ -269,51 +325,38 @@ pub(super) fn view<H: SettingsHost + 'static>(
         }
         Draft::New(file) => file,
     };
-    if replacing {
-        body = body.child(
-            text("Replacing the log leaves the previous workbook unchanged.")
-                .font(COPY)
-                .color(p.muted)
-                .wrap(),
-        );
-    }
-    body = body
-        .child(text(file.clone()).font(COPY).color(p.text).wrap_anywhere())
+    body.child(text(file.clone()).font(COPY).color(p.text).wrap_anywhere())
         .child(
             text("The Q&A sheet will be created on the first approved save.")
                 .font(COPY)
                 .color(p.muted)
                 .wrap(),
-        );
-    body.child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .child(ghost_button::<H>(
-                p,
-                "qa-bind",
-                if replacing {
-                    "Replace log"
-                } else {
-                    "Use this log"
-                },
-                None,
-                false,
-                enabled && allowed(selection, file, true),
-                save,
-            ))
-            .child(ghost_button::<H>(
-                p,
-                "qa-cancel",
-                "Cancel",
-                None,
-                true,
-                true,
-                |s, tx| {
-                    tx.instant();
-                    tx.focus_when_shown("qa-browse", tx.focus_visible());
-                    s.settings_pages_mut().project.workbook = Draft::Saved;
-                },
-            )),
-    )
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(ghost_button::<H>(
+                    p,
+                    "qa-bind",
+                    "Use this log",
+                    None,
+                    false,
+                    enabled && allowed(selection, file, true),
+                    save_new,
+                ))
+                .child(ghost_button::<H>(
+                    p,
+                    "qa-cancel",
+                    "Cancel",
+                    None,
+                    true,
+                    true,
+                    |s, tx| {
+                        tx.instant();
+                        tx.focus_when_shown("qa-browse", tx.focus_visible());
+                        s.settings_pages_mut().project.workbook = Draft::Saved;
+                    },
+                )),
+        )
 }

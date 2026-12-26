@@ -405,6 +405,11 @@ fn check(app: &mut App, source: Source, destination: Destination) {
                     };
                     status_toast::show(app, entry, Some(status_toast::DURATION));
                 }
+                Some("unreadable") => status_toast::say(
+                    app,
+                    "Cited file can’t be read",
+                    "It may be open in another program, damaged or on a drive that doesn’t answer.",
+                ),
                 _ => unavailable(app),
             }
         }) as crate::jobs::Apply

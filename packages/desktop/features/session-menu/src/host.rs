@@ -229,6 +229,11 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn toast_wire_error_titled(&mut self, title: &str, error: WireError) {
         let _ = (title, error);
     }
+    /// The names of the automations that stop when session `id` on `server` is deleted.
+    fn session_automations(&self, server: &ServerKey, id: &str) -> Vec<String> {
+        let _ = (server, id);
+        Vec::new()
+    }
     /// Offers an undoable delete toast; when the toast expires or the app quits, the host calls
     /// [`crate::send_delete`], or [`crate::undelete`] if the user presses Undo.
     fn offer_delete_undo(&mut self, title: &str, server: ServerKey, session: String, hidden: Vec<SessionInfo>) {

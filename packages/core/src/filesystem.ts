@@ -135,6 +135,20 @@ const toStreamError = (target: string, cause: Environment.NotFound | Environment
     cause,
   })
 
+export type OpenError = DirectoryNotFoundError | DirectoryAccessDeniedError
+
+/** The real path of a host directory, once it can be opened. */
+export const openDirectory = (fs: FSUtil.Interface, directory: AbsolutePath) =>
+  fs.realPath(directory).pipe(
+    // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
+    Effect.tap((real) => fs.access(real, { readable: true })),
+    Effect.catch((cause): Effect.Effect<never, OpenError> => {
+      if (cause.reason._tag === "NotFound") return Effect.fail(new DirectoryNotFoundError({ directory, cause }))
+      if (FSUtil.isAccessDenied(cause)) return Effect.fail(new DirectoryAccessDeniedError({ directory, cause }))
+      return Effect.die(cause)
+    }),
+  )
+
 const baseLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -153,19 +167,7 @@ const baseLayer = Layer.effect(
     // placements keep boot realpath canonicalization and symlink containment;
     // remote reads enforce lexical containment while isolation lives at the
     // remote sandbox or worker boundary.
-    const root = environment.local
-      ? yield* fs.realPath(location.directory).pipe(
-          // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
-          Effect.tap((real) => fs.access(real, { readable: true })),
-          Effect.catch((cause): Effect.Effect<never, DirectoryNotFoundError | DirectoryAccessDeniedError> => {
-            if (cause.reason._tag === "NotFound")
-              return Effect.fail(new DirectoryNotFoundError({ directory: location.directory, cause }))
-            if (FSUtil.isAccessDenied(cause))
-              return Effect.fail(new DirectoryAccessDeniedError({ directory: location.directory, cause }))
-            return Effect.die(cause)
-          }),
-        )
-      : location.directory
+    const root = environment.local ? yield* openDirectory(fs, location.directory) : location.directory
 
     return Service.of({
       find: (input) =>

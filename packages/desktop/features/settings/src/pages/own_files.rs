@@ -57,6 +57,12 @@ fn open(s: &mut dyn SettingsHost) {
     }
 }
 
+/// Shows the folder, once it is known. Skills go in its `skills` folder.
+pub fn folder_button<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    s.settings_pages().own_files.as_ref()?;
+    Some(button(s.reveal_label(), ButtonVariant::Neutral).on_press(|s: &mut H, _: &mut Tx| open(s)).build(&kit(p)).key("settings-own-files-open"))
+}
+
 pub fn section<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let own = s.settings_pages().own_files.as_ref()?;
     let line = |words: &str| text(words.to_owned()).font(BODY).color(p.muted).wrap();
@@ -65,7 +71,6 @@ pub fn section<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .child(line("Put an AGENTS.md file with your standing instructions in this folder. Every chat follows it. Your other OpenCode settings go in opencode.json. They can't change the AI provider."))
         .children(own.followed.iter().map(|path| line(&format!("Following {path}")).color(p.text)))
         .children(own.problems.iter().map(|problem| line(problem).color(p.danger)));
-    let control = button(s.reveal_label(), ButtonVariant::Neutral).on_press(|s: &mut H, _: &mut Tx| open(s)).build(&kit(p)).key("settings-own-files-open");
-    let row = setting_with(p, "settings-own-files", "Your instructions and settings", about, control, false);
+    let row = setting_with(p, "settings-own-files", "Your instructions and settings", about, folder_button(s, p)?, false);
     Some(super::section(p, "settings-own-files-section", None, list(p, "settings-own-files-list", vec![row])))
 }

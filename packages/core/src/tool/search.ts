@@ -21,6 +21,9 @@ export const pathType = (files: Environment.Files, absolute: string, display: st
 export const unavailable = (file: string) =>
   `Unreviewed ${file}: It changed, became unavailable or was removed from the deal.`
 
+export const linked = (files: readonly string[]) =>
+  files.length ? [`Not included, because links to files and folders are not followed: ${files.join(", ")}.`] : []
+
 export const partial = "Partial search: one or more files or folders could not be read."
 
 /** Everything a search or list left out, each once. */

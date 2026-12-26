@@ -923,6 +923,44 @@ it.effect("records a failed code run, moves past its event and stays active", ()
   }),
 )
 
+it.effect("pauses instead of repeating a code run whose chat folder went away before the handoff", () =>
+  Effect.gen(function* () {
+    const f = yield* setup()
+    const { db } = yield* Database.Service
+    const gone = AbsolutePath.make(f.location.directory + "-gone")
+    let runs = 0
+    const locations = yield* LocationServiceMap.Service
+    const tools = yield* ToolRegistry.Service.pipe(Effect.provide(locations.get(f.location)))
+    yield* tools.transform((editor) =>
+      editor.add({
+        name: "note",
+        description: "Note the build",
+        input: Schema.Struct({}),
+        output: Schema.String,
+        options: { namespace: "build" },
+        execute: () =>
+          Effect.sync(() => runs++).pipe(
+            Effect.andThen(db.update(SessionTable).set({ directory: gone }).run().pipe(Effect.orDie)),
+            Effect.as({ output: "noted" }),
+          ),
+      }),
+    )
+    const watch = yield* f.create({
+      action: { type: "code", code: `await tools.build.note({}); return { send: { prompt: "Delivered" } }` },
+    })
+    yield* f.start
+    const stream = yield* f.opened
+    yield* f.event(stream.id, "one", "success")
+    expect(yield* f.settled(watch.id, (row) => row.lastOutcome === "failed")).toMatchObject({
+      status: "paused",
+      lastOutput: `This folder can't be found: ${gone}`,
+    })
+    yield* db.update(SessionTable).set({ directory: f.location.directory }).run()
+    yield* TestClock.adjust("10 minutes")
+    expect(runs).toBe(1)
+  }),
+)
+
 it.effect("records a failed event prompt, moves past its event and stays active", () =>
   Effect.gen(function* () {
     const f = yield* setup()

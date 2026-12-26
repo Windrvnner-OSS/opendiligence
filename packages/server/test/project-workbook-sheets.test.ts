@@ -52,13 +52,13 @@ it.live("project routes expose the selected Q&A log under experimental settings"
     const path = `/api/project/${data.projectID}`
     const selection = { files: ["Requests.xlsx"], folders: [] }
     const qa = { file: "Requests.xlsx", sheet: "Q&A", create: false }
-    const patched = yield* request(path, "PATCH", { selection: { ...selection, experimental: { qa } } })
+    const patched = yield* request(path, "PATCH", { selection: { ...selection, experimental: { qa: [qa] } } })
     expect(patched.status).toBe(200)
     const project = yield* Effect.promise(() => patched.json())
     expect(project.selection).toEqual({
       ...selection,
       revision: expect.any(String),
-      experimental: { qa: { ...qa, revision: expect.any(String) } },
+      experimental: { qa: [{ ...qa, revision: expect.any(String) }] },
     })
     const listed = yield* request("/api/project", "GET")
     expect(listed.status).toBe(200)
@@ -75,7 +75,7 @@ it.live("project routes expose the selected Q&A log under experimental settings"
     const legacy = yield* request(path, "PATCH", { selection: { ...expandedAccess, qa: null } })
     expect(legacy.status).toBe(200)
     expect((yield* Effect.promise(() => legacy.json())).selection).toEqual(expandedSelection)
-    const cleared = yield* request(path, "PATCH", { selection: { ...expandedAccess, experimental: { qa: null } } })
+    const cleared = yield* request(path, "PATCH", { selection: { ...expandedAccess, experimental: { qa: [] } } })
     expect(cleared.status).toBe(200)
     expect((yield* Effect.promise(() => cleared.json())).selection).toEqual({
       ...expandedAccess,

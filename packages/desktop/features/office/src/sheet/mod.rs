@@ -12,7 +12,7 @@ pub mod pointer;
 pub mod select;
 pub mod state;
 
-use office_protocol::{LAST_CELL, Range};
+use office_protocol::{LAST_CELL, Range, Results};
 use opencode_ui::palette::Pal;
 use rune::{Color, Cursor, El, Family, LineCap, ScrollPos, Shape, TextStyle, Tx, canvas, col, el, memo, row, text};
 
@@ -61,6 +61,19 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
     let grid_labels = Labels { name: active_name, ..labels.clone() };
     let grid = build_grid(id, &grid_labels, p.v2.border_focus, &key);
     let interactive = input::keys::<H>(input::pointer::<H>(grid, id, &key), id, grid_labels);
+    let notice = match snap.results {
+        Results::Saved => None,
+        Results::Calculated => Some(opencode_i18n::t!("rune.office.results.calculated")),
+        Results::Unsettled => Some(opencode_i18n::t!("rune.office.results.unsettled")),
+    };
+    let interactive = match notice {
+        None => interactive,
+        Some(notice) => {
+            let notice = text(notice.to_owned()).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(p.muted).wrap();
+            let bar = row().key("office-results").role("status").w_full().px(12.0).py(6.0).fill(p.layer1).child(notice);
+            col().w_full().grow(1.0).min_h(0.0).child(bar).child(interactive)
+        }
+    };
     // When a workbook opened during a first-time office-engine download, the plugin's document.sheets
     // was empty at OpenAsync time; render the sheet tab strip here so every sheet is reachable.
     if labels.name.is_empty() && snap.sheets.len() > 1 {

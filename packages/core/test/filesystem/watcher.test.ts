@@ -29,6 +29,7 @@ import { host } from "../plugin/host"
 
 type WatcherEvent = { file: string; event: "add" | "change" | "unlink" }
 const describeNative = process.env.CI ? describe.skip : describe
+const describeWindows = process.platform === "win32" ? describe : describe.skip
 // Windows uses its own directory watch, so CI covers it there.
 const describeDirectory = process.env.CI && process.platform !== "win32" ? describe.skip : describe
 
@@ -655,6 +656,46 @@ describeDirectory("directory watches", () => {
         rmSync(target, { recursive: true })
         yield* waitUntil(Effect.sync(() => updates.length > 0))
         expect(updates).toEqual([{ path: target, type: "delete" }])
+      }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
+    ),
+  )
+})
+
+describeWindows("watches below a root", () => {
+  it.live("let the root be renamed, and report only the watched path", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const root = path.join(directory, "Deals")
+        const [folder, other] = ["VDR", "Other"].map((name) => path.join(root, name))
+        const file = path.join(folder, "Legal", "Lease.txt")
+        mkdirSync(path.dirname(file), { recursive: true })
+        mkdirSync(other)
+        writeFileSync(file, "one")
+        const watcher = yield* Watcher.Service
+        const start = Effect.fnUntraced(function* (input: Watcher.WatchInput) {
+          const updates: Watcher.Update[] = []
+          const ready = yield* Deferred.make<void>()
+          const stream = yield* watcher.subscribe(input, Deferred.succeed(ready, undefined))
+          yield* stream.pipe(
+            Stream.runForEach((update) => Effect.sync(() => updates.push(update))),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          yield* Deferred.await(ready)
+          return updates
+        })
+        const folders = yield* start({ path: folder, type: "directory", root })
+        const files = yield* start({ path: file, type: "file", root })
+
+        writeFileSync(path.join(other, "Memo.txt"), "")
+        writeFileSync(path.join(folder, "New.txt"), "")
+        writeFileSync(file, "two")
+        for (const updates of [folders, files])
+          yield* waitUntil(Effect.sync(() => updates.some((update) => update.path === file)))
+        expect(folders.some((update) => update.path === path.join(folder, "New.txt"))).toBe(true)
+        expect(folders.filter((update) => !FSUtil.contains(folder, update.path))).toEqual([])
+        expect(files.filter((update) => update.path !== file)).toEqual([])
+
+        yield* Effect.promise(() => fs.rename(root, `${root}-1`))
       }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
     ),
   )

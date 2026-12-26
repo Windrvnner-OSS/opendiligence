@@ -4,6 +4,7 @@ import { GoRefusal } from "@opencode/schema/go-refusal"
 import { SessionError } from "@opencode/schema/session-error"
 import { PlatformError } from "effect"
 import { AppProcess } from "@opencode/util/process"
+import { Installation } from "../diligence/installation.js"
 import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
 import { Machine } from "../machine/index.js"
@@ -72,6 +73,7 @@ export function toSessionError(cause: unknown): SessionError.Error {
       if (reason.body?.includes("GoUsageLimitError")) return goLimit(reason)
     }
     if (reason._tag === "Network" && ModelRetry.isUnreachable(cause)) return unreachable(reason)
+    if (Installation.desktop && ModelRetry.isCertificateFailure(reason)) return certificate(reason)
     return providerError(legacyNames(reason).type, reason)
   }
   if (cause instanceof Permission.BlockedError) return { type: "permission.rejected", message: cause.message }
@@ -194,6 +196,20 @@ function unreachable(reason: AIError["reason"]): SessionError.Error {
   return {
     ...providerError("provider.transport", reason),
     message: `Can't reach ${host || "the provider"}. Check the network connection. (${reason.message})`,
+  }
+}
+
+// The installed app has no `opencode` command. Its service can outlive the app's window, so if it doesn't notice a new
+// certificate by itself, reopening the app may not help. Restarting the computer always does.
+function certificate(reason: AIError["reason"]): SessionError.Error {
+  const host = ("url" in reason && reason.url !== undefined && URL.parse(reason.url)?.hostname) || "the AI provider"
+  const code = ("code" in reason && reason.code) || reason.message
+  const invalid = /EXPIRED|NOT.YET.VALID|ALTNAME|HOSTNAME.MISMATCH|COMMON_NAME|DATE_INVALID|REVOKED/i.test(code)
+  return {
+    ...providerError("provider.transport", reason),
+    message: invalid
+      ? `The security certificate received for ${host} isn't valid, so the app didn't connect. Check this computer's date and time. If you're on a guest network, open a browser and sign in to the network. Then try again. If this keeps happening, contact your IT team. (${code})`
+      : `This computer doesn't trust the security certificate received for ${host}, so the app didn't connect. This is common where a company inspects web traffic. Ask your IT team to install your company's certificate on this computer, then try again. If it still fails, restart the computer. (${code})`,
   }
 }
 

@@ -251,16 +251,16 @@ fn open_doc(
     let serial = now_serial.filter(|v| v.is_finite());
     match Document::open(kind, bytes, &FontPacks::new(cjk_dir.as_deref()), serial) {
         Ok(document) => {
-            let sheets = match &document {
-                Document::Excel(x) => x.sheets.clone(),
-                _ => Vec::new(),
+            let (sheets, results) = match &document {
+                Document::Excel(x) => (x.sheets.clone(), x.results),
+                _ => Default::default(),
             };
             let pages = document
                 .pages()
                 .into_iter()
                 .map(|p| PageInfo { width: finite_dim(p.width), height: finite_dim(p.height), ..p })
                 .collect();
-            let opened = Opened { pages, sheets, wants_cjk: document.wants_cjk() };
+            let opened = Opened { pages, sheets, wants_cjk: document.wants_cjk(), results };
             out.send((Response::Opened { doc_id, opened }, Vec::new())).ok()?;
             Some(document)
         }
