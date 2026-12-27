@@ -6,7 +6,7 @@ import { DealChanges } from "@opencode/core/diligence/changes"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { tmpdir } from "../fixture/tmpdir"
 
-test("filters local dates before paging and breaks equal timestamps by path", () => {
+test("filters local dates before limiting results and breaks equal timestamps by path", () => {
   const start = +new Date(2026, 2, 8)
   const end = +new Date(2026, 2, 9)
   const entries = Array.from({ length: 220 }, (_, index) => ({
@@ -21,10 +21,13 @@ test("filters local dates before paging and breaks equal timestamps by path", ()
   expect(first.total).toBe(111)
   expect(first.files[0]).toMatchObject({ path: "late", bytes: 4 })
   expect(first.files[1]?.path).toBe("110")
-  expect(first.next).toBe(100)
-  const last = DealChanges.recent(entries, { ...range, offset: first.next! })
-  expect(last.files.map((item) => item.path)).toEqual(Array.from({ length: 11 }, (_, i) => String(i + 209)))
-  expect(last.next).toBeUndefined()
+  expect(first.files).toHaveLength(100)
+  expect(first.files.at(-1)?.path).toBe("208")
+  expect(first.truncated).toBe(true)
+  expect(first.notes.join()).toContain("Showing 100 of 111")
+  expect(first).not.toHaveProperty("next")
+  expect(DealChanges.Input.fields).not.toHaveProperty("offset")
+  expect(DealChanges.recent(entries.slice(0, 100), {}).truncated).toBe(false)
   expect(DealChanges.recent(entries, {}).files[0]?.path).toBe("000")
   expect(Schema.is(DealChanges.Input)({ since: "2026-02-30" })).toBe(false)
 })
@@ -71,6 +74,17 @@ test("each request sees current permitted paths once, including copies with old 
   await fs.utimes(at("VDR/New.xlsx"), 1000, 1000)
   const next = await scan()
   expect(next.entries).toMatchObject([{ path: "VDR/New.xlsx", modified: 1_000_000, size: 1 }])
+  await fs.cp(at("VDR/New.xlsx"), at("VDR/Copy.xlsx"), { preserveTimestamps: true })
+  const latest = await scan()
+  expect(latest.entries).toHaveLength(2)
+  for (const entry of latest.entries) {
+    const stat = await fs.stat(at(entry.path), { bigint: true })
+    expect(entry.created).toBe(stat.birthtimeMs > 0n ? Number(stat.birthtimeMs) : null)
+    expect(entry.modified).toBe(Number(stat.mtimeMs))
+  }
+  await fs.unlink(at("VDR/New.xlsx"))
+  await Bun.write(at("VDR/Copy.xlsx"), "replacement")
+  expect((await scan()).entries).toMatchObject([{ path: "VDR/Copy.xlsx", size: 11 }])
   expect((await Effect.runPromise(DealChanges.scan({ ...scope, folders: [] }))).entries).toEqual([])
   const signal = AbortSignal.abort()
   expect(await Diligence.list(scope, signal).catch((error) => error)).toBe(signal.reason)

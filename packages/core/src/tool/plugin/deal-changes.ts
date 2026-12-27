@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { Database } from "../../database/database.js"
+import { leftOut } from "../../diligence/archive.js"
 import { DealChanges } from "../../diligence/changes.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Environment } from "../../environment/index.js"
@@ -32,7 +33,7 @@ export const Plugin = {
           name,
           options: { codemode: false },
           description:
-            "List permitted files afresh, newest first. Use date created (default) for arrivals on this drive or modified for revisions. Filter by local YYYY-MM-DD dates, since inclusive and before exclusive. Use next as offset. Creation is only a proxy for arrival. Copies and sync can preserve dates. Report gaps.",
+            "List up to 100 current files for deal-wide questions, newest first. Use date created (default) for arrivals on this drive or modified for revisions. Filter by local YYYY-MM-DD dates, since inclusive and before exclusive. Drive dates do not establish upload or first access. Report omissions.",
           input: DealChanges.Input,
           execute: (input, call) =>
             Effect.gen(function* () {
@@ -71,19 +72,24 @@ export const Plugin = {
                 ...missing.map(ToolSearch.unavailable),
                 ...unread.map(ToolSearch.unreadable),
                 ...ToolSearch.linked(links),
-                ...(archives.length ? ["Archive folders excluded: " + archives.join(", ") + "."] : []),
+                ...leftOut(archives),
               ]
               const summary =
                 restricted || missing.length || unread.length || links.length
                   ? "Some files not checked"
-                  : recent.notes.length
-                    ? "Some dates unknown"
-                    : "Archive folders not checked"
+                  : recent.truncated
+                    ? "Recent file list shortened"
+                    : recent.notes.length
+                      ? "Some dates unknown"
+                      : "Archive folders not checked"
               return {
                 content: JSON.stringify({ ...recent, notes }),
-                metadata: notes.length ? { warning: { summary, details: notes } } : undefined,
+                metadata: {
+                  truncated: recent.truncated,
+                  ...(notes.length && { warning: { summary, details: notes } }),
+                },
               }
-            }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
+            }).pipe(Effect.mapError(toolFailure("Could not list recent files for this deal."))),
         }),
       )
       .pipe(Effect.orDie)

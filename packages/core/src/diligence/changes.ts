@@ -1,7 +1,6 @@
 export * as DealChanges from "./changes.js"
 
 import { Effect, Schema } from "effect"
-import { NonNegativeInt } from "../schema.js"
 import { Diligence } from "./scope.js"
 
 const day = Schema.String.check(
@@ -16,7 +15,6 @@ export const Input = Schema.Struct({
   date: Schema.optionalKey(Schema.Literals(["created", "modified"])),
   since: Schema.optionalKey(day),
   before: Schema.optionalKey(day),
-  offset: Schema.optionalKey(NonNegativeInt),
 })
 
 type Entry = { path: string; size: number; created: number | null; modified: number | null }
@@ -46,19 +44,23 @@ export function recent(entries: Entry[], input: typeof Input.Type) {
       return at === null ? !input.since && !input.before : at >= since && at < before
     })
     .sort((a, b) => (b[date] ?? -1) - (a[date] ?? -1) || (a.path < b.path ? -1 : 1))
-  const offset = input.offset ?? 0
   const iso = (at: number | null) => (at === null ? "unknown" : new Date(at).toISOString())
-  const files = matches.slice(offset, offset + 100).map((entry) => ({
+  const files = matches.slice(0, 100).map((entry) => ({
     path: entry.path,
     bytes: entry.size,
     created: iso(entry.created),
     modified: iso(entry.modified),
   }))
-  const next = offset + files.length
-  const notes = unknown.length
-    ? [
-        `Unknown ${date} date${input.since || input.before ? " (excluded from date range)" : ""}: ${unknown.map((entry) => entry.path).join(", ")}.`,
-      ]
-    : []
-  return { date, files, total: matches.length, next: next < matches.length ? next : undefined, notes }
+  const truncated = files.length < matches.length
+  const notes = []
+  if (truncated)
+    notes.push(`Showing ${files.length} of ${matches.length} matching files. ${matches.length - files.length} omitted.`)
+  if (unknown.length) {
+    const reason = input.since || input.before ? "excluded from the date range" : "sorted last"
+    const names = unknown.length <= 5 ? `: ${unknown.map((entry) => entry.path).join(", ")}` : ""
+    notes.push(
+      `Unknown ${date} date for ${unknown.length} ${unknown.length === 1 ? "file" : "files"} (${reason})${names}.`,
+    )
+  }
+  return { date, files, total: matches.length, truncated, notes }
 }
