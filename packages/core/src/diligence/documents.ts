@@ -20,7 +20,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 20
+const VERSION = 21
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -135,8 +135,19 @@ const office = Effect.fn("Documents.office")(function* (
     )
   if (result.exitCode === 2)
     return yield* new ToolFailure({ message: "Incompatible Office engine. Update Rune and retry." })
-  if (result.exitCode || result.stdoutTruncated)
-    return yield* new ToolFailure({ message: "Locked, unreadable or too large for Office extraction." })
+  if (result.stdoutTruncated) return yield* new ToolFailure({ message: "Office output exceeded the 16 MiB limit." })
+  if (result.exitCode) {
+    // Password-protected OOXML files are commonly wrapped in an older Office container.
+    if (
+      mode !== "--recalculate" &&
+      ext !== ".xls" &&
+      Buffer.from(bytes.subarray(0, 8)).toString("hex") === "d0cf11e0a1b11ae1"
+    )
+      return yield* new ToolFailure({
+        message: "This file may be password protected or saved in an older Office format.",
+      })
+    return yield* new ToolFailure({ message: "Office could not open the file. It may be damaged or unsupported." })
+  }
   return result.stdout.toString("utf8")
 })
 
@@ -355,7 +366,9 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
           ]),
         ]
       : []
-    return { rows, warnings, visual, dated: false }
+    if (!attachable(media.bytes.length) && warnings.length)
+      warnings.push("The PDF exceeds the 20 MiB attachment limit. Only extracted text was available.")
+    return { rows, warnings, visual, dated: false, pages: doc.numPages }
   } finally {
     await task.destroy()
   }
@@ -402,8 +415,8 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   files: Environment.Files,
   version: Version,
 ) {
-  const { rows, warnings, visual, dated } = yield* extracted(proc, files, version)
-  return { ...blocks(rows), warnings, visual, dated }
+  const { rows, ...details } = yield* extracted(proc, files, version)
+  return { ...blocks(rows), ...details }
 })
 
 function blocks(rows: readonly Row[]) {
@@ -422,6 +435,7 @@ function blocks(rows: readonly Row[]) {
 const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
   const [absolute, numbers, , , size] = version
   const ext = path.extname(absolute).toLowerCase()
+  if (!size) return yield* new ToolFailure({ message: "The document is empty." })
   // Large PDFs wait for their own turn, so they never hold up the other readers.
   if (ext === ".pdf") {
     const read = withPdf(files, absolute, size, pdf)
@@ -763,7 +777,8 @@ export const text = Effect.fn("Documents.text")(function* (
     const existing = caches.get(files)
     const snapshotOf = existing ?? (yield* snapshots(proc, files))
     if (!existing) caches.set(files, snapshotOf)
-    const text = found ?? (yield* snapshotOf([absolute, numbers, day, Environment.versionOf(info), info.size]))
+    const text: SavedText.Text =
+      found ?? (yield* snapshotOf([absolute, numbers, day, Environment.versionOf(info), info.size]))
     if (keeping && !found)
       yield* keeping.store.set({
         deal: keeping.deal,
@@ -772,16 +787,11 @@ export const text = Effect.fn("Documents.text")(function* (
         text,
         removals,
       })
-    const { labels, values, warnings, visual } = text
-    if (!values.length && !visual.length)
-      return yield* new ToolFailure({
-        message:
-          ext === ".pdf" && !attachable(info.size)
-            ? "No readable text. Scanned PDFs over 20 MiB can't be read."
-            : "No readable text.",
-      })
+    const { labels, values, warnings, visual, pages } = text
+    if (!values.length && !visual.length && !pages)
+      return yield* new ToolFailure({ message: ["No readable text.", ...warnings].join(" ") })
     const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
-    return { labels, values, warnings, notice, visual }
+    return { labels, values, warnings, notice, visual, pages }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
 
@@ -790,13 +800,14 @@ export const extract = Effect.fn("Documents.extract")(function* (...input: Param
   return pairs(yield* text(...input))
 })
 
-function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "warnings" | "visual"> & { readonly notice?: string }) {
+function pairs(doc: Omit<SavedText.Text, "dated"> & { readonly notice?: string }) {
   const names = lines(doc.labels)
   return {
     lines: lines(doc.values).map((value, index) => [names[index]!, value] as const),
     notice: doc.notice,
     warnings: doc.warnings,
     visual: doc.visual,
+    pages: doc.pages,
   }
 }
 
@@ -830,7 +841,7 @@ const look = Effect.fnUntraced(function* (
       .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
     const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
     const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
-    const merged = { ...blocks(rows), warnings: visual.length ? doc.warnings : [] }
+    const merged = { ...blocks(rows), pages: doc.pages, warnings: visual.length ? doc.warnings : [] }
     yield* saved.store.set({
       deal: saved.deal,
       file,
@@ -890,6 +901,10 @@ export const read = Effect.fn("Documents.read")(function* (
     return { output }
   }
   const extracted = yield* extract(proc, files, absolute, resource, saved)
+  if (range && extracted.pages !== undefined && range.first > extracted.pages)
+    return yield* new ToolFailure({
+      message: `${resource} has no pages ${input.pages}. The last page is ${extracted.pages}.`,
+    })
   const excerpt = ReadToolFileSystem.isExcerpt(input)
   const visual = excerpt ? [] : extracted.visual.filter(inRange)
   const most = reader ? PageReader.limit : attachedPages
@@ -907,7 +922,7 @@ export const read = Effect.fn("Documents.read")(function* (
   const problem =
     missing.length &&
     `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."} Tell the user.`
-  if (!doc.lines.length && (excerpt || problem))
+  if (!doc.lines.length && (!doc.visual.length || excerpt || problem))
     return yield* new ToolFailure({ message: problem || (doc.notice ?? `No readable text in ${resource}.`) })
   // Without any text, the original below tells the modeling tool that this is no input for it.
   if (doc.lines.length && (yield* WholeText)) {
@@ -957,7 +972,8 @@ export const read = Effect.fn("Documents.read")(function* (
   if (!selected && attachment) return { output: attachment, notice: pdfNotice, warning }
   if (!selected && range)
     return yield* new ToolFailure({
-      message: problem || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
+      message:
+        problem || [`${resource} has no readable text on pages ${input.pages}.`, doc.notice].filter(Boolean).join(" "),
     })
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()

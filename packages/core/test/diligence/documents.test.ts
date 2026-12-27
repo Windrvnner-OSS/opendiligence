@@ -639,6 +639,69 @@ const openPdf = (data: string, name: string, deal: string, bytes = longPdf()) =>
     }),
   )
 
+it.live("distinguishes omitted scans from nonexistent pages above the PDF attachment limit", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const data = (yield* tmpdirScoped()).path
+    const file = AbsolutePath.make("/scan.pdf")
+    const check = (mixed: boolean) =>
+      launch(data, ({ files, store, state }) =>
+        Effect.gen(function* () {
+          const pdf = pdfOf(3, (page) => (mixed && page === 1 ? "Clause 10" : undefined))
+          // Pad before the cross-reference table without changing the offsets of any objects.
+          const start = pdf.indexOf("xref")
+          const padding = ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES
+          const trailer = pdf
+            .subarray(start)
+            .toString()
+            .replace(`startxref\n${start}`, `startxref\n${start + padding}`)
+          yield* files.write(
+            file,
+            Buffer.concat([pdf.subarray(0, start), Buffer.alloc(padding, 32), Buffer.from(trailer)]),
+          )
+          const read = (pages: string) =>
+            Documents.read(proc, files, file, "scan.pdf", { pages }, { store, deal: "atlas" })
+          if (mixed) {
+            const result = yield* read("1-3")
+            expect(result.output).toMatchObject({ content: "Page 1: Clause 10" })
+            expect(result.warning?.summary).toBe("Some content not read")
+          }
+          const scan = yield* read("2-3").pipe(Effect.flip)
+          expect(scan.message).toContain(mixed ? "pages 2–3" : "pages 1–3")
+          expect(scan.message).toContain("20 MiB")
+          expect((yield* read("4").pipe(Effect.flip)).message).toContain("no pages 4")
+          return state.reads
+        }),
+      )
+    expect(yield* check(true)).toBe(1)
+    expect(yield* check(false)).toBe(1)
+    expect(yield* check(false)).toBe(0)
+  }),
+)
+
+it.live("replaces saved text from earlier reader revisions", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
+    for (const version of [17, 18, 19, 20]) {
+      const db = new Database(savedFile(data))
+      db.run("UPDATE document_text SET stamp = ? || substr(stamp, instr(stamp, ':'))", [version])
+      db.close()
+      expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
+      expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(0)
+    }
+  }),
+)
+
+it.live("identifies empty documents before attempting extraction", () =>
+  Effect.gen(function* () {
+    for (const file of ["scan.pdf", "memo.docx", "model.xlsx"]) {
+      const failure = yield* extractFile(file, new Uint8Array()).pipe(Effect.flip)
+      expect(failure.message).toContain("empty")
+    }
+  }),
+)
+
 it.live("reads a saved document again after a restart only if it changed", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path

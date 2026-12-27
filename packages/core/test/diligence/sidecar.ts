@@ -1091,7 +1091,7 @@ it.live("selected documents carry source locations through read and grep for lea
         const found = yield* call("grep", { path: file, pattern: "untrusted" })
         expect(found).toContain("Unreviewed")
         if (file === "VDR/broken.xlsx" && process.env.OPENDILIGENCE_OFFICE_ENGINE)
-          expect(found).toContain("Locked, unreadable")
+          expect(found).toContain("damaged or unsupported")
         expect(found).not.toContain("untrusted fallback")
       }
     }
