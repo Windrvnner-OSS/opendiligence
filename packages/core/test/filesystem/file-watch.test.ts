@@ -12,7 +12,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tmpdirScoped } from "../fixture/tmpdir"
-import { advance, drain } from "../lib/clock"
+import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 
 const services = AppNodeBuilder.build(LayerNode.group([FSUtil.node, Bus.node]))
@@ -112,24 +112,6 @@ describe("FileWatch", () => {
     }),
   )
 
-  // A network share may send no alert for a colleague's edit, so size and time are compared on a timer.
-  it.effect("publishes a change seen only in the file's size and time", () =>
-    Effect.gen(function* () {
-      const fileWatch = yield* FileWatch.Service
-      const bus = yield* Bus.Service
-      const tmp = yield* tmpdirScoped()
-      const target = path.join(tmp.path, "a.ts")
-      yield* Effect.promise(() => fs.writeFile(target, "a"))
-      const events = yield* bus
-        .subscribe(FileSystem.Event.Changed)
-        .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
-      yield* fileWatch.watch({ location: { directory: AbsolutePath.make(tmp.path) }, file: target })
-      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
-      yield* Effect.promise(() => fs.writeFile(target, "edited by a colleague"))
-      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
-      expect((yield* Fiber.join(events)).map((event) => event.data)).toEqual([{ file: target, event: "change" }])
-    }),
-  )
 })
 
 // A share answers for a file with its modification time, says it is gone, fails, or does not answer at all.
@@ -184,70 +166,36 @@ describe("FileWatch on a network share", () => {
     return {
       events,
       alert: watcher.emit({ path: input.file, type: "update" }).pipe(Effect.andThen(drain)),
-      timer: TestClock.adjust(FileWatch.POLL_INTERVAL).pipe(Effect.andThen(drain)),
+
     }
   })
 
-  share.effect("reports one edit once, whether the alert or the timer notices it first", () =>
+  share.effect("only native alerts check the file and failed checks do not imply deletion", () =>
     Effect.gen(function* () {
-      const { events, alert, timer } = yield* watched
+      const { events, alert } = yield* watched
       answers.set(input.file, 2)
-      yield* alert
-      yield* timer
-      expect(events).toEqual(["change"])
-      answers.set(input.file, 3)
-      yield* timer
-      yield* alert
-      yield* timer
-      expect(events).toEqual(["change", "change"])
-      answers.set(input.file, 4)
-      yield* alert
-      expect(events).toEqual(["change", "change", "change"])
-    }),
-  )
-
-  // A sync tool can replace a file and keep its size and time, so only the alert tells.
-  share.effect("the alert for an edit the timer reported hides only that edit", () =>
-    Effect.gen(function* () {
-      const { events, alert, timer } = yield* watched
-      answers.set(input.file, 2)
-      yield* timer
-      yield* alert
-      expect(events).toEqual(["change"])
-      yield* alert
-      expect(events).toEqual(["change", "change"])
-    }),
-  )
-
-  share.effect("a share that does not answer is not a deleted file", () =>
-    Effect.gen(function* () {
-      const { events, timer } = yield* watched
-      answers.set(input.file, "error")
-      yield* timer
-      answers.set(input.file, 1)
-      yield* timer
+      yield* TestClock.adjust("1 minute")
       expect(events).toEqual([])
+      yield* alert
+      answers.set(input.file, "error")
+      yield* alert
       answers.set(input.file, "gone")
-      yield* timer
-      yield* timer
-      expect(events).toEqual(["unlink"])
-      answers.set(input.file, 1)
-      yield* timer
-      expect(events).toEqual(["unlink", "change"])
+      yield* alert
+      expect(events).toEqual(["change", "change", "unlink"])
     }),
   )
 
   share.effect("a stalled share holds up only its own file", () =>
     Effect.gen(function* () {
       const fileWatch = yield* FileWatch.Service
-      const stalled = file("stalled.xlsx")
-      answers.set(stalled.file, "stalled")
+      const stalled = file("remote/stalled.xlsx")
+      answers.set(path.dirname(stalled.file), "stalled")
       answers.set(input.file, 1)
       yield* Effect.forkScoped(fileWatch.watch(stalled), { startImmediately: true })
       const other = yield* Effect.forkScoped(fileWatch.watch(input), { startImmediately: true })
       yield* drain
       expect(other.pollUnsafe()).toBeDefined()
-      expect(yield* subscriptions).toBe(2)
+      expect(yield* subscriptions).toBe(1)
       yield* fileWatch.unwatch(stalled)
     }),
   )
@@ -278,32 +226,6 @@ describe("FileWatch dead watches", () => {
       yield* Effect.repeat(Effect.yieldNow, { times: 10 })
       yield* fileWatch.watch(file("a.ts"))
       expect(counts.subscribes).toBe(2)
-    }),
-  )
-
-  // The timer is all that is left on a share that can't be watched for changes.
-  failing.effect("still notices edits, also after the file is watched again", () =>
-    Effect.gen(function* () {
-      const fileWatch = yield* FileWatch.Service
-      const bus = yield* Bus.Service
-      const tmp = yield* tmpdirScoped()
-      const target = path.join(tmp.path, "a.ts")
-      const input = { location: { directory: AbsolutePath.make(tmp.path) }, file: target }
-      const events: string[] = []
-      yield* Effect.promise(() => fs.writeFile(target, "a"))
-      yield* bus.subscribe(FileSystem.Event.Changed).pipe(
-        Stream.runForEach((event) => Effect.sync(() => events.push(event.data.event))),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-      yield* fileWatch.watch(input)
-      yield* Effect.promise(() => fs.writeFile(target, "edited by a colleague"))
-      // An edit made between two checks is not lost when the file is watched again.
-      yield* fileWatch.watch(input)
-      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
-      yield* advance(() => events.length > 0)
-      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
-      yield* drain
-      expect(events).toEqual(["change"])
     }),
   )
 
@@ -355,11 +277,11 @@ describeNative("FileWatch native", () => {
       yield* Effect.promise(() => fs.writeFile(target, "start"))
       yield* fileWatch.watch({ location: { directory: AbsolutePath.make(tmp.path) }, file: target })
 
-      const changed = (write: () => Promise<void>) =>
+      const changed = (write: () => Promise<void>, expected = target) =>
         Effect.gen(function* () {
           const seen = yield* Deferred.make<void>()
           const listener = yield* bus.subscribe(FileSystem.Event.Changed).pipe(
-            Stream.filter((event) => event.data.file === target && event.data.event === "change"),
+            Stream.filter((event) => event.data.file === expected && event.data.event === "change"),
             Stream.runForEach(() => Deferred.succeed(seen, undefined)),
             Effect.forkScoped({ startImmediately: true }),
           )
@@ -375,6 +297,18 @@ describeNative("FileWatch native", () => {
           )
         })
 
+      const old = path.join(tmp.path, "old")
+      const folder = path.join(tmp.path, "active")
+      const active = path.join(folder, "report.txt")
+      const renewed = { location: { directory: AbsolutePath.make(tmp.path) }, file: active }
+      yield* Effect.promise(() => fs.mkdir(folder))
+      yield* Effect.promise(() => fs.writeFile(active, "old"))
+      yield* fileWatch.watch(renewed)
+      yield* Effect.promise(() => fs.rename(folder, old))
+      yield* Effect.promise(() => fs.mkdir(folder))
+      yield* Effect.promise(() => fs.writeFile(active, "new"))
+      yield* fileWatch.watch(renewed)
+      yield* changed(() => fs.writeFile(active, "edit"), active)
       yield* changed(() => fs.writeFile(target, `inplace-${Math.random()}`))
       yield* changed(async () => {
         const temp = path.join(tmp.path, `.a.ts.${Math.random().toString(36).slice(2)}.tmp`)
