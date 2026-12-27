@@ -1,5 +1,9 @@
 export * as ToolSearch from "./search.js"
 
+import path from "node:path"
+import type { Permission } from "../permission.js"
+import type { FileAccess } from "../file-access.js"
+import { Diligence } from "../diligence/scope.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { Environment } from "../environment/index.js"
@@ -48,3 +52,21 @@ export const bounded = <A, E, R>(limit: number, search: (limit: number) => Effec
         ),
     }),
   )
+
+export const unpermitted = "Partial search: read permission unavailable for one or more files."
+
+// Check the name alone so missing paths and excluded links also obey read denials.
+export const readable = (
+  access: FileAccess.Interface,
+  permission: Permission.Interface,
+  scope: Diligence.Scope,
+  requester: ReturnType<typeof Permission.invocation>,
+) =>
+  Effect.fnUntraced(function* (file: string) {
+    const absolute = path.resolve(scope.root, file)
+    if (!Diligence.includes(scope, absolute)) return false
+    const source = yield* access.resolve({ path: absolute })
+    if (source.environment.id !== Environment.localID || source.absolute !== absolute || source.externalDirectory)
+      return false
+    return yield* permission.allows({ action: "read", resources: [source.resource], ...requester })
+  })

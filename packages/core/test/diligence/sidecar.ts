@@ -311,7 +311,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect(JSON.stringify((yield* invoke("financial_model", { code, source: "VDR/claim.txt" })).content)).toContain(
         '\\"result\\":true',
       )
-      expect(JSON.stringify((yield* invoke("deal_changes", {})).content)).toContain("changes")
+      expect(JSON.stringify((yield* invoke("deal_changes", {})).content)).toContain("files")
       for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"]) {
         expect((yield* invoke("read", { path }).pipe(Effect.result))._tag).toBe("Failure")
         expect((yield* invoke("financial_model", { code, source: path }).pipe(Effect.result))._tag).toBe("Failure")
@@ -408,13 +408,13 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect(checked.metadata).toMatchObject({
       warning: {
         summary: "Some files not checked",
-        details: [expect.stringContaining("This deal was first checked at "), linked],
+        details: expect.arrayContaining([linked]),
       },
     })
     const initial = JSON.stringify(checked.content)
-    expect(initial).not.toContain("claim.txt")
-    // Without this, a first check looks the same as a deal in which nothing changed.
-    expect(initial).toContain("This deal was first checked at ")
+    expect(initial).toContain("claim.txt")
+    expect(initial).toContain("created")
+    expect(initial).not.toContain("denied.txt")
     yield* write("VDR/new.txt", "New arrival")
     yield* checkSource("VDR/new.txt", "New arrival")
     expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
@@ -651,7 +651,9 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     expect((yield* call("grep", { pattern: "Lease" })).metadata).toMatchObject(warned)
     expect((yield* call("glob", { pattern: "**/*", limit: 1 })).metadata).toMatchObject(warned)
     const checked = yield* call("deal_changes", {})
-    expect(JSON.stringify(checked.content)).toContain(all)
+    expect(JSON.stringify(checked.content)).toContain(
+      "Archive folders excluded: Archive, Evidence/Terms/00 - Archives, Evidence/Terms/99_ARCHIVE.",
+    )
     expect(checked.metadata).toMatchObject({ warning: { summary: "Archive folders not checked" } })
     expect(checked.metadata).not.toHaveProperty("warning.minor")
     const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
@@ -662,12 +664,11 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
     expect(whole.metadata).not.toHaveProperty("warning")
     expect(current.metadata).not.toHaveProperty("warning")
-    // Every check says since when changes are known. Alone, that must not look like something is missing.
     yield* write("Lease.txt", "Lease")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["Lease.txt"] } })
-    expect((yield* call("deal_changes", {})).metadata).toMatchObject({
-      warning: { summary: "Earlier changes not known", minor: true },
-    })
+    const recent = yield* call("deal_changes", { date: "modified" })
+    expect(recent.metadata).not.toHaveProperty("warning")
+    expect(JSON.stringify(recent.content)).toContain("Lease.txt")
   }),
 )
 

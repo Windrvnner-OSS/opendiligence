@@ -7,7 +7,6 @@ import { TestClock } from "effect/testing"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
-import { DealChanges } from "@opencode/core/diligence/changes"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -107,8 +106,10 @@ const select = Effect.fnUntraced(function* (
 
 // As the app does while a deal is open: note the selected files and the folder itself.
 const observe = Effect.fnUntraced(function* (deal: Deal) {
-  const project = { id: deal.id, directory: deal.canonical, canonical: deal.canonical }
-  return (yield* yield* DealChanges.track(project)).entries
+  const scope = yield* Diligence.current((yield* Database.Service).db, deal.id, deal.canonical)
+  const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+  yield* SameDeal.remember(scope, listing.files.sort())
+  return listing
 })
 
 const room = Effect.fnUntraced(function* (root: string, names = files) {
@@ -208,7 +209,7 @@ it.live("a deal whose address is gone moves to the new one with everything it ha
     const saved = (yield* projects.list()).find((item) => item.id === old.id)?.selection
     yield* Effect.promise(() => fs.rename(at("Atlas"), at("Atlas-1")))
     // The share dropped while the deal was open, so every file was last seen as unavailable.
-    expect((yield* observe(old)).every((entry) => entry.change === "unavailable")).toBe(true)
+    expect((yield* observe(old)).missing).toHaveLength(2)
     const moved: string[] = []
     yield* bus.subscribe(SessionEvent.Moved).pipe(
       Stream.runForEach((event) => Effect.sync(() => moved.push(event.data.sessionID))),
@@ -237,10 +238,8 @@ it.live("a deal whose address is gone moves to the new one with everything it ha
     yield* Effect.yieldNow
     expect(moved.toSorted()).toEqual([lead, reviewer].toSorted())
     expect(yield* kv.get(saveKey(deal))).toEqual({ id: "save", file: qa.file })
-    // Changes continue from what was last seen under the old address.
-    yield* write(deal.canonical, ["VDR/Amendment.txt"])
-    const changes = (yield* observe(deal)).filter((entry) => entry.change)
-    expect(changes.map((entry) => [entry.path, entry.change])).toEqual([["VDR/Amendment.txt", "added"]])
+    expect(yield* kv.get(Diligence.identityKey(deal.id, deal.canonical))).toBeDefined()
+    expect(yield* kv.get(Diligence.identityKey(old.id, old.canonical))).toBeUndefined()
 
     // Nothing stays behind that could grant access.
     expect(yield* kv.get(selectionKey(old))).toBeUndefined()

@@ -13,6 +13,7 @@ import { Ripgrep } from "../ripgrep.js"
 import { RipgrepBinary } from "../ripgrep/binary.js"
 import { ignored } from "./archive.js"
 import { Documents } from "./documents.js"
+import { SameDeal } from "./same-deal.js"
 import { SavedText } from "./saved-text.js"
 import { Diligence } from "./scope.js"
 
@@ -67,6 +68,7 @@ export const Plugin = {
         pattern: "**/*",
         limit: Number.POSITIVE_INFINITY,
       })
+      yield* SameDeal.remember(scope, files.map((file) => file.path).sort())
       yield* Effect.forEach(
         files.filter((file) => Documents.supports(file.path)),
         (file) =>

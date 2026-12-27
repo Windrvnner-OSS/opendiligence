@@ -19,13 +19,12 @@ import type { AbsolutePath } from "../schema.js"
 import { SessionEvent } from "../session/event.js"
 import { SessionTable } from "../session/sql.js"
 import { isScratchFile } from "./archive.js"
-import { DealChanges } from "./changes.js"
 import { WorkbookFiles } from "./qa/files.js"
 import { WorkbookRestore } from "./qa/restore.js"
 import { Diligence } from "./scope.js"
 
 // A deal is kept under its folder's address: the project ID is a hash of it, and the chats, file
-// selection, change inventory and last Q&A save are stored under that ID and address. One folder
+// selection, identity sample and last Q&A save are stored under that ID and address. One folder
 // can have several addresses (\\nas\deals and \\192.168.1.20\deals, or /Volumes/Deals-1 after a
 // remount), and every one of them must open the same deal.
 
@@ -42,14 +41,23 @@ export const Stat = Context.Reference<(directory: string) => Promise<BigIntStats
 
 type Row = typeof ProjectTable.$inferSelect
 type Deal = Pick<Row, "id" | "worktree">
-type Inventory = NonNullable<Effect.Success<ReturnType<typeof DealChanges.inventory>>>
+// Older installations also recorded changes. Only the file identities are used.
+const Identity = Schema.Struct({
+  entries: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      stamp: Schema.NullOr(Schema.String),
+      last: Schema.optionalKey(Schema.Struct({ stamp: Schema.String })),
+    }),
+  ),
+})
+type Identity = typeof Identity.Type
 /** What a matching deal's own address has now: this folder, nothing, or another folder. */
 type State = "same" | "gone" | "different"
 
-const current = (deal: Deal) => ({ id: deal.id, directory: deal.worktree, canonical: deal.worktree })
 const keys = {
   selection: (deal: Deal) => Diligence.selectionKey(deal.id, deal.worktree),
-  inventory: (deal: Deal) => DealChanges.key(current(deal)),
+  identity: (deal: Deal) => Diligence.identityKey(deal.id, deal.worktree),
   save: (deal: Deal, file: string) => WorkbookFiles.backupKey({ projectId: deal.id, root: deal.worktree }, file),
   // The folder's file number when it was last opened, to know it by once its address is gone.
   folder: (deal: Deal) => JSON.stringify(["deal_folder", deal.id, deal.worktree]),
@@ -60,29 +68,45 @@ const decodeSeparate = Schema.decodeUnknownSync(Schema.Array(Project.ID))
 const decodeSave = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
 
 // For a file it just wrote to a share, a Mac can report its own guess at the times, a moment off.
-// Shares count in steps of 100 ns and that guess is finer, which tells the two apart. The list of
-// changed files stays strict: there, allowing for a guess could hide a real edit.
+// Shares count in steps of 100 ns and that guess is finer, which tells the two apart.
 function sameTime(a: string, b: string) {
   if (a === b) return true
   const [one, two] = [BigInt(a), BigInt(b)]
   return (one % 100n === 0n) !== (two % 100n === 0n) && Math.abs(Number(one - two)) < 1_000_000_000
 }
 
-/** Whether two inventory stamps, from any addresses of a share, are of the very same file. */
+/** Use the existing preparation listing. A disconnected drive must not erase the last usable sample. */
+export const remember = Effect.fn("SameDeal.remember")(function* (scope: Diligence.Scope, files: string[]) {
+  const kv = yield* KV.Service
+  const db = (yield* Database.Service).db
+  const step = Math.max(1, Math.ceil(files.length / SAMPLE))
+  const entries = []
+  for (let batch = 0; batch < Math.min(step, BATCHES) && entries.length < SAMPLE; batch++) {
+    const sample = files.filter((_, index) => index % step === batch)
+    const stats = yield* Effect.promise((signal) => Diligence.metadata(scope, signal, sample))
+    for (const { path, stat } of stats)
+      if (stat?.isFile() && stat.ino && stat.nlink === 1n) entries.push({ path, stamp: Environment.stampOf(stat) })
+    if (entries.length >= Math.min(ENOUGH, files.length)) break
+  }
+  if (!entries.length || (yield* Diligence.current(db, scope.projectId, scope.root)).revision !== scope.revision) return
+  yield* kv.set(Diligence.identityKey(scope.projectId, scope.root), { entries: entries.slice(0, SAMPLE) })
+})
+
+/** Whether two file stamps, from any addresses of a share, are of the very same file. */
 export function sameStamp(a: string, b: string) {
   const [one, two] = [a.split(":"), b.split(":")]
   return one[0] === two[0] && sameTime(one[1]!, two[1]!) && sameTime(one[2]!, two[2]!) && one[3] === two[3]
 }
 
 // Names, sizes and dates prove nothing: deal rooms are full of copies of the same templates. The
-// inventory also has each file's number and change time, which a copy never shares. A file with
+// identity also has each file's number and change time, which a copy never shares. A file with
 // several hard links does share them, and some backup and dedupe tools link identical files into
 // many folders, so it proves nothing either. Most of the files left must be the very same ones.
-async function sameFiles(inventory: Inventory, logs: string[], read: (file: string) => Promise<BigIntStats>) {
-  const present = inventory.entries.filter((entry) => entry.stamp !== null)
+async function sameFiles(identity: Identity, logs: string[], read: (file: string) => Promise<BigIntStats>) {
+  const present = identity.entries.filter((entry) => entry.stamp !== null)
   // A share that dropped while the app ran left every file unavailable, with what was last seen.
-  const files = (present.length ? present : inventory.entries).flatMap((entry) => {
-    const stamp = entry.change === "unavailable" ? entry.last?.stamp : entry.stamp
+  const files = (present.length ? present : identity.entries).flatMap((entry) => {
+    const stamp = entry.stamp ?? entry.last?.stamp
     // Some file systems have no file numbers and report 0.
     return stamp && !stamp.endsWith(":0") ? [{ path: entry.path, stamp }] : []
   })
@@ -141,11 +165,11 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orDie))
   })
 
-  const visit = async (deal: Deal, folder: string, inventory: Inventory, logs: string[]): Promise<State> => {
+  const visit = async (deal: Deal, folder: string, identity: Identity, logs: string[]): Promise<State> => {
     const info = await stat(deal.worktree).catch(() => undefined)
     if (!info?.isDirectory()) return "gone"
     const read = (file: string) => fs.lstat(path.join(deal.worktree, file), { bigint: true })
-    if (String(info.ino) === folder && (await sameFiles(inventory, logs, read))) return "same"
+    if (String(info.ino) === folder && (await sameFiles(identity, logs, read))) return "same"
     // macOS can leave an empty folder where a share was mounted.
     const names = await fs.readdir(deal.worktree).catch(() => [])
     return names.every(isScratchFile) ? "gone" : "different"
@@ -156,8 +180,8 @@ export const make = Effect.gen(function* () {
   // Whether `deal` is the one in the folder `here`, whose file number is `folder`. Only the files
   // of `here` are read until they match. Then the deal's own address is, as opening it would do.
   const compare = Effect.fnUntraced(function* (deal: Row, here: Deal, folder: string) {
-    const inventory = yield* DealChanges.inventory(kv, current(deal))
-    if (!inventory) return
+    const identity = yield* kv.get(keys.identity(deal))
+    if (!Schema.is(Identity)(identity)) return
     const scope = yield* Diligence.current(db, deal.id, deal.worktree)
     const logs = scope.logs.map((log) => log.file)
     // resolveRead refuses links, so a folder of shortcuts into a deal is not the deal.
@@ -165,9 +189,9 @@ export const make = Effect.gen(function* () {
       Diligence.resolveRead({ ...scope, root: here.worktree }, file, "file").then((absolute) =>
         fs.lstat(absolute, { bigint: true }),
       )
-    if (!(yield* Effect.promise(() => sameFiles(inventory, logs, read)))) return
+    if (!(yield* Effect.promise(() => sameFiles(identity, logs, read)))) return
     const key = folder + ":" + deal.worktree
-    const visiting = visits.get(key) ?? visit(deal, folder, inventory, logs).finally(() => visits.delete(key))
+    const visiting = visits.get(key) ?? visit(deal, folder, identity, logs).finally(() => visits.delete(key))
     visits.set(key, visiting)
     const state = yield* Effect.promise(() => visiting).pipe(
       Effect.timeoutOption(ADDRESS_TIMEOUT),
@@ -192,7 +216,7 @@ export const make = Effect.gen(function* () {
             const files = [...new Set(saves.flat().map(({ value }) => `${decodeSave(value).file}`))]
             const both = [from, to].flatMap((deal) => [
               keys.selection(deal),
-              keys.inventory(deal),
+              keys.identity(deal),
               ...files.map((file) => keys.save(deal, file)),
             ])
             const rows = yield* db.select().from(KVTable).where(inArray(KVTable.key, both)).all().pipe(Effect.orDie)
@@ -217,7 +241,7 @@ export const make = Effect.gen(function* () {
             yield* db.delete(KVTable).where(inArray(KVTable.key, both)).run().pipe(Effect.orDie)
             const values = [
               { key: keys.selection(to), source: row(keys.selection(kept)) },
-              { key: keys.inventory(to), source: row(keys.inventory(kept)) ?? row(keys.inventory(other)) },
+              { key: keys.identity(to), source: row(keys.identity(kept)) },
               ...settled.map(({ file, source }) => ({ key: keys.save(to, file), source })),
             ].flatMap(({ key, source }) => (source ? [{ ...source, key }] : []))
             if (values.length) yield* db.insert(KVTable).values(values).run().pipe(Effect.orDie)
