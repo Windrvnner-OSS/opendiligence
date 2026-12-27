@@ -1,5 +1,6 @@
 export * as DealSearch from "./search.js"
 
+import { historicalSource } from "./archive.js"
 import path from "node:path"
 import { FileSystem } from "../filesystem.js"
 
@@ -305,6 +306,7 @@ export const warning = (
   // Text in plain English letters is found whatever the others were guessed to be.
   if (/[^\x00-\x7f]/.test(pattern) && input.some((note) => note.kind === "letters"))
     return { summary: letters, details }
+  if (archives.includes(historicalSource)) return { summary: "Historical sources", details }
   if (archives.length) return { summary: "Archive folders not searched", details }
   if (input.every((note) => note.kind === "letters")) return { summary: letters, details, minor: true }
   return { summary: "Some details not searched", details, minor: true }

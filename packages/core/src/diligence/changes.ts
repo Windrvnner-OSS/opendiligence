@@ -62,7 +62,3 @@ export function recent(entries: Entry[], input: typeof Input.Type) {
     : []
   return { date, files, total: matches.length, next: next < matches.length ? next : undefined, notes }
 }
-
-// Searches need a fresh account of excluded links even before a recent-file request.
-export const links = (scope: Diligence.Scope, input: string) =>
-  Effect.promise(async (signal) => (await Diligence.list(scope, signal, input)).links)

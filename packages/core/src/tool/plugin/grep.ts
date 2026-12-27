@@ -2,8 +2,6 @@ import { AppProcess } from "@opencode/util/process"
 import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { DealSearch } from "../../diligence/search.js"
-import { leftOut, skipping } from "../../diligence/archive.js"
-import { DealChanges } from "../../diligence/changes.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -64,7 +62,6 @@ const note = (match: EncodedOutput[number], width = Ripgrep.MAX_LINE_CHARS) => {
 const show = (match: EncodedOutput[number]) => `  Line ${match.line}${note(match)}: ${match.text}`
 
 // Names no file, because the chat may not read it.
-const unpermitted = "Partial search: read permission unavailable for one or more files."
 
 const notice = (shown: number) =>
   `(Results are truncated: showing first ${shown} results. Consider using a more specific path or pattern.)`
@@ -120,7 +117,7 @@ export const Plugin = {
       input: Ripgrep.GrepInput,
       notes: DealSearch.Note[],
       general: Set<string>,
-      exclude: (file: string) => boolean,
+      files: RelativePath[],
     ) {
       if (!proc || !scoped || !saved) return []
       const onUnreadable = (files: readonly (string | undefined)[]) =>
@@ -135,19 +132,6 @@ export const Plugin = {
         crlf: true,
         limit: Number.POSITIVE_INFINITY,
       }
-      // Enumerate the same selection once. Never grep raw Office archives or PDF streams.
-      const entries = yield* ripgrep.glob({
-        environment: options.environment,
-        cwd: options.cwd,
-        targets: options.targets,
-        exclude,
-        hidden: true,
-        pattern: options.include ?? "**/*",
-        limit: Number.POSITIVE_INFINITY,
-        onUnreadable,
-      })
-      // ripgrep lists files in a different order each time.
-      const files = entries.map((entry) => entry.path).toSorted()
       const found = new Map<string, DealSearch.Found>()
       // Every file is searched, and each keeps as many matches as it can still show.
       const progress = { searched: 0, share: input.limit, reportedAt: yield* Clock.currentTimeMillis }
@@ -173,7 +157,9 @@ export const Plugin = {
             Effect.promise(() => Diligence.resolveRead(latest, file, "file").catch(() => undefined)),
           ),
         )
-      const changed = (file: string) => void notes.push(DealSearch.unavailable(file))
+      const changed = (file: string) => {
+        if (!notes.some((note) => note.file === file && note.kind === "unread")) notes.push(DealSearch.unreadable(file))
+      }
       const check = Effect.fnUntraced(function* (file: string) {
         const absolute = yield* resolve(file)
         if (!absolute) {
@@ -188,7 +174,7 @@ export const Plugin = {
           ...Permission.invocation(context),
         })
         if (!allowed) {
-          general.add(unpermitted)
+          general.add(ToolSearch.unpermitted)
           return
         }
         return source
@@ -371,8 +357,13 @@ export const Plugin = {
               return
             }
             // Such as a scan. The copy of an empty text file has no labels.
-            if (!values.length && labels) notes.push({ kind: "unread", file, text: "No readable text." })
-            if (!values.length) return
+            if (!values.length) {
+              const detail = DealSearch.coverage(file, warnings).flatMap((note) =>
+                note.kind === "part" ? [note.text] : [],
+              )
+              if (labels) notes.push({ kind: "unread", file, text: ["No readable text.", ...detail].join(" ") })
+              return
+            }
             notes.push(...DealSearch.coverage(file, warnings))
             pending.push({ file, labels, values })
             if (full(pending)) yield* flush(pending.splice(0))
@@ -393,7 +384,7 @@ export const Plugin = {
           name,
           options: { codemode: false },
           description: scoped
-            ? "Search selected text, CSV, PDF, Word, Excel and PowerPoint contents with ripgrep regex or literal text, one line at a time. All selected files are searched. Use path or include to narrow. Cite the file and source location in each match. Searches PDF text only. To see more of a PDF match, read its page with pages."
+            ? "Search selected text, CSV, PDF, Word, Excel and PowerPoint contents with ripgrep regex or literal text, one line at a time. Archive folders are skipped unless path points into one. Use path or include to narrow. Cite the file and source location in each match. Searches PDF text only. To see more of a PDF match, read its page with pages."
             : "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
           input: Input,
           output: Output,
@@ -423,48 +414,43 @@ export const Plugin = {
               const maxBytes = Config.latest(yield* config.entries(), "tool_output")?.max_bytes
               const root = target.absolute
               if (scope) {
-                const missing: string[] = []
-                const links: string[] = []
                 const latest = yield* scoped(context.sessionID)
-                const targets = yield* Effect.promise(() =>
-                  Diligence.searchTargets(latest, input.path ?? ".", input.include, true, missing, links),
+                const canRead = ToolSearch.readable(access, permission, latest, Permission.invocation(context))
+                const selection = yield* ToolSearch.selected(
+                  latest,
+                  canRead,
+                  ripgrep,
+                  target.environment,
+                  input.path ?? ".",
+                  input.include ?? "**/*",
+                  true,
                 )
-                const notes: DealSearch.Note[] = missing.map(DealSearch.unavailable)
-                const general = new Set<string>()
-                const skipped = skipping()
-                // A deal is searched to the end, however long that takes. The user sees its progress and can stop it.
+                const { general, archives } = selection
+                const notes: DealSearch.Note[] = [
+                  ...selection.missing.map(DealSearch.unavailable),
+                  ...selection.closed.map(DealSearch.unreadable),
+                ]
                 const found = yield* selected(
-                  scope,
+                  latest,
                   context,
-                  { ...input, environment: target.environment, cwd: root, targets, limit: maximum },
+                  { ...input, environment: target.environment, cwd: root, limit: maximum },
                   notes,
                   general,
-                  skipped.exclude,
+                  selection.entries.map((item) => item.path).sort(),
                 )
-                const left = new Set([...links, ...(yield* DealChanges.links(latest, input.path ?? "."))])
-                const named = yield* Effect.filter([...left].toSorted(), (link) =>
-                  access.resolve({ path: path.resolve(scope.root, link) }).pipe(
-                    Effect.flatMap((source) =>
-                      permission.allows({
-                        action: "read",
-                        resources: [source.resource],
-                        ...Permission.invocation(context),
-                      }),
-                    ),
-                  ),
-                )
-                if (named.length < left.size) general.add(unpermitted)
-                const linked = ToolSearch.linked(named)
-                const archives = leftOut(skipped.folders)
+                const visible = yield* Effect.filter(notes, (note) => canRead(note.file))
+                if (visible.length !== notes.length) general.add(ToolSearch.unpermitted)
+                const current = yield* scoped(context.sessionID)
+                if (current.revision !== latest.revision || current.root !== latest.root) return yield* Effect.interrupt
                 return {
                   ...DealSearch.render(
                     found,
                     maximum,
-                    [...general, ...linked, ...DealSearch.notes(notes), ...archives],
+                    [...general, ...DealSearch.notes(visible, true), ...archives],
                     maxBytes ?? ToolOutput.MAX_BYTES,
                     (match) => show({ ...match, text: match.text.trimEnd() }),
                   ),
-                  warning: DealSearch.warning(notes, [...general, ...linked], archives, input.pattern),
+                  warning: DealSearch.warning(visible, [...general], archives, input.pattern),
                 }
               }
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")

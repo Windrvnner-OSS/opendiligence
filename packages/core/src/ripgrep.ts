@@ -110,6 +110,8 @@ export interface GlobInput {
   /** Explicit paths relative to cwd. An empty selection must never fall back to ".". */
   readonly targets?: readonly string[]
   readonly pattern: string
+  /** Exact excluded directories relative to cwd. Prune them during native traversal. */
+  readonly prune?: readonly string[]
   /** Skip paths before counting results or passing them on to a content search. */
   readonly exclude?: (relative: string) => boolean
   readonly limit: number
@@ -277,6 +279,7 @@ const layer = Layer.effect(
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
             `--glob=${input.pattern}`,
+            ...(input.prune ?? []).map((folder) => "--glob=!/" + folder.replace(/[\\*?[\]{}]/g, "\\$&")),
             // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",

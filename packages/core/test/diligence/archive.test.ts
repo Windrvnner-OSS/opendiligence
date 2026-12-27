@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { inArchive, isArchiveFolder, leftOut, skipping } from "@opencode/core/diligence/archive"
+import { inArchive, isArchiveFolder, ignored, leftOut } from "@opencode/core/diligence/archive"
 
 test("archive folders match whole names with an optional number and separator", () => {
   for (const name of ["Archive", "aRcHivEs", "0. Archive", "00 - Archives", "99_ARCHIVE", "1 Archive"]) {
@@ -29,17 +29,10 @@ test("only directory components mark a file as historical, at any depth", () => 
   expect(inArchive("Q&A/Archive.xlsx")).toBe(false)
 })
 
-test("files left out are counted by their outermost archive folder, without lock files", () => {
-  const { exclude, folders } = skipping()
-  const files = ["VDR/Archive/a.pdf", "VDR/Archive/2024/1. Archive/b.pdf", "VDR/Archive/~$a.docx", "Archive\\c.pdf"]
-  for (const file of files) expect(exclude(file)).toBe(true)
-  expect(exclude("VDR/~$a.docx")).toBe(true)
-  expect(exclude("VDR/Archive.pdf")).toBe(false)
-  expect(leftOut(folders)).toEqual([
-    "Files left out because they are in Archive folders: Archive (1), VDR/Archive (2).",
-  ])
-  expect(leftOut(new Map())).toEqual([])
-  expect(leftOut(new Map([["Archive", undefined]]))).toEqual([
-    "Files left out because they are in Archive folders: Archive (couldn't be counted).",
-  ])
+test("report archive folders without counting or naming their files", () => {
+  expect(ignored("VDR/Archive/a.pdf")).toBe(true)
+  expect(ignored("VDR/~$a.docx")).toBe(true)
+  expect(ignored("VDR/Archive.pdf")).toBe(false)
+  expect(leftOut(["Archive", "VDR/Archive"])).toEqual(["Archive folders excluded: Archive, VDR/Archive."])
+  expect(leftOut([])).toEqual([])
 })

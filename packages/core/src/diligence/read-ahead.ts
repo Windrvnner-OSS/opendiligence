@@ -9,9 +9,6 @@ import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { Location } from "../location.js"
-import { Ripgrep } from "../ripgrep.js"
-import { RipgrepBinary } from "../ripgrep/binary.js"
-import { ignored } from "./archive.js"
 import { Documents } from "./documents.js"
 import { SameDeal } from "./same-deal.js"
 import { SavedText } from "./saved-text.js"
@@ -31,8 +28,6 @@ export const Plugin = {
     if (location.workspaceID || environment.id !== Environment.localID || deal.startsWith("scratch-")) return
     const db = (yield* Database.Service).db
     const proc = yield* AppProcess.Service
-    const ripgrep = yield* Ripgrep.Service
-    const binary = yield* RipgrepBinary.Service
     const access = yield* FileAccess.Service
     const store = yield* SavedText.Service
     const bus = yield* Bus.Service
@@ -55,30 +50,20 @@ export const Plugin = {
 
     const read = Effect.gen(function* () {
       yield* clean
-      // The app ships ripgrep. Without a copy, only a search downloads one.
-      if (!(yield* binary.installed)) return
       const scope = yield* Diligence.current(db, deal, location.project.directory)
       const removals = store.removals(deal)
-      const files = yield* ripgrep.glob({
-        environment,
-        cwd: scope.root,
-        targets: yield* look(() => Diligence.searchTargets(scope, ".")),
-        exclude: ignored,
-        hidden: true,
-        pattern: "**/*",
-        limit: Number.POSITIVE_INFINITY,
-      })
-      yield* SameDeal.remember(scope, files.map((file) => file.path).sort())
+      const { files } = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+      yield* SameDeal.remember(scope, files.sort())
       yield* Effect.forEach(
-        files.filter((file) => Documents.supports(file.path)),
+        files.filter(Documents.supports),
         (file) =>
           Effect.gen(function* () {
             if (store.removals(deal) !== removals) return
             const latest = yield* Diligence.current(db, deal, scope.root)
-            const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file.path, "file"))
+            const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file, "file"))
             const source = yield* access.resolve({ path: absolute })
             if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
-            yield* Documents.save(proc, source.environment.files, source.absolute, file.path, {
+            yield* Documents.save(proc, source.environment.files, source.absolute, file, {
               store,
               deal,
               removals,

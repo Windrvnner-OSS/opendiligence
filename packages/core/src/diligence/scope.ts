@@ -234,7 +234,7 @@ export async function targets(
 }
 
 /** A current listing for dates, read-ahead and search omissions. Never follow links or count archive contents. */
-export async function list(scope: Scope, signal: AbortSignal, input = ".") {
+export async function list(scope: Scope, signal: AbortSignal, input = ".", collectFiles = true) {
   const files = new Set<string>()
   const missing: string[] = []
   const unread: string[] = []
@@ -247,7 +247,7 @@ export async function list(scope: Scope, signal: AbortSignal, input = ".") {
   function add(file: string, directory: boolean) {
     if (!historical && directory && inArchive(file + "/")) archives.push(file)
     else if (directory) pending.push(file)
-    else if (!isScratchFile(file)) files.add(file)
+    else if (collectFiles && !isScratchFile(file)) files.add(file)
   }
   for (const root of roots) add(path.relative(scope.root, root.absolute).replaceAll(path.sep, "/"), root.directory)
   while (pending.length) {
@@ -282,15 +282,12 @@ export async function metadata(scope: Scope, signal: AbortSignal, files: string[
 }
 
 // rg always includes explicit file arguments, even if they do not match its --glob.
-export async function searchTargets(
+export function searchTargets(
   scope: Scope,
-  input: string,
+  checked: Awaited<ReturnType<typeof targets>>,
   pattern?: string,
   hidden = true,
-  missing: string[] = [],
-  links: string[] = [],
 ) {
-  const checked = await targets(scope, input, missing, links)
   return checked.flatMap(({ absolute, directory }) => {
     const relative = path.relative(scope.root, absolute)
     if (!hidden && relative.split(path.sep).some((part) => part.startsWith("."))) return []

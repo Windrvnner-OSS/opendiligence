@@ -361,7 +361,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     // A link is named wherever its files are left out, and never followed.
     const linked = "Not included, because links to files and folders are not followed: VDR/outside."
     const folder = yield* call("read", { path: "VDR" })
-    expect(folder.output).toMatchObject({ entries: ["claim.txt", "denied.txt"] })
+    expect(folder.output).toMatchObject({ entries: ["claim.txt"] })
     for (const result of [
       folder,
       yield* call("glob", { pattern: "**/*.txt" }),
@@ -374,6 +374,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       // The user sees it too, not only the assistant.
       expect(result.metadata).toMatchObject({ warning: { details: expect.arrayContaining([linked]) } })
       expect(content).not.toContain("Private.txt")
+      expect(JSON.stringify(result)).not.toContain("denied.txt")
     }
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", path: "VDR/claim.txt" })).content)).not.toContain(
       "outside",
@@ -403,6 +404,9 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
+    expect((yield* call("glob", { pattern: "**/*.txt", limit: 1 })).output).toEqual([
+      { type: "file", path: path.normalize("VDR/claim.txt") },
+    ])
     const checked = yield* call("deal_changes", {})
     // The user sees the notes too, not only the assistant.
     expect(checked.metadata).toMatchObject({
@@ -626,7 +630,12 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     expect(glob.metadata).toMatchObject({ truncated: false })
     const results = yield* call("grep", { pattern: "Lease" })
     expect(results.output).toMatchObject([{ text: expect.stringContaining("2029") }])
-    expect((yield* call("grep", { pattern: "Lease", path: past })).output).toEqual([])
+    expect((yield* call("grep", { pattern: "Lease", path: past })).output).toMatchObject([
+      { text: expect.stringContaining("2020") },
+    ])
+    expect((yield* call("glob", { pattern: "**/*.txt", path: path.dirname(past) })).output).toEqual([
+      { type: "file", path: path.normalize(past) },
+    ])
     const listing = yield* read(path.dirname(past))
     expect(listing.output).toMatchObject({ entries: ["notice.txt", "notice.txt.old"] })
     for (const content of [listing.content, (yield* read(past)).content, (yield* read("Archive")).content])
@@ -642,8 +651,7 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     yield* write("Archive/~$terms.txt", "Lock")
     const text = (name: string, input: unknown) =>
       call(name, input).pipe(Effect.map((result) => JSON.stringify(result.content)))
-    const skipped = (folders: string) => `Files left out because they are in Archive folders: ${folders}.`
-    const all = skipped("Archive (2), Evidence/Terms/00 - Archives (2), Evidence/Terms/99_ARCHIVE (1)")
+    const all = "Archive folders excluded: Archive, Evidence/Terms/00 - Archives, Evidence/Terms/99_ARCHIVE."
     expect(yield* text("grep", { pattern: "Lease" })).toContain(all)
     expect(yield* text("glob", { pattern: "**/*", limit: 1 })).toContain(all)
     // The user sees the same on the search itself.
@@ -656,11 +664,13 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     )
     expect(checked.metadata).toMatchObject({ warning: { summary: "Archive folders not checked" } })
     expect(checked.metadata).not.toHaveProperty("warning.minor")
-    const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
-    expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
-    expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
-    expect(yield* text("grep", { pattern: "Lease", path: past })).toContain(skipped("Evidence/Terms/00 - Archives (1)"))
-    expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain("left out")
+    expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(all)
+    expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(all)
+    expect(yield* text("grep", { pattern: "Lease", path: past })).toContain("Historical source")
+    expect(yield* text("glob", { pattern: "**/*", path: "Archive" })).toContain("Historical source")
+    expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain(
+      "Historical source",
+    )
     const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
     expect(whole.metadata).not.toHaveProperty("warning")
     expect(current.metadata).not.toHaveProperty("warning")
@@ -1120,6 +1130,62 @@ it.live("searching and listing say which selected files they could not reach", (
     expect(root).toContain("entries 1-2")
     expect(complete + listed + root).not.toMatch(/Unreviewed|Partial/)
 
+    // Compare directory filters to ripgrep itself, including a hidden path and a Unicode filename.
+    yield* Effect.promise(() => Bun.write(at("Reach/.hidden/財務.csv"), "marker"))
+    const rg = Bun.which("rg")
+    if (rg) {
+      for (const pattern of [
+        "**/*.txt",
+        "*.csv",
+        "Reach/**/*.txt",
+        "Closed/*.txt",
+        "!**/Closed/**",
+        "**/財?.csv",
+        "*.{txt,csv}",
+      ]) {
+        const native = yield* Effect.promise(async () => {
+          const proc = Bun.spawn(
+            [
+              rg,
+              "--no-config",
+              "--files",
+              "--hidden",
+              "--glob=" + pattern,
+              "--glob=!**/.git/**",
+              "--",
+              "./Reach",
+              "./Drive",
+            ],
+            { cwd: location.directory },
+          )
+          const paths = await new Response(proc.stdout).text()
+          expect(await proc.exited).toBeLessThan(2)
+          return paths
+            .trim()
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map((file) => path.normalize(file))
+            .sort()
+        })
+        const paths = Effect.fnUntraced(function* (name: string, input: Record<string, unknown>) {
+          const result = yield* selected.tools.execute({
+            ...toolIdentity,
+            sessionID: lead.id,
+            call: { type: "tool-call", name, id: name, input },
+          })
+          return name === "glob"
+            ? (result.output as FileSystem.Entry[]).map((item) => String(item.path)).sort()
+            : (result.output as FileSystem.Match[]).map((item) => String(item.entry.path)).sort()
+        })
+        expect(yield* paths("glob", { pattern, hidden: true }), pattern).toEqual(native)
+        expect(yield* paths("grep", { pattern: "clause|marker", include: pattern }), pattern).toEqual(native)
+      }
+    }
+    expect((yield* list({ pattern: "[" }).pipe(Effect.flip)).message).toContain("Invalid glob")
+    expect((yield* call("grep", { pattern: "clause", include: "[" }).pipe(Effect.flip)).message).toContain(
+      "Invalid glob",
+    )
+
     // As when a network drive goes offline.
     yield* Effect.promise(() => fs.rename(at("Drive"), at("Offline")))
     const offline = yield* search()
@@ -1349,7 +1415,7 @@ it.live("a search looks at every file, shares the results between them and says 
     expect(all.files).toEqual({ "a.csv": 97, "notes.other": 1, "terms.txt": 1, "wide.dat": 1 })
     expect(all.content).toContain("More matches in Search/a.csv.")
     expect(all.content).toContain(".msg (Search/mail.msg), .jpg (Search/scan.jpg)")
-    expect(all.content).toStartWith("Unreviewed Search/blank.pdf: No readable text.")
+    expect(all.content).toStartWith("Unreviewed Search/blank.pdf: No readable text. No readable text on page 1")
     expect(all.content).toContain("Images, drawings or formatting not searched in Search/mixed.pdf.")
     expect(all.content).not.toContain("Partial review")
     // One file can use all of them.
