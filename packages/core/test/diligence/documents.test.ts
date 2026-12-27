@@ -683,7 +683,7 @@ it.live("replaces saved text from earlier reader revisions", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
     expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
-    for (const version of [17, 18, 19, 20]) {
+    for (const version of [17, 18, 19, 20, 21]) {
       const db = new Database(savedFile(data))
       db.run("UPDATE document_text SET stamp = ? || substr(stamp, instr(stamp, ':'))", [version])
       db.close()
@@ -1794,6 +1794,44 @@ office("reads the tables and charts of a presentation, and names what it cannot 
       ["Slide 4 (SmartArt 1)", "Holdco / 100%"],
     ])
     expect(doc.notice).toContain("Charts not read: Slide 3")
+  }),
+)
+
+office("reads visible chart units and reports missing series caches by slide", () =>
+  Effect.gen(function* () {
+    const shapes = frame(2, "chart", '<c:chart r:id="rId1"/>')
+    const title = (value: string) =>
+      `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${value}</a:t></a:r></a:p></c:rich></c:tx></c:title>`
+    const series = (index: number, name: string, cache: string) =>
+      `<c:ser><c:idx val="${index}"/><c:order val="${index}"/><c:tx><c:v>${name}</c:v></c:tx><c:val><c:numRef><c:f>Sheet1!$${index ? "B" : "A"}$2</c:f>${cache}</c:numRef></c:val></c:ser>`
+    const revenue = series(
+      0,
+      "Revenue",
+      '<c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>42000000</c:v></c:pt></c:numCache>',
+    )
+    const slide = (extra = "") => {
+      const chart = [
+        "<c:chartSpace SPACES><c:chart><c:plotArea>",
+        '<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>',
+        revenue,
+        extra,
+        '<c:axId val="1"/><c:axId val="2"/></c:barChart>',
+        `<c:catAx><c:axId val="1"/><c:scaling/><c:delete val="1"/><c:axPos val="b"/>${title("Hidden label")}<c:crossAx val="2"/></c:catAx>`,
+        `<c:valAx><c:axId val="2"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/>${title("EUR millions")}<c:crossAx val="1"/>`,
+        '<c:dispUnits><c:builtInUnit val="millions"/></c:dispUnits></c:valAx>',
+        "</c:plotArea></c:chart></c:chartSpace>",
+      ].join("")
+      return { shapes, shows: [["chart", chart]] as const }
+    }
+    const missing = slide(series(1, "Expenses", ""))
+    const doc = yield* extractFile("units.pptx", presentation([slide(), missing, { ...missing, hidden: true }]))
+    expect(doc.lines).toContainEqual(["Slide 1 (chart 1, axis)", "EUR millions"])
+    expect(doc.lines).toContainEqual(["Slide 2 (chart 1, axis)", "EUR millions"])
+    expect(doc.lines).toContainEqual(["Slide 2 (chart 1, axis)", "Display units: millions"])
+    expect(doc.lines.some(([label, value]) => label.startsWith("Slide 2") && value.includes("42000000"))).toBe(true)
+    expect(JSON.stringify(doc.lines)).not.toContain("Hidden label")
+    expect(JSON.stringify(doc.lines)).not.toContain("Slide 3")
+    expect(doc.notice).toContain("Chart content incomplete: Slide 2")
   }),
 )
 

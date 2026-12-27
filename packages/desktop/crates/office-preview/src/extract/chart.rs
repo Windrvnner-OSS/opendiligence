@@ -10,6 +10,8 @@ use super::unrounded;
 
 pub struct Chart {
     pub title: String,
+    pub axes: Vec<String>,
+    pub incomplete: bool,
     /// A table, or one for each series if they do not share their categories. Its first row has the names of the series.
     pub tables: Vec<Vec<Vec<String>>>,
 }
@@ -17,7 +19,7 @@ pub struct Chart {
 /// By place. A blank has none.
 type Points = BTreeMap<usize, String>;
 
-/// None if the part is not a chart, or keeps no figures.
+/// None if the part has no readable chart content.
 pub fn read(part: &[u8]) -> Option<Chart> {
     let limits = ParseLimits::default();
     let document = parse_xml(part, "chart", &mut ParseBudget::new(&limits)).ok()?;
@@ -28,13 +30,44 @@ pub fn read(part: &[u8]) -> Option<Chart> {
     };
     let chart = space.child_by_local_name("chart")?;
     let mut shared: Vec<(Points, Vec<(String, Points)>)> = Vec::new();
-    let plots = chart.child_by_local_name("plotArea")?.child_elements().filter(|plot| plot.local_name().ends_with("Chart"));
+    let area = chart.child_by_local_name("plotArea")?;
+    let mut axes = Vec::new();
+    let mut incomplete = area.child_elements().any(|plot| plot.local_name().ends_with("Chart") && plot.child_by_local_name("ser").is_none());
+    for axis in area.child_elements().filter(|axis| matches!(axis.local_name(), "valAx" | "catAx" | "dateAx" | "serAx")) {
+        if axis.child_by_local_name("delete").is_some_and(|flag| !matches!(flag.attribute(None, "val"), Some("0" | "false" | "off"))) {
+            continue;
+        }
+        let units = axis.child_by_local_name("dispUnits");
+        let label = units.and_then(|units| units.child_by_local_name("dispUnitsLbl"));
+        for tx in [axis.child_by_local_name("title"), label].into_iter().flatten().filter_map(|item| item.child_by_local_name("tx")) {
+            let text = words(tx);
+            incomplete |= text.is_empty();
+            if !text.is_empty() {
+                axes.push(text);
+            }
+        }
+        if let Some(scale) = units
+            .and_then(|units| units.child_by_local_name("builtInUnit").or_else(|| units.child_by_local_name("custUnit")))
+            .and_then(|unit| unit.attribute(None, "val"))
+        {
+            axes.push(format!("Display units: {scale}"));
+        }
+    }
+    let plots = area.child_elements().filter(|plot| plot.local_name().ends_with("Chart"));
     for (index, series) in plots.flat_map(|plot| plot.children_by_local_name("ser")).enumerate() {
-        let read = |names: [&str; 2]| names.iter().find_map(|name| series.child_by_local_name(name)).map(|from| points(from, dates));
-        let name = series.child_by_local_name("tx").map(words).filter(|name| !name.is_empty()).unwrap_or_else(|| format!("Series {}", index + 1));
-        let sizes = read(["bubbleSize", "bubbleSize"]).map(|sizes| (format!("{name} (size)"), sizes));
-        let columns = [(name, read(["val", "yVal"]).unwrap_or_default())].into_iter().chain(sizes);
-        let categories = read(["cat", "xVal"]).unwrap_or_default();
+        let read = |names: &[&str]| names.iter().find_map(|name| series.child_by_local_name(name)).map(|from| points(from, dates));
+        let name = series.child_by_local_name("tx").map(words);
+        let values = read(&["val", "yVal"]).unwrap_or_default();
+        let sizes = read(&["bubbleSize"]);
+        let categories = read(&["cat", "xVal"]);
+        // A missing series cache is different from an intentional gap between points.
+        incomplete |= values.is_empty() || name.as_ref().is_some_and(String::is_empty)
+            || sizes.as_ref().is_some_and(Points::is_empty) || categories.as_ref().is_some_and(Points::is_empty)
+            || (series.child_by_local_name("yVal").is_some() && categories.is_none());
+        let name = name.filter(|name| !name.is_empty()).unwrap_or_else(|| format!("Series {}", index + 1));
+        let sizes = sizes.map(|sizes| (format!("{name} (size)"), sizes));
+        let columns = [(name, values)].into_iter().chain(sizes);
+        let categories = categories.unwrap_or_default();
         match shared.last_mut() {
             Some((same, all)) if *same == categories => all.extend(columns),
             _ => shared.push((categories, columns.collect())),
@@ -51,8 +84,10 @@ pub fn read(part: &[u8]) -> Option<Chart> {
         rows
     });
     let tables: Vec<_> = tables.collect();
-    let title = chart.child_by_local_name("title").and_then(|title| title.child_by_local_name("tx")).map(words).unwrap_or_default();
-    (!tables.is_empty()).then_some(Chart { title, tables })
+    let title = chart.child_by_local_name("title").and_then(|title| title.child_by_local_name("tx")).map(words);
+    incomplete |= tables.is_empty() || title.as_ref().is_some_and(String::is_empty);
+    let title = title.unwrap_or_default();
+    (!tables.is_empty() || !title.is_empty() || !axes.is_empty()).then_some(Chart { title, axes, incomplete, tables })
 }
 
 // A title or a name: text, or a copy of a cell.

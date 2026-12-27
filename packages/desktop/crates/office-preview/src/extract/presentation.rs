@@ -101,6 +101,12 @@ impl Text {
                 if let Some(chart) = parts.find_map(|part| chart::read(&part)) {
                     let name = format!("{label} (chart {}", deck.charts);
                     self.push(format!("{name})"), chart.title);
+                    for axis in chart.axes {
+                        self.push(format!("{name}, axis)"), axis);
+                    }
+                    if chart.incomplete {
+                        self.omit("Chart content incomplete", label.to_owned());
+                    }
                     let rows = chart.tables.into_iter().flat_map(|rows| rows.into_iter().enumerate());
                     for (index, (at, row)) in rows.enumerate() {
                         self.push(format!("{name}, row {}{})", index + 1, if at == 0 { ", header" } else { "" }), row.join(" | "));
