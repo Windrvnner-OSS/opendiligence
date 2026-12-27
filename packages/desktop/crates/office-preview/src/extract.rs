@@ -227,7 +227,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 Results::Unsettled => text.note("The app could not calculate this workbook, so formulas show what the file holds, which can be missing or out of date. Calculate and save it in Excel".into()),
             }
             text.comments = comments::read(bytes).ok();
-            let complete = each_export(&workbook, |content, more| text.workbook(content, more, numbers))?;
+            let complete = each_export(&workbook, |content, more| text.workbook(content, more, numbers, results))?;
             // Saved results are the same on every day.
             let dated = std::mem::take(&mut text.dated);
             if results == Results::Calculated {
@@ -366,11 +366,10 @@ fn uses_date(formula: &str) -> bool {
     calls(b"TODAY(") || calls(b"NOW(")
 }
 
-/// A formatted number, with the stored one beside it if the text has other digits or no sign: the format rounds, scales
+/// A formatted number, with the precise one beside it if the text has other digits or no sign: the format rounds, scales
 /// or hides it, or only shows it in red.
-fn unrounded(value: f64, display_text: String, format: &str) -> String {
-    // Excel keeps 15 digits.
-    let same = |number: f64| format!("{:.14e}", number.abs()) == format!("{:.14e}", value.abs());
+fn unrounded(value: f64, display_text: String, format: &str, source: Results) -> String {
+    let same = |number: f64| number.abs() == value.abs();
     let exact = display_text.parse().is_ok_and(same) || display_text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').any(|digits| {
         digits.replace(',', "").parse().is_ok_and(|number: f64| same(number) || display_text.contains('%') && same(number / 100.0))
     });
@@ -380,13 +379,14 @@ fn unrounded(value: f64, display_text: String, format: &str) -> String {
     if exact && (value >= 0.0 || display_text.contains(['-', '('])) || date() {
         return display_text;
     }
-    format!("{display_text} [stored: {value}]").trim_start().to_owned()
+    let label = if source == Results::Calculated { "calculated" } else { "stored" };
+    format!("{display_text} [{label}: {value}]").trim_start().to_owned()
 }
 
 // A cell's text: the formatted value, or with full precision the raw number beside it.
-fn shown(numbers: Numbers, value: XlsxExportValue, display_text: String, format: &str) -> String {
+fn shown(numbers: Numbers, value: XlsxExportValue, display_text: String, format: &str, source: Results) -> String {
     match (numbers, value) {
-        (Numbers::Display, XlsxExportValue::Number { value }) => unrounded(value, display_text, format),
+        (Numbers::Display, XlsxExportValue::Number { value }) => unrounded(value, display_text, format, source),
         (Numbers::FullPrecision, XlsxExportValue::Number { value }) => {
             // A date is also a number. Keep the formatted date, units or scale alongside it.
             let mut raw = value.to_string();
@@ -447,7 +447,7 @@ impl Text {
 
     // One export's cells, labelled Sheet!A1 with visibility markers and formula notes. False once the output is full.
     // `more` of the sheet follows in the next export.
-    fn workbook(&mut self, content: XlsxStructuredContent, more: bool, numbers: Numbers) -> bool {
+    fn workbook(&mut self, content: XlsxStructuredContent, more: bool, numbers: Numbers, results: Results) -> bool {
         self.dated |= content.defined_names.iter().any(|name| uses_date(&name.formula));
         for diagnostic in content.diagnostics {
             use XlsxExportDiagnosticCode::*;
@@ -527,7 +527,8 @@ impl Text {
                     self.push(label(at), format!("[comment: {comment}]"));
                 }
                 let missing = cell.formula_result == Some(XlsxFormulaResult::Missing) || matches!(cell.value, XlsxExportValue::Empty);
-                let mut value = shown(numbers, cell.value, cell.display_text, &cell.number_format);
+                let source = if cell.formula.is_some() { results } else { Results::Saved };
+                let mut value = shown(numbers, cell.value, cell.display_text, &cell.number_format, source);
                 if let Some(formula) = cell.formula {
                     let formula = self.originals.remove(&(index, a1)).unwrap_or(formula);
                     self.dated |= uses_date(&formula);

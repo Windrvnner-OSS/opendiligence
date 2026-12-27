@@ -77,7 +77,7 @@ fn points(from: &XmlElement, dates: DateSystem) -> Points {
             let text = point.child_by_local_name("v")?.text_content().trim().to_owned();
             let number = cache.local_name().starts_with("num").then(|| text.parse::<f64>().ok()).flatten();
             let code = point.attribute(None, "formatCode").or(format.as_deref()).unwrap_or("General");
-            let text = number.map_or(text, |value| unrounded(value, format_value(&CellValue::Number { value }, code, dates).text, code));
+            let text = number.map_or(text, |value| unrounded(value, format_value(&CellValue::Number { value }, code, dates).text, code, super::Results::Saved));
             Some((point.attribute(None, "idx")?.parse().ok()?, text))
         }).collect()
     };

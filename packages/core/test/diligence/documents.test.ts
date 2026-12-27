@@ -1541,7 +1541,7 @@ office("shows the stored number where the format rounds or hides it", () =>
       [-12, "#,##0;[Red]#,##0", "12 [stored: -12]"],
       [-12, "#,##0;[Red]-#,##0", "-12"],
       // The sum of 0.1 and 0.2.
-      [0.30000000000000004, "0.0", "0.3"],
+      [0.30000000000000004, "0.0", "0.3 [stored: 0.30000000000000004]"],
       [0.004, "0.00;-0.00;-", "0.00 [stored: 0.004]"],
       [45292, "mmm-yy", "Jan-24"],
       [1.23456789012345, "General", "1.2345678901 [stored: 1.23456789012345]"],
@@ -1570,6 +1570,28 @@ office("shows the stored number where the format rounds or hides it", () =>
       ),
     )
     expect(doc.lines.map(([, text]) => text)).toEqual(figures.map(([, , text]) => text))
+  }),
+)
+
+office("distinguishes masked zeros from an empty formula in both number modes", () =>
+  Effect.gen(function* () {
+    const rows =
+      '<row r="1"><c r="A1" s="1"><v>0</v></c><c r="B1" s="1"><f>10-10</f></c>' +
+      '<c r="C1" s="2"><v>0</v></c><c r="D1" t="str"><f>IF(1=1,"","x")</f><v></v></c>' +
+      '<c r="E1" s="1"><v>42</v></c></row>'
+    const read = extractFile("zeros.xlsx", workbook([["Model", rows]], "", "", ["0;-0;;", "0;-0;-"]))
+    const display = yield* read
+    const full = yield* read.pipe(Effect.provideService(Documents.WorkbookNumbers, "full"))
+    expect(shown(display, "Model!A1")).toBe("[stored: 0]")
+    expect(shown(display, "Model!B1")).toBe("[calculated: 0] [formula =10-10; verify result]")
+    expect(shown(display, "Model!C1")).toBe("- [stored: 0]")
+    expect(shown(full, "Model!A1")).toBe("0")
+    expect(shown(full, "Model!B1")).toBe("0 [formula =10-10; verify result]")
+    expect(shown(full, "Model!C1")).toBe("0 [display: -]")
+    for (const doc of [display, full]) {
+      expect(shown(doc, "Model!D1")).toBe('[empty] [formula =IF(1=1,"","x"); verify result]')
+      expect(shown(doc, "Model!E1")).toBe("42")
+    }
   }),
 )
 
@@ -1829,6 +1851,34 @@ office("calculates a workbook that asks for it when it opens, and says so", () =
     expect(shown(loop, "Model!B1")).toBe("0 [formula =A1+C1*0.5; verify result]")
     expect(loop.notice).toContain("The app could not calculate this workbook, so formulas show what the file holds")
     expect(loop.notice).not.toContain(calculated)
+  }),
+)
+
+office("distinguishes stored inputs from calculated results alongside a rounded display", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/rounded.xlsx")
+    yield* files.write(
+      file,
+      workbook(
+        [["Model", '<row r="1"><c r="A1" s="1"><v>3.5449</v></c><c r="B1" s="1"><f>A1*2</f></c></row>']],
+        "",
+        "",
+        ["0.0"],
+      ),
+    )
+    const read = yield* Documents.read(proc, files, file, "rounded.xlsx", {})
+    const search = yield* Documents.text(proc, files, file, "rounded.xlsx")
+    if (read.output.type !== "text") throw new Error("Expected workbook text")
+    for (const text of [read.output.content, search.values.toString()]) {
+      expect(text).toContain("3.5 [stored: 3.5449]")
+      expect(text).toContain("7.1 [calculated: 7.0898] [formula =A1*2; verify result]")
+    }
+    for (const notice of [read.notice, search.notice]) {
+      expect(notice).toContain(calculated)
+      expect(notice).not.toContain("Cached formula results")
+    }
   }),
 )
 
