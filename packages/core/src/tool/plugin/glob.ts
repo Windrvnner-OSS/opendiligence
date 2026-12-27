@@ -114,7 +114,9 @@ export const Plugin = {
                   pattern: input.pattern,
                   hidden: input.hidden,
                   limit: scope ? Number.POSITIVE_INFINITY : limit,
-                  onUnreadable: scope ? Effect.sync(() => void notices.push(ToolSearch.partial)) : undefined,
+                  onUnreadable: scope
+                    ? (files) => Effect.sync(() => void notices.push(...files.map(ToolSearch.unreadable)))
+                    : undefined,
                 }),
               )
               if (latest) links.push(...(yield* DealChanges.links(latest, searchPath)))

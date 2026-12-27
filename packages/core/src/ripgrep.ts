@@ -18,6 +18,11 @@ import { RipgrepBinary } from "./ripgrep/binary.js"
  */
 
 const ERROR_BYTES = 8 * 1024
+// Such as "rg: ./VDR/Tax: Permission denied (os error 13)".
+const unreadable = /^(?:rg: )?(.+): [^:]+ \(os error \d+\)\r?$/
+
+/** Takes the files and folders that could not be read. One is undefined where ripgrep doesn't name it. */
+type Unreadable = (files: readonly (string | undefined)[]) => Effect.Effect<void>
 export const MAX_SUBMATCHES = 100
 export const MAX_LINE_CHARS = 2_000
 export const DOCUMENT_PREVIEW_CHARS = 320
@@ -112,7 +117,7 @@ export interface GlobInput {
   readonly follow?: boolean
   readonly signal?: AbortSignal
   /** Runs when some files or folders could not be read. The others are still returned. */
-  readonly onUnreadable?: Effect.Effect<void>
+  readonly onUnreadable?: Unreadable
 }
 
 export interface GrepInput {
@@ -140,7 +145,7 @@ export interface GrepInput {
   readonly limit: number
   readonly signal?: AbortSignal
   /** Runs when some files or folders could not be read. The others are still returned. */
-  readonly onUnreadable?: Effect.Effect<void>
+  readonly onUnreadable?: Unreadable
 }
 
 export interface Interface {
@@ -179,7 +184,7 @@ const layer = Layer.effect(
       readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
       readonly pattern?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
-      readonly onUnreadable?: Effect.Effect<void>
+      readonly onUnreadable?: Unreadable
     }) => {
       if (input.targets?.length === 0) return Effect.succeed<A[]>([])
       const program = Effect.scoped(
@@ -198,7 +203,7 @@ const layer = Layer.effect(
               stdin: input.stdin ? Stream.make(input.stdin) : "ignore",
             }),
           )
-          const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
+          const stderrFiber = yield* collectStream(handle.stderr, input.onUnreadable ? undefined : ERROR_BYTES).pipe(
             Effect.map((output) => output.buffer.toString("utf8")),
             Effect.forkScoped,
           )
@@ -237,7 +242,13 @@ const layer = Layer.effect(
           if (code !== 0 && code !== 1 && code !== 2) {
             return yield* failure(stderr.trim() || `ripgrep failed with code ${code}`)
           }
-          if (code === 2 && input.onUnreadable) yield* input.onUnreadable
+          if (code === 2 && input.onUnreadable) {
+            const files = stderr
+              .trim()
+              .split("\n")
+              .map((line) => unreadable.exec(line)?.[1])
+            yield* input.onUnreadable(files.map((file) => file && normalizePath(file, input.environment)))
+          }
           return code === 1 ? [] : rows
         }),
       )
@@ -323,7 +334,7 @@ const layer = Layer.effect(
             "--no-config",
             "--json",
             "--hidden",
-            "--no-messages",
+            ...(input.onUnreadable ? [] : ["--no-messages"]),
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
             ...(input.crlf ? ["--crlf"] : []),

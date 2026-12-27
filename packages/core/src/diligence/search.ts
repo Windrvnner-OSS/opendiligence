@@ -179,13 +179,17 @@ export const row = (labels: readonly string[], values: Buffer, line: number, off
 /** What a search left out of a file, or a file it left out. */
 export type Note =
   | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }
-  | { readonly kind: "type" | "images" | "saved" | "calculated"; readonly file: string }
+  | { readonly kind: "type" | "images" | "saved" | "calculated" | "letters"; readonly file: string }
 
 export const unavailable = (file: string): Note => ({
   kind: "unread",
   file,
   text: "It changed, became unavailable or was removed from the deal.",
 })
+
+const closed = "It could not be read."
+/** For a file or a folder that couldn't be opened. */
+export const unreadable = (file: string): Note => ({ kind: "unread", file, text: closed })
 
 // Nearly every deal has these. Any other warning means that text, figures or charts can be missing.
 const routine =
@@ -194,6 +198,11 @@ const routine =
 const saved = /^Cached formula results /
 const calculated = /^Formulas show the app's own calculation/
 const minor = (warning: string) => routine.test(warning) || saved.test(warning) || calculated.test(warning)
+
+/** For a text file in UTF-16 without its mark, or in UTF-32. */
+export const unknown = "Its text encoding is not known. Save it as UTF-8 to search it."
+/** For a text file whose letters were read as Windows-1252, though it can be another old encoding, such as DOS. */
+export const guessed = "Some letters were guessed."
 
 /** What the user is told on a tool's row. A minor one, such as only pictures or formatting, stays out of the headline. */
 export interface Warning {
@@ -204,8 +213,10 @@ export interface Warning {
 
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
-  const missed = warnings.filter((warning) => !minor(warning))
+  if (warnings.includes(unknown)) return [{ kind: "unread", file, text: unknown }]
+  const missed = warnings.filter((warning) => warning !== guessed && !minor(warning))
   return [
+    ...(warnings.includes(guessed) ? [{ kind: "letters" as const, file }] : []),
     ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
     ...(warnings.some((warning) => saved.test(warning)) ? [{ kind: "saved" as const, file }] : []),
     ...(warnings.some((warning) => calculated.test(warning)) ? [{ kind: "calculated" as const, file }] : []),
@@ -223,6 +234,7 @@ export const notes = (input: readonly Note[], whole = false) => {
   const part = sorted.flatMap((note) => (note.kind === "part" ? [note] : []))
   const results = { saved: files("saved"), calculated: files("calculated") }
   const images = files("images")
+  const letters = files("letters")
   return [
     ...Map.groupBy(
       sorted.flatMap((note) => (note.kind === "unread" ? [note] : [])),
@@ -262,6 +274,11 @@ export const notes = (input: readonly Note[], whole = false) => {
     ...(images.length
       ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
       : []),
+    ...(letters.length
+      ? [
+          `Some letters in ${names(letters, whole ? letters.length : 5)} were guessed, because the text is not UTF-8. Words with umlauts or accents can be missed.`,
+        ]
+      : []),
   ]
 }
 
@@ -270,6 +287,7 @@ export const warning = (
   input: readonly Note[],
   general: readonly string[] = [],
   archives: readonly string[] = [],
+  pattern = "",
 ): Warning | undefined => {
   const details = [...general, ...notes(input, true), ...archives]
   if (!details.length) return
@@ -277,10 +295,18 @@ export const warning = (
     new Set(input.flatMap((note) => (kinds.includes(note.kind) ? [note.file] : []))).size
   const files = (count: number) => (count === 1 ? "1 file" : `${count} files`)
   const [missed, part] = [count(["unread", "type"]), count(["part"])]
+  // A folder that couldn't be opened can have any number of files.
+  if (input.some((note) => "text" in note && note.text === closed))
+    return { summary: "Some files not searched", details }
   if (missed) return { summary: `${files(missed)} not searched${part ? `, ${part} in part` : ""}`, details }
   if (part) return { summary: `${files(part)} searched in part`, details }
   if (general.length) return { summary: "Some files not searched", details }
+  const letters = guessed.slice(0, -1)
+  // Text in plain English letters is found whatever the others were guessed to be.
+  if (/[^\x00-\x7f]/.test(pattern) && input.some((note) => note.kind === "letters"))
+    return { summary: letters, details }
   if (archives.length) return { summary: "Archive folders not searched", details }
+  if (input.every((note) => note.kind === "letters")) return { summary: letters, details, minor: true }
   return { summary: "Some details not searched", details, minor: true }
 }
 
@@ -293,4 +319,17 @@ export const partial = (
   if (!details.length) return
   if (seen || warnings.every(minor)) return { summary: "Some details not read", details, minor: true }
   return { summary: "Some content not read", details }
+}
+
+/** One warning for a tool that has more than one. The headline leaves out a minor one if there is another. */
+export const joined = (...all: readonly (Warning | undefined)[]): Warning | undefined => {
+  const warnings = all.filter((warning) => warning !== undefined)
+  if (!warnings.length) return
+  const main = warnings.filter((warning) => !warning.minor)
+  const [first, ...rest] = (main.length ? main : warnings.slice(0, 1)).map((warning) => warning.summary)
+  return {
+    summary: [first, ...rest.map((text) => text.charAt(0).toLowerCase() + text.slice(1))].join(", "),
+    details: warnings.flatMap((warning) => warning.details),
+    ...(!main.length && { minor: true as const }),
+  }
 }

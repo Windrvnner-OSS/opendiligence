@@ -24,6 +24,9 @@ export const unavailable = (file: string) =>
 export const linked = (files: readonly string[]) =>
   files.length ? [`Not included, because links to files and folders are not followed: ${files.join(", ")}.`] : []
 
+export const unreadable = (file: string | undefined) =>
+  file === undefined ? partial : `Unreviewed ${file}: It could not be read.`
+
 export const partial = "Partial search: one or more files or folders could not be read."
 
 /** Everything a search or list left out, each once. */
