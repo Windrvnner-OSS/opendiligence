@@ -75,7 +75,6 @@ type State = { scope: Diligence.Scope; log?: Diligence.SavedLog; pins: WorkbookF
   | {
       kind: "proposed"
       proposal: string
-      manual: boolean
       sheet: string
       changes: WorkbookEngine.Batch["changes"]
       notes: string[]
@@ -555,8 +554,6 @@ export const Plugin = {
               yield* permission.assert({
                 ...Permission.invocation(call),
                 action: "qa_write",
-                // Auto-accept can't answer for the banker, here or for a new log.
-                metadata: { required: true },
                 resources: [
                   pin.file,
                   `${path.basename(scope.root)} · ${input.sheet} · Use as a Q&A log`,
@@ -621,13 +618,6 @@ export const Plugin = {
               current.set(call.sessionID, {
                 kind: "proposed",
                 proposal,
-                // Auto Accept can't answer for a new log, or for a filled cell that changes. A status changes all the time.
-                manual:
-                  logs.create ||
-                  batch.changes.some(
-                    ({ cell, before }) =>
-                      `${before}`.trim() !== "" && Workbook.split(cell).col !== logs.working.columns.status,
-                  ),
                 scope,
                 log: state.log,
                 pins,
@@ -670,7 +660,6 @@ export const Plugin = {
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
-                  ...(state.manual && { metadata: { required: true } }),
                   resources: [
                     target.file,
                     `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create from the standard template · Use as a Q&A log" : ""}`,

@@ -2166,6 +2166,24 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* connect("opencode", "fixture-key", { allowFreeModels: !opted }).pipe(Effect.result))._tag).toBe(
         "Failure",
       )
+      if (!opted) {
+        // A stored key's metadata cannot opt in or trigger a test message for an unlisted free model.
+        const saved = Installation.current()!.connection!
+        yield* credentials.update(saved.credentialID, {
+          value: Credential.Key.make({
+            type: "key",
+            key: "fixture-key",
+            metadata: { baseURL: saved.baseURL, allowFreeModels: true },
+          }),
+        })
+        entitlement = ["gpt-5.4"]
+        const denied = yield* integrations.connection
+          .addModel({ integrationID: Integration.ID.make("opencode"), model: free })
+          .pipe(Effect.flip)
+        expect(sent.filter((request) => request.method === "POST")).toHaveLength(0)
+        expect(denied.message).toContain("Allow OpenCode free models")
+        expect(yield* ManualModels.list(kv)).toEqual([])
+      }
       expect(sent.every((r) => r.url === zen)).toBe(true)
       yield* record(choices.find((m) => m.id === "mistral-large-4")!)
       if (opted) yield* record(choices.find((m) => m.id === free)!)

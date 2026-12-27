@@ -265,7 +265,8 @@ const layer = Layer.effect(
         effect,
       })
       const unattended = yield* Unattended
-      if (event.effect !== "deny" && policy?.effect === "ask") {
+      // Every workbook save needs a one-time manual decision, even with Auto Accept enabled.
+      if (event.effect !== "deny" && (policy?.effect === "ask" || input.action === "qa_write")) {
         if (unattended === undefined)
           return { effect: "ask" as const, message: event.message, policy: effective, required: true }
         return {
@@ -274,10 +275,6 @@ const layer = Layer.effect(
           policy: effective,
         }
       }
-      // Q&A batches always use a fresh Rune decision. Firm policy above can
-      // additionally require a manual decision even when Auto Accept is on.
-      if (input.action === "qa_write" && event.effect !== "deny")
-        return { effect: unattended === undefined ? ("ask" as const) : ("deny" as const), policy: effective }
       const save = saveDenied ? undefined : input.save
       if (event.effect !== "ask" || unattended === undefined)
         return { effect: event.effect, message: event.message, policy: effective, save }
