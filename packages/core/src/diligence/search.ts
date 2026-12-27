@@ -180,7 +180,8 @@ export const row = (labels: readonly string[], values: Buffer, line: number, off
 /** What a search left out of a file, or a file it left out. */
 export type Note =
   | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }
-  | { readonly kind: "type" | "images" | "saved" | "calculated" | "letters"; readonly file: string }
+  | { readonly kind: "images"; readonly file: string; readonly text?: string }
+  | { readonly kind: "type" | "saved" | "calculated" | "letters"; readonly file: string }
 
 export const unavailable = (file: string): Note => ({
   kind: "unread",
@@ -215,13 +216,16 @@ export interface Warning {
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
   if (warnings.includes(unknown)) return [{ kind: "unread", file, text: unknown }]
+  const locations = warnings.filter((warning) => routine.test(warning) && /: |\bpages? \d/i.test(warning))
   const missed = warnings.filter((warning) => warning !== guessed && !minor(warning))
   return [
     ...(warnings.includes(guessed) ? [{ kind: "letters" as const, file }] : []),
     ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
     ...(warnings.some((warning) => saved.test(warning)) ? [{ kind: "saved" as const, file }] : []),
     ...(warnings.some((warning) => calculated.test(warning)) ? [{ kind: "calculated" as const, file }] : []),
-    ...(warnings.some((warning) => routine.test(warning)) ? [{ kind: "images" as const, file }] : []),
+    ...(warnings.some((warning) => routine.test(warning))
+      ? [{ kind: "images" as const, file, ...(locations.length && { text: locations.join(", ") }) }]
+      : []),
   ]
 }
 
@@ -275,6 +279,7 @@ export const notes = (input: readonly Note[], whole = false) => {
     ...(images.length
       ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
       : []),
+    ...sorted.flatMap((note) => (note.kind === "images" && note.text ? [note.file + ": " + note.text] : [])),
     ...(letters.length
       ? [
           `Some letters in ${names(letters, whole ? letters.length : 5)} were guessed, because the text is not UTF-8. Words with umlauts or accents can be missed.`,

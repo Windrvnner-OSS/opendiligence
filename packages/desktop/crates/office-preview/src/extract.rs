@@ -17,6 +17,7 @@ use comments::Comments;
 mod chart;
 mod comments;
 mod presentation;
+mod word;
 
 /// Rows and coverage notes for Core, up to what Core reads.
 #[derive(Default)]
@@ -139,7 +140,7 @@ fn with_written_changes(bytes: &[u8]) -> Option<Vec<u8>> {
             _ => None,
         }
     }
-    docx::rewritten(bytes, rewrite)
+    docx::rewritten(bytes, |_, part| rewrite(part))
 }
 
 // The drawings of a Word document by story, in the order of the text. Second is the text of text boxes that the
@@ -243,7 +244,8 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
             options.include_formatting = Some(false);
             options.max_blocks = Some(MAX_BLOCKS_LIMIT);
             options.max_bytes = Some(MAX_BYTES_LIMIT);
-            let bytes = &docx::undirected(bytes);
+            let normalized = docx::rewritten(bytes, |name, part| text.word_part(name, part));
+            let bytes = &docx::undirected(normalized.as_deref().unwrap_or(bytes));
             let written = with_written_changes(bytes);
             if written.is_some() {
                 text.note("Tracked changes unresolved".into());
@@ -484,7 +486,13 @@ impl Text {
                         MarkdownLossy => "Some formatting is omitted",
                         _ => unreachable!(),
                     };
-                    self.warnings.insert(message.into());
+                    match &diagnostic.anchor {
+                        Some(XlsxAnchor::Cell { sheet, a1 } | XlsxAnchor::Range { sheet, a1 }) if message != CACHED => {
+                            self.omit(message, format!("{}!{a1}", sheet.name));
+                        }
+                        Some(XlsxAnchor::Sheet { sheet }) if message != CACHED => self.omit(message, sheet.name.clone()),
+                        _ => { self.warnings.insert(message.into()); }
+                    }
                 }
             }
         }

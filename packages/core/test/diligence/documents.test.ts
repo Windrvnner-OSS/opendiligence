@@ -57,30 +57,44 @@ function extractFile(name: string, data: Uint8Array) {
 }
 
 // A minimal .docx with this body and the formats of its clause numbers by level.
-function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
+function word(body: string, levels: ReadonlyArray<readonly [number, string]>, footnote = "", prefix = "w") {
   const main = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"`
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
   const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
   const type = "application/vnd.openxmlformats-officedocument.wordprocessingml"
-  return zip([
+  const parts: ReadonlyArray<readonly [string, string]> = [
     [
       "[Content_Types].xml",
-      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType="${type}.numbering+xml"/></Types>`,
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/>${footnote ? `<Override PartName="/word/footnotes.xml" ContentType="${type}.footnotes+xml"/>` : ""}<Override PartName="/word/numbering.xml" ContentType="${type}.numbering+xml"/></Types>`,
     ],
     [
       "_rels/.rels",
       `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`,
     ],
+    ...(footnote
+      ? [
+          [
+            "word/footnotes.xml",
+            `<w:footnotes ${main}><w:footnote w:id="1"><w:p><w:r><w:t>${footnote}</w:t></w:r></w:p></w:footnote></w:footnotes>`,
+          ] as const,
+        ]
+      : []),
     ["word/document.xml", `<w:document ${main}><w:body>${body}</w:body></w:document>`],
     [
       "word/_rels/document.xml.rels",
-      `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/numbering" Target="numbering.xml"/></Relationships>`,
+      `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/numbering" Target="numbering.xml"/>${footnote ? `<Relationship Id="rId2" Type="${office}/footnotes" Target="footnotes.xml"/>` : ""}</Relationships>`,
     ],
     [
       "word/numbering.xml",
       `<w:numbering ${main}><w:abstractNum w:abstractNumId="0">${levels.map(([level, format]) => `<w:lvl w:ilvl="${level}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${format}"/></w:lvl>`).join("")}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
     ],
-  ])
+  ]
+  return zip(
+    parts.map(([name, xml]) => [
+      name,
+      xml.replaceAll("xmlns:w=", "xmlns:" + prefix + "=").replaceAll("w:", prefix + ":"),
+    ]),
+  )
 }
 
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
@@ -1245,6 +1259,37 @@ office("reads clause numbers, fields, table rows and text boxes of a Word docume
   }),
 )
 
+office("preserves Word revisions and footnotes with equivalent XML prefixes", () =>
+  Effect.gen(function* () {
+    const body =
+      '<w:p><w:del w:id="2" w:author="A"><w:r><w:delText>ten</w:delText></w:r></w:del><w:ins w:id="3" w:author="A"><w:r><w:t>five</w:t></w:r></w:ins><w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+    for (const prefix of ["w", "legal"]) {
+      const doc = yield* extractFile("redline.docx", word(body, [], "Footnote evidence", prefix))
+      expect(doc.lines[0]?.[1]).toContain("[Deletion: ten][Insertion: five]")
+      expect(doc.lines.some(([place, text]) => place.includes("Footnote") && text.includes("Footnote evidence"))).toBe(
+        true,
+      )
+      expect(doc.notice).toContain("Tracked changes unresolved")
+    }
+  }),
+)
+
+office("names embedded Excel, charts and SmartArt separately at their Word paragraphs", () =>
+  Effect.gen(function* () {
+    const body = [
+      '<w:object xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape><v:imagedata/></v:shape><o:OLEObject ProgID="Excel.Sheet.12"/></w:object>',
+      '<w:drawing><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/></w:drawing>',
+      '<w:drawing><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"/></w:drawing>',
+    ]
+      .map((item) => "<w:p><w:r><w:t>Evidence</w:t>" + item + "</w:r></w:p>")
+      .join("")
+    const doc = yield* extractFile("objects.docx", word(body, []))
+    expect(doc.notice).toContain("Embedded Excel workbooks not read: Paragraph 1")
+    expect(doc.notice).toContain("Charts not read: Paragraph 2")
+    expect(doc.notice).toContain("SmartArt not read: Paragraph 3")
+  }),
+)
+
 office("reads every paragraph and table row of a Word document with tracked changes", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -1803,7 +1848,9 @@ office("shows the result Excel saved for circular cells", () =>
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const full = Effect.provideService(Documents.WorkbookNumbers, "full")
     const display = yield* extractFixture(files, "circular.xlsx")
-    expect(shown(display, "Debt!B1")).toMatch(/^102\.564\d* \[stored: 102\.56410256410257\] \[formula =A1\*0\.1\+C1\*0\.05; verify result\]$/)
+    expect(shown(display, "Debt!B1")).toMatch(
+      /^102\.564\d* \[stored: 102\.56410256410257\] \[formula =A1\*0\.1\+C1\*0\.05; verify result\]$/,
+    )
     expect(shown(display, "Debt!C1")).toMatch(/^51\.282\d* \[stored: 51\.282051282051285\] \[formula =B1\*0\.5;/)
     expect(shown(display, "Debt!D1")).toBe("2000 [formula =A1*2; verify result]")
 

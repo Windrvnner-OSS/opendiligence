@@ -248,6 +248,9 @@ test("charts count as missing content, pictures and formatting don't", () => {
   expect(kinds("Drawings, charts or embedded objects not read: Paragraph 3")).toEqual(["part"])
   expect(kinds("Unverified visual content on page 2")).toEqual(["part"])
   expect(kinds("Images not read: Paragraph 3")).toEqual(["images"])
+  const notes = DealSearch.coverage("a.docx", ["Images not read: Paragraph 3"])
+  expect(DealSearch.notes(notes, true)).toContain("a.docx: Images not read: Paragraph 3")
+  expect(DealSearch.warning(notes)?.minor).toBe(true)
   expect(kinds("Some formats are approximate")).toEqual(["images"])
 })
 
