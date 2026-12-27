@@ -137,6 +137,7 @@ it.effect("a model's speeds are offered only while the model is", () =>
 const installed = process.env.OPENDILIGENCE_FREE_MODELS_TEST
 if (!installed)
   for (const [providerID, allowFreeModels, flag, expected] of [
+    ["opencode", undefined, undefined, [paid]],
     ["opencode", false, undefined, [paid]],
     ["opencode", true, undefined, [free, paid]],
     ["opencode-go", false, undefined, [free, paid]],

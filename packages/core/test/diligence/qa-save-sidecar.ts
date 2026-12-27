@@ -673,18 +673,18 @@ it.live("a question the banker dictates needs no search, also in a long log and 
   }),
 )
 
-it.live("real log: changing a filled cell needs the banker's own approval, except for a status", () =>
+it.live("real log: every save needs the banker's approval, including blanks, statuses and new rows", () =>
   Effect.gen(function* () {
     const room = yield* continued()
     const change = (cell: string, value: string) =>
       Effect.map(room.save(cell, value), ({ prompt, manual }) => ({ line: prompt.at(-1), manual }))
-    expect(yield* change("C2", "Frist")).toEqual({ line: 'Requests!C2  "" → "Frist"', manual: false })
+    expect(yield* change("C2", "Frist")).toEqual({ line: 'Requests!C2  "" → "Frist"', manual: true })
     expect(yield* change("C2", "First")).toEqual({ line: 'Requests!C2  "Frist" → "First"', manual: true })
     expect(yield* change("B2", "Provide the signed schedule.")).toEqual({
       line: 'Requests!B2  "Provide the schedule." → "Provide the signed schedule."',
       manual: true,
     })
-    expect(yield* change("D2", "Answered")).toEqual({ line: 'Requests!D2  "Open" → "Answered"', manual: false })
+    expect(yield* change("D2", "Answered")).toEqual({ line: 'Requests!D2  "Open" → "Answered"', manual: true })
     const mixed = yield* room.propose({
       edits: [
         { cell: "C3", value: "Second" },
@@ -694,7 +694,7 @@ it.live("real log: changing a filled cell needs the banker's own approval, excep
     expect(mixed.manual).toBe(true)
     expect(yield* change("C2", "")).toEqual({ line: 'Requests!C2  "Third" → ""', manual: true })
     expect((yield* room.inspect({})).working.rows[0][4]).toBe("")
-    expect((yield* room.propose({ append: [{ question: "Any audits?" }] })).manual).toBe(false)
+    expect((yield* room.propose({ append: [{ question: "Any audits?" }] })).manual).toBe(true)
   }),
 )
 

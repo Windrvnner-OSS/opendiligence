@@ -558,7 +558,6 @@ if (Diligence.desktop) {
       expect((yield* selection)?.experimental?.qa).toMatchObject([create.saved])
       expect(prompts.splice(0)).toEqual([create.prompt])
 
-      // Auto-accept may still answer for a save to the log that is set.
       // An approved heading joins the saved columns, even if the banker had marked it "Not in this sheet".
       const added = { ...columns, raised: "Date of Question" }
       const addHeading = Effect.fnUntraced(function* (call: Effect.Success<typeof open>) {
@@ -576,7 +575,7 @@ if (Diligence.desktop) {
         waiting = approving
         expect(yield* addHeading(yield* open)).toMatchObject({ recovery })
         expect(prompts.splice(0)).toEqual([
-          ["qa_write", undefined, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
+          ["qa_write", true, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
         ])
         expect((yield* selection)?.experimental?.qa?.[0]?.columns).toEqual(saved)
       }

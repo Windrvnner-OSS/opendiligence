@@ -306,7 +306,7 @@ describe("Permission", () => {
       const input = { action: "qa_write", resources: ["Requests.xlsx"], save: ["Requests.xlsx"] }
       for (const id of [Permission.ID.create("per_first"), Permission.ID.create("per_second")]) {
         const { service, fiber, request } = yield* waitForRequest({ ...input, id })
-        expect(request.metadata?.required).toBeUndefined()
+        expect(request.metadata?.required).toBe(true)
         expect(request.save).toBeUndefined()
         expect(fiber.pollUnsafe()).toBeUndefined()
         expect(yield* service.reply({ requestID: id, reply: "always" }).pipe(Effect.flip)).toBeInstanceOf(
@@ -320,8 +320,13 @@ describe("Permission", () => {
           Permission.NotFoundError,
         )
       }
-      yield* setRules([{ action: "qa_write", resource: "*", effect: "deny" }])
       const service = yield* Permission.Service
+      const unattended = yield* service
+        .ask(assertion(input))
+        .pipe(Effect.provideService(Permission.Unattended, [{ action: "qa_write", resource: "*", effect: "allow" }]))
+      expect(unattended.effect).toBe("deny")
+      expect(yield* service.list()).toEqual([])
+      yield* setRules([{ action: "qa_write", resource: "*", effect: "deny" }])
       expect(yield* service.ask(assertion(input))).toMatchObject({ effect: "deny" })
     }),
   )

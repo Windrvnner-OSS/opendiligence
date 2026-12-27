@@ -194,7 +194,7 @@ export const AccountModelsPlugin = define({
               ManagedPolicy.match(policies, "integration.use", account),
             ].find((policy) => policy?.effect === "deny")
             if (denied) return yield* Effect.fail(new Error(denied.message))
-            const free = value.metadata?.allowFreeModels === true || Installation.free()
+            const free = candidate?.allowFreeModels === true
             if (model !== undefined) {
               const known = catalog.get(provider)?.models.find((m) => m.id === model)
               if (known && ((known.modelID ?? known.id) !== model || !known.enabled || !Model.isChat(known)))

@@ -324,7 +324,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
     gateway.hostForLocation(flags.enabled("browser_stream_tunnel")),
   )
   // The installed app's MCP is off by default. Without these plugins it has no servers, so nothing else is switched.
-  const ownMcp = yield* flags.enabled("own_mcp")
+  const ownMcp = Diligence.desktop && (yield* flags.enabled("own_mcp"))
   const resolve = (plugins: readonly InternalPlugin[]) =>
     plugins.map(
       (plugin) =>

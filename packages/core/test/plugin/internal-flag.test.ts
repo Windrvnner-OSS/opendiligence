@@ -4,6 +4,7 @@ import { Config } from "@opencode/core/config"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { PluginInternal } from "@opencode/core/plugin/internal"
 import { ArtifactTools } from "@opencode/core/tool/plugin/artifact"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { ImageGenerateTool } from "@opencode/core/tool/plugin/image-generate"
@@ -31,6 +32,7 @@ import { Npm } from "@opencode/util/npm"
 import { Bus } from "../../src/bus"
 import { Database } from "../../src/database/database"
 import { tempGlobalLayer } from "../fixture/global"
+import { tempLocationLayer } from "../fixture/location"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -88,7 +90,33 @@ const it = testEffect(
   ]),
 )
 
+const internal = testEffect(
+  AppNodeBuilder.build(PluginInternal.requirements, [
+    Location.node.replace(tempLocationLayer),
+    Global.node.replace(tempGlobalLayer),
+    Config.node.replace(Config.testLayer()),
+    offlineModels,
+  ]),
+)
+
 describe("PluginInternal flags", () => {
+  internal.live("registers native MCP on the CLI without reading the desktop-only own_mcp flag", () =>
+    Effect.gen(function* () {
+      const reads: Flag.Key[] = []
+      const plugins = yield* PluginInternal.list().pipe(
+        Effect.updateService(Flag.Service, (flags) => ({
+          ...flags,
+          enabled: (key) => {
+            reads.push(key)
+            return flags.enabled(key)
+          },
+        })),
+      )
+      expect(reads).not.toContain("own_mcp")
+      expect([...plugins.pre, ...plugins.post].map((plugin) => plugin.id)).toContain("opencode.config.mcp")
+    }),
+  )
+
   it.live("turns flagged built-in tools on for a dev-channel server with no config while keeping todo off", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
