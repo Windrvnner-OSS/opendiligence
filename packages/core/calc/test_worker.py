@@ -150,16 +150,17 @@ class Worker(unittest.TestCase):
         <c r="E6"><f>SUM(D6,2)</f><v>92</v></c>
         <c r="F6"><f>A6*2</f><v>20</v></c>
         <c r="G6"><f>SUM(_xlfn._xlws.FILTER(A6:A9,A6:A9&gt;B6))</f><v>90</v></c>
+        <c r="H6"><f>SUM(C6:C9)</f><v>90</v></c>
         </row><row r="7"><c r="A7"><v>20</v></c><c r="C7"><v>30</v></c></row>
         <row r="8"><c r="A8"><v>30</v></c><c r="C8"><v>40</v></c></row>
         <row r="9"><c r="A9"><v>40</v></c></row>'''
         book = workbook("A1*2", extra=extra)
-        outputs = ["Forecast!C6:G6", "Forecast!C7:C8"]
+        outputs = ["Forecast!C6:H6", "Forecast!C7:C8"]
         shrink = [["Forecast!B6", 30]]
         base, changed, restored, grown = self.run_calc(book, outputs, followups=[
             (outputs, shrink), (outputs, [["Forecast!B6", 10]]), (outputs + ["Forecast!C9"], [["Forecast!B6", 0]])])
-        # Four rows now qualify. Calc can still constrain the spill to the three saved cells.
-        self.assertIn("omit values", str(grown["warnings"]))
+        # FILTER now returns 10, 20, 30, 40. Only H6 includes the fourth row.
+        # https://support.microsoft.com/en-us/excel/functions/filter-function
         for response, expected in [(base, 90), (changed, 40), (restored, 90), (grown, 100)]:
             cells = {item["cell"]: item for item in response["outputs"]}
             self.assertEqual(cells["Forecast!G6"]["value"], expected)
@@ -168,13 +169,27 @@ class Worker(unittest.TestCase):
             self.assertNotIn("unverified", cells["Forecast!F6"])
             for key in ["C6", "C7", "C8", "D6", "E6"]:
                 self.assertIn("dependent totals are unverified", str(cells["Forecast!" + key]["unverified"]))
+            if response is grown:
+                self.assertEqual([cells["Forecast!" + key]["value"] for key in ("C6", "C7", "C8")], [10, 20, 30])
+                self.assertEqual(cells["Forecast!D6"]["value"], 60)
+                last = cells["Forecast!C9"]
+                self.assertNotIn("problem", last)
+                if last["value"] == "":
+                    self.assertIn("omit values", str(grown["warnings"]))
+                else:
+                    self.assertEqual(last["value"], 40)
             if expected == 90:
                 self.assertEqual(cells["Forecast!D6"]["value"], expected)
+            total = cells["Forecast!H6"]
+            if response in (changed, grown) and total["value"] != expected:
+                self.assertIn("dependent totals are unverified", str(total["unverified"]))
+            else:
+                self.assertEqual(total["value"], expected)
         partial = self.run_calc(book, scenarios=[[["Forecast!C7", 12]]])
         self.assertIn("multi-cell array", partial["refused"])
         scenario = self.run_calc(book, outputs, scenarios=[shrink])["scenarios"][0]
         self.assertEqual(scenario["results"]["Forecast!G6"], 40)
-        self.assertCountEqual(scenario["unverified"], ["Forecast!" + key for key in ("C6", "C7", "C8", "D6", "E6")])
+        self.assertCountEqual(scenario["unverified"], ["Forecast!" + key for key in ("C6", "C7", "C8", "D6", "E6", "H6")])
 
     def test_empty_range_can_be_populated_by_one_scenario(self):
         result = self.run_calc(workbook("A1*2"), ["Forecast!Z1:Z1048576"],

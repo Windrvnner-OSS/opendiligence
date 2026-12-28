@@ -2607,37 +2607,45 @@ calc("Calc: calculates scenarios of formulas that the engine reads differently f
       const xml = value(cell, encoded, saved!)
       return row(i + 30, arrays.has(i + 30) ? xml.replace("<f>", `<f t="array" ref="${cell}">`) : xml)
     })
+    const keys = misread.map((_, i) => `Data!${misreadAt(i)}`)
     const result = yield* recalculate(
       [["Data", tables + rows.join("")]],
       [[["Data!B20", 25]], [["Data!B20", 5]], [["Data!C20", "c*"]], [["Data!C20", "?a*"]]],
-      misread.map((_, i) => `Data!${misreadAt(i)}`),
+      keys,
       definitions,
     )
-    // Compare every case before asserting so one incompatible formula cannot hide the other 427.
+    // Six saved t="e" errors are deliberately counted as non-comparable by the baseline summary.
+    // Check the actual value and error at each address, just as for the four changed states.
     expect(misread).toHaveLength(107)
+    expect(result.outputs).toHaveLength(keys.length)
     expect(result.scenarios).toHaveLength(4)
+    const outputs: { cell: string; value: unknown; problem?: string }[] = result.outputs
+    const baseline = {
+      results: Object.fromEntries(outputs.map((item) => [item.cell, item.value])),
+      errors: Object.fromEntries(outputs.filter((item) => "problem" in item).map((item) => [item.cell, item.problem])),
+    }
+    const states: { results: Record<string, unknown>; errors?: Record<string, string | undefined> }[] = [
+      baseline,
+      ...result.scenarios,
+    ]
     const failures: unknown[] = []
-    result.scenarios.forEach(
-      (scenario: { results: Record<string, unknown>; errors?: Record<string, string> }, index: number) => {
-        const errors = new Set(Object.keys(scenario.errors ?? {}))
-        misread.forEach(([text, ...expected], i) => {
-          const key = `Data!${misreadAt(i)}`
-          const want = expected[index + 1]!
-          const got = scenario.results[key]
-          if (typeof want === "string" && want.startsWith("#")) {
-            if (errors.delete(key) && got === null && scenario.errors?.[key]?.includes(`(${want},`)) return
-          } else if (typeof got === "number" && typeof want === "number" ? Math.abs(got - want) < 1e-9 : got === want)
-            return
-          failures.push({ index, key, text, want, got: scenario.errors?.[key] ?? got })
-        })
-        if (errors.size) failures.push({ index, unexpectedErrors: [...errors] })
-      },
-    )
-    expect({ failures, different: result.different.cells, missing: result.notCalculated.count }).toEqual({
-      failures: [],
-      different: [],
-      missing: 0,
+    states.forEach((state, index) => {
+      expect(Object.keys(state.results).toSorted()).toEqual(keys.toSorted())
+      const errors = new Set(Object.keys(state.errors ?? {}))
+      misread.forEach(([text, ...expected], i) => {
+        const key = keys[i]!
+        const want = expected[index]!
+        const got = state.results[key]
+        const problem = state.errors?.[key]
+        if (typeof want === "string" && want.startsWith("#")) {
+          if (errors.delete(key) && got === null && problem?.includes(`at ${key} (${want},`)) return
+        } else if (typeof got === "number" && typeof want === "number" ? Math.abs(got - want) < 1e-9 : got === want)
+          return
+        failures.push({ index, key, text, want, got, problem })
+      })
+      if (errors.size) failures.push({ index, unexpectedErrors: [...errors] })
     })
+    expect({ failures, different: result.different.cells }).toEqual({ failures: [], different: [] })
   }),
 )
 
