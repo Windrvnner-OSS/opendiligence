@@ -10,6 +10,11 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { Environment } from "../environment/index.js"
 import { FileSystem } from "../filesystem.js"
+import { RelativePath } from "../schema.js"
+
+// Keep slash-separated paths for matching. Return hits in the same format as the local filesystem.
+export const nativeEntry = (entry: FileSystem.Entry) =>
+  FileSystem.Entry.make({ ...entry, path: RelativePath.make(path.normalize(entry.path)) })
 
 /** Refuses a search where none can run yet: it needs a ripgrep binary the environment's spawner can start. */
 export const available = (environment: Environment.Interface) =>

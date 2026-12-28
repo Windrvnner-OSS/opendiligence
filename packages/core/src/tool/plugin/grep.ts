@@ -444,7 +444,7 @@ export const Plugin = {
                 if (current.revision !== latest.revision || current.root !== latest.root) return yield* Effect.interrupt
                 return {
                   ...DealSearch.render(
-                    found,
+                    found.map((item) => ({ ...item, file: path.normalize(item.file) })),
                     maximum,
                     [...general, ...DealSearch.notes(visible, true), ...archives],
                     maxBytes ?? ToolOutput.MAX_BYTES,
@@ -489,7 +489,9 @@ export const Plugin = {
               }
             }).pipe(
               Effect.map((result) => ({
-                output: result.matches,
+                output: scoped
+                  ? result.matches.map((match) => ({ ...match, entry: ToolSearch.nativeEntry(match.entry) }))
+                  : result.matches,
                 content: result.content,
                 metadata: {
                   matches: result.matches.length,

@@ -63,6 +63,9 @@ import { toolIdentity } from "../lib/tool"
 const room = await tmpdir()
 afterAll(() => room[Symbol.asyncDispose]())
 
+// Windows separators are escaped in the JSON content checked below.
+const jsonPath = (file: string) => JSON.stringify(path.normalize(file)).slice(1, -1)
+
 // The tools of a lead whose deal has no selected files.
 const withoutFiles = [
   "automation_create",
@@ -637,9 +640,12 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     })
     const glob = yield* call("glob", { pattern: "**/*.txt", limit: 1 })
     expect(glob.output).toEqual([{ type: "file", path: path.normalize("Evidence/Terms/Archive Policy/notice.txt") }])
+    expect(JSON.stringify(glob.content)).toContain(jsonPath("Evidence/Terms/Archive Policy/notice.txt"))
     expect(glob.metadata).toMatchObject({ truncated: false })
     const results = yield* call("grep", { pattern: "Lease" })
-    expect(results.output).toMatchObject([{ text: expect.stringContaining("2029") }])
+    const file = (glob.output as FileSystem.Entry[])[0]!.path
+    expect(results.output).toMatchObject([{ entry: { path: file }, text: expect.stringContaining("2029") }])
+    expect(JSON.stringify(results.content)).toContain(jsonPath("Evidence/Terms/Archive Policy/notice.txt"))
     expect((yield* call("grep", { pattern: "Lease", path: past })).output).toMatchObject([
       { text: expect.stringContaining("2020") },
     ])
@@ -651,7 +657,8 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     for (const content of [listing.content, (yield* read(past)).content, (yield* read("Archive")).content])
       expect(JSON.stringify(content)).toContain("older versions")
     expect(JSON.stringify((yield* read(past)).content)).toContain("Lease expires 2020")
-    const current = yield* read("Evidence/Terms/Archive Policy/notice.txt")
+    const current = yield* read(file)
+    expect(JSON.stringify(current.content)).toContain("Lease expires 2029")
     expect(JSON.stringify(current.content)).not.toContain("older versions")
     expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
 
@@ -1052,7 +1059,7 @@ it.live("selected documents carry source locations through read and grep for lea
       )
       expect(yield* call("read", { path: "VDR/plain.pdf" })).not.toContain("application/pdf")
       const firstHit = yield* call("grep", { pattern: "PINEAPPLE", include: "*.{pdf,txt}", limit: 1 })
-      expect(firstHit).toContain("VDR/note.txt")
+      expect(firstHit).toContain(jsonPath("VDR/note.txt"))
       expect(firstHit).toContain("Results are truncated")
       for (const name of ["read", "grep"]) {
         const result = yield* call(name, {
@@ -1071,7 +1078,7 @@ it.live("selected documents carry source locations through read and grep for lea
         expect(read).toContain(anchor)
         expect(read.toLowerCase()).toContain(pattern.toLowerCase())
         const found = yield* call("grep", { path: file, pattern, literal: true, caseSensitive: false })
-        expect(found).toContain(file)
+        expect(found).toContain(jsonPath(file))
         expect(found).toContain(anchor)
         expect(found.toLowerCase()).toContain(pattern.toLowerCase())
       }
@@ -1092,7 +1099,7 @@ it.live("selected documents carry source locations through read and grep for lea
       expect(first).toContain("prior,11")
       yield* change("fresh,22")
       expect(yield* call("read", { path: "VDR/live.csv" })).toContain("fresh,22")
-      expect(yield* call("grep", { pattern: "fresh,22", include: "live.csv" })).toContain("VDR/live.csv")
+      expect(yield* call("grep", { pattern: "fresh,22", include: "live.csv" })).toContain(jsonPath("VDR/live.csv"))
       expect((yield* call("read", { path: "VDR/binary.csv" }).pipe(Effect.result))._tag).toBe("Failure")
       const restricted = yield* call("grep", { pattern: "restricted", include: "*.txt" })
       expect(restricted).not.toContain("restricted text")
@@ -1340,13 +1347,13 @@ it.live("a search saves the text of text files only on a slow drive, and finds t
       },
       removals: saved.removals(project.id),
     })
-    expect(yield* search("needle")).toMatchObject([{ entry: { path: "Share/b.csv" }, line: 1 }])
+    expect(yield* search("needle")).toMatchObject([{ entry: { path: path.normalize("Share/b.csv") }, line: 1 }])
 
     // A changed file is read again, and a deleted one is not found.
     yield* Effect.promise(() => Bun.write(at("b.csv"), "changed clause"))
     yield* Effect.promise(() => fs.rm(at("a.csv")))
     expect(yield* search("needle")).toEqual([])
-    expect(yield* search("changed|last")).toMatchObject([{ entry: { path: "Share/b.csv" }, line: 1 }])
+    expect(yield* search("changed|last")).toMatchObject([{ entry: { path: path.normalize("Share/b.csv") }, line: 1 }])
 
     // Neither is one that the project may no longer use.
     yield* Effect.promise(() => Bun.write(path.join(location.directory, "Kept/g.txt"), "clause"))
@@ -1360,7 +1367,7 @@ it.live("a search saves the text of text files only on a slow drive, and finds t
         call: { type: "tool-call", name: "grep", id: "grep", input: { pattern: "clause" } },
       })
       .pipe(Effect.provideService(Documents.SlowStart, 0))
-    expect(rest.output).toMatchObject([{ entry: { path: "Kept/g.txt" } }])
+    expect(rest.output).toMatchObject([{ entry: { path: path.normalize("Kept/g.txt") } }])
 
     yield* saved.remove(project.id)
     expect(stored()).toEqual([])
@@ -1423,7 +1430,7 @@ it.live("a search looks at every file, shares the results between them and says 
     // The long list doesn't use up the results, and all files are searched.
     const all = yield* search({ pattern: "change of control" })
     expect(all.files).toEqual({ "a.csv": 97, "notes.other": 1, "terms.txt": 1, "wide.dat": 1 })
-    expect(all.content).toContain("More matches in Search/a.csv.")
+    expect(all.content).toContain(`More matches in ${path.normalize("Search/a.csv")}.`)
     expect(all.content).toContain(".msg (Search/mail.msg), .jpg (Search/scan.jpg)")
     expect(all.content).toStartWith("Unreviewed Search/blank.pdf: No readable text. No readable text on page 1")
     expect(all.content).toContain("Images, drawings or formatting not searched in Search/mixed.pdf.")
@@ -1431,7 +1438,7 @@ it.live("a search looks at every file, shares the results between them and says 
     // One file can use all of them.
     expect((yield* search({ pattern: "change of control", path: "Search/a.csv" })).files).toEqual({ "a.csv": 100 })
     expect((yield* search({ pattern: "change of control", limit: 2 })).content).toContain(
-      "Matches not shown: Search/terms.txt, Search/wide.dat.",
+      `Matches not shown: ${path.normalize("Search/terms.txt")}, ${path.normalize("Search/wide.dat")}.`,
     )
 
     expect((yield* search({ pattern: "Company's Change of control$" })).files).toEqual({ "terms.txt": 1 })
@@ -1506,7 +1513,9 @@ it.live("a search covers every file of a large deal, whose documents were read w
         .filter((match) => match.entry.path.endsWith(type))
         .map((match) => `${match.entry.path}:${match.line}: ${match.text.trimEnd()}`)
         .toSorted()
-    expect(matches(".txt")).toEqual([0, 2099, 999].map((number) => `Large/${number}.txt:1: clause ${number}.`))
+    expect(matches(".txt")).toEqual(
+      [0, 2099, 999].map((number) => `${path.join("Large", number + ".txt")}:1: clause ${number}.`),
+    )
     expect(JSON.stringify(found.content)).not.toContain("Partial")
     const total = 2_102
     expect(steps.length).toBeGreaterThan(1)
@@ -1516,7 +1525,7 @@ it.live("a search covers every file of a large deal, whose documents were read w
     )
 
     expect(matches(".pdf")).toEqual(
-      ["a.pdf", "b.pdf"].map((name) => `Large/${name}:1: Page 1: The secret word is PINEAPPLE`),
+      ["a.pdf", "b.pdf"].map((name) => `${path.join("Large", name)}:1: Page 1: The secret word is PINEAPPLE`),
     )
     expect(documentReads.length).toBe(reads)
 
@@ -1543,9 +1552,9 @@ it.live("a search covers every file of a large deal, whose documents were read w
         }),
     )
     expect((yield* call({ pattern: "^needle", include: "*.pdf" })).output).toMatchObject([
-      { entry: { path: "Large/a.pdf" }, line: 3, text: "Cell 3: needle in a" },
-      { entry: { path: "Large/b.pdf" }, line: 1, text: "Cell 1: needle in b" },
-      { entry: { path: "Large/b.pdf" }, line: 2, text: "Cell 2: needle, too" },
+      { entry: { path: path.normalize("Large/a.pdf") }, line: 3, text: "Cell 3: needle in a" },
+      { entry: { path: path.normalize("Large/b.pdf") }, line: 1, text: "Cell 1: needle in b" },
+      { entry: { path: path.normalize("Large/b.pdf") }, line: 2, text: "Cell 2: needle, too" },
     ])
 
     yield* saved.remove(project.id)
@@ -1981,7 +1990,7 @@ it.live("financial models receive only selected data and no host tools or bindin
       const missed = "Unreviewed Inputs/wide-32.txt, Inputs/wide-large.txt, Inputs/wide-unmarked.csv: Its text encoding"
       const text = JSON.stringify(found.content)
       expect(text).toContain(missed)
-      expect(text).toContain("Found 1 matches\\n\\nInputs/wide-stray.txt")
+      expect(text).toContain(`Found 1 matches\\n\\n${jsonPath("Inputs/wide-stray.txt")}`)
       expect(found.metadata?.warning).toEqual({
         summary: "3 files not searched",
         details: [unfollowed, expect.stringContaining(missed)],

@@ -110,7 +110,7 @@ export const Plugin = {
                 return {
                   notices: [...notices, ...selected.archives],
                   partial: !!notices.length,
-                  entries: selected.entries.slice(0, limit),
+                  entries: selected.entries.slice(0, limit).map(ToolSearch.nativeEntry),
                   truncated: selected.entries.length > limit,
                 }
               }
