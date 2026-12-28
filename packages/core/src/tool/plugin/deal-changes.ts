@@ -2,8 +2,7 @@ export * as DealChangesTool from "./deal-changes.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Effect, Schema } from "effect"
-import path from "node:path"
+import { Effect } from "effect"
 import { Database } from "../../database/database.js"
 import { leftOut } from "../../diligence/archive.js"
 import { DealChanges } from "../../diligence/changes.js"
@@ -12,7 +11,6 @@ import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
-import { NonNegativeInt } from "../../schema.js"
 import { toolFailure } from "../runtime.js"
 import { ToolSearch } from "../search.js"
 
@@ -29,15 +27,14 @@ export const Plugin = {
     const db = (yield* Database.Service).db
     const permission = yield* Permission.Service
     const access = yield* FileAccess.Service
-    const refresh = yield* DealChanges.track(location.project)
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
           options: { codemode: false },
           description:
-            "Only when asked for changes, list the last locally observed change per path since tracking began. Times are observations, including offline changes detected on reopening. Use next as offset for another page. Newly accessible files may predate access. Verify revisions by reading current evidence. Tell the user what the notes say.",
-          input: Schema.Struct({ offset: Schema.optional(NonNegativeInt) }),
+            "List up to 100 current files for deal-wide questions, newest first. Use date created (default) for arrivals on this drive or modified for revisions. Filter by local YYYY-MM-DD dates, since inclusive and before exclusive. Drive dates do not establish upload or first access. Report omissions.",
+          input: DealChanges.Input,
           execute: (input, call) =>
             Effect.gen(function* () {
               const scope = yield* Diligence.check(db, call.sessionID)
@@ -50,63 +47,49 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "Only the current deal is available on request." })
               const requester = Permission.invocation(call)
               yield* permission.assert({ action: name, resources: ["*"], ...requester })
-              const checked = yield* refresh
-              // Decided from the path alone, so it also works for files that are missing and for links.
-              const readable = Effect.fnUntraced(function* (file: string) {
-                const absolute = path.resolve(scope.root, file)
-                const source = yield* access.resolve({ path: absolute })
-                if (
-                  source.environment.id !== Environment.localID ||
-                  source.absolute !== absolute ||
-                  source.externalDirectory
-                )
-                  return false
-                return yield* permission.allows({ action: "read", resources: [source.resource], ...requester })
-              })
-              const entries = checked.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
-              const offset = input.offset ?? 0
-              const page = entries.slice(offset, offset + 100)
-              const changes = (yield* Effect.filter(page, (item) => readable(item.path))).map((item) => ({
-                path: item.path,
-                change: item.change,
-                observedAt: new Date(item.at).toISOString(),
-              }))
+              if (input.since && input.before && input.since >= input.before)
+                return yield* new ToolFailure({ message: "Use a before date later than since." })
+              const checked = yield* DealChanges.scan(scope)
+              const readable = ToolSearch.readable(access, permission, scope, requester)
+              const entries = yield* Effect.filter(checked.entries, (item) => readable(item.path))
+              const missing = yield* Effect.filter(checked.missing, readable)
               const unread = yield* Effect.filter(checked.unread, readable)
               const links = yield* Effect.filter(checked.links, readable)
-              const next = offset + page.length
-              const archives = leftOut(
-                yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal)),
-              )
+              const archives = yield* Effect.filter(checked.archives, readable)
+              const latest = yield* Diligence.check(db, call.sessionID)
+              if (latest.revision !== scope.revision || latest.root !== scope.root) return yield* Effect.interrupt
+              const recent = DealChanges.recent(entries, input)
+              const restricted =
+                entries.length + unread.length + links.length + archives.length + missing.length <
+                checked.entries.length +
+                  checked.unread.length +
+                  checked.links.length +
+                  checked.archives.length +
+                  checked.missing.length
               const notes = [
-                ...(checked.since === undefined
-                  ? []
-                  : [
-                      `This deal was first checked at ${new Date(checked.since).toISOString()}. What changed before then isn't known.`,
-                    ]),
-                ...(unread.length
-                  ? [`Not checked, because they are missing or can't be read: ${unread.join(", ")}.`]
-                  : []),
+                ...recent.notes,
+                ...(restricted ? [ToolSearch.unpermitted] : []),
+                ...missing.map(ToolSearch.unavailable),
+                ...unread.map(ToolSearch.unreadable),
                 ...ToolSearch.linked(links),
-                ...archives,
+                ...leftOut(archives),
               ]
               const summary =
-                unread.length || links.length
+                restricted || missing.length || unread.length || links.length
                   ? "Some files not checked"
-                  : archives.length
-                    ? "Archive folders not checked"
-                    : undefined
+                  : recent.truncated
+                    ? "Recent file list shortened"
+                    : recent.notes.length
+                      ? "Some dates unknown"
+                      : "Archive folders not checked"
               return {
-                content: JSON.stringify({ notes, changes, next: next < entries.length ? next : undefined }),
-                metadata: notes.length
-                  ? {
-                      // Every check says since when changes are known, so that alone is a minor note.
-                      warning: summary
-                        ? { summary, details: notes }
-                        : { summary: "Earlier changes not known", details: notes, minor: true },
-                    }
-                  : undefined,
+                content: JSON.stringify({ ...recent, notes }),
+                metadata: {
+                  truncated: recent.truncated,
+                  ...(notes.length && { warning: { summary, details: notes } }),
+                },
               }
-            }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
+            }).pipe(Effect.mapError(toolFailure("Could not list recent files for this deal."))),
         }),
       )
       .pipe(Effect.orDie)

@@ -31,13 +31,17 @@ it.live("Atlas sees only selected folders", () =>
     const environment = yield* Environment.Service
     const glob = (scope: Diligence.Scope, pattern = "**/*", dir = ".") =>
       Effect.gen(function* () {
-        const targets = yield* Effect.promise(() => Diligence.searchTargets(scope, dir, pattern, false))
+        const targets = yield* Effect.promise(async () =>
+          Diligence.searchTargets(scope, await Diligence.targets(scope, dir), pattern, false),
+        )
         const items = yield* rg.glob({ cwd: scope.root, targets, environment, pattern, limit: 100 })
         return items.map((item) => item.path.split(path.sep).join("/"))
       })
     const grep = (scope: Diligence.Scope, pattern: string, include?: string, dir = ".") =>
       Effect.gen(function* () {
-        const targets = yield* Effect.promise(() => Diligence.searchTargets(scope, dir, include))
+        const targets = yield* Effect.promise(async () =>
+          Diligence.searchTargets(scope, await Diligence.targets(scope, dir), include),
+        )
         return yield* rg.grep({ cwd: scope.root, targets, environment, pattern, include, limit: 100 })
       })
     const root = path.join(tmp.path, "Atlas")

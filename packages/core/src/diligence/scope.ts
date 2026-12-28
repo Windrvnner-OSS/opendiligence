@@ -1,5 +1,6 @@
 export * as Diligence from "./scope.js"
 
+import { inArchive, isScratchFile } from "./archive.js"
 import { WorkbookFiles } from "./qa/files.js"
 import { Workbook } from "./qa/log.js"
 import { Installation } from "./installation.js"
@@ -23,6 +24,8 @@ type DB = Database.Interface["db"]
 type Selection = NonNullable<ReturnType<typeof storedSelection>>
 export type Scope = Selection & { projectId: string; root: string }
 export const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
+// Keep the previous storage key so an upgrade can still recognise a moved deal.
+export const identityKey = (id: string, root: string) => JSON.stringify(["deal_changes", id, root])
 const sessionKey = (id: string) => "selection.session." + id
 
 // A conversation never continues under another installation or login. Older versions also saved the
@@ -93,6 +96,7 @@ export const update = Effect.fn("Scope.update")(function* (
   const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, logs, ...(web && { web }) }
   yield* kv.set(key, value)
+  if (removed) yield* kv.remove(identityKey(project.id, project.canonical))
   // Keep Restore across unrelated source changes. Only removing or
   // rebinding a log retires its private copy after commit.
   const retired = yield* Effect.forEach(
@@ -201,35 +205,89 @@ export async function attachment(scope: Scope, uri: string) {
 }
 
 // Adds what can't be reached to `missing`, such as a folder on a network drive that is offline, and links to `links`.
-export async function targets(scope: Scope, input: string, missing: string[] = [], links: string[] = []) {
+export async function targets(
+  scope: Scope,
+  input: string,
+  missing: string[] = [],
+  links: string[] = [],
+  signal?: AbortSignal,
+) {
   const root = path.resolve(scope.root, input)
   const candidates =
     root === scope.root ? [...allowedRoots(scope), ...scope.files.map((name) => path.join(root, name))] : [root]
-  const checked = await Promise.all(
-    candidates.map(async (candidate) => {
-      const file = await resolveRead(scope, candidate).catch((error: unknown) => {
-        if (error instanceof LinkError) return error
-      })
-      const relative = path.relative(scope.root, candidate)
-      if (file instanceof LinkError) return void links.push(relative.replaceAll(path.sep, "/"))
-      const info = file && (await fs.stat(file).catch(() => undefined))
-      if (info) return { absolute: file, directory: info.isDirectory() }
-      missing.push(relative)
-    }),
-  )
-  return checked.filter((item) => item !== undefined)
+  const checked = []
+  for (const candidate of new Set(candidates)) {
+    signal?.throwIfAborted()
+    const file = await resolveRead(scope, candidate).catch((error: unknown) => {
+      if (error instanceof LinkError) return error
+    })
+    const relative = path.relative(scope.root, candidate)
+    if (file instanceof LinkError) {
+      links.push(relative.replaceAll(path.sep, "/"))
+      continue
+    }
+    const info = file && (await fs.stat(file).catch(() => undefined))
+    if (file && info) checked.push({ absolute: file, directory: info.isDirectory() })
+    else missing.push(relative.replaceAll(path.sep, "/"))
+  }
+  return checked
+}
+
+/** A current listing for dates, read-ahead and search omissions. Never follow links or count archive contents. */
+export async function list(scope: Scope, signal: AbortSignal, input = ".", collectFiles = true) {
+  const files = new Set<string>()
+  const missing: string[] = []
+  const unread: string[] = []
+  const links: string[] = []
+  const archives: string[] = []
+  const pending: string[] = []
+  const roots = await targets(scope, input, missing, links, signal)
+  const relative = path.relative(scope.root, path.resolve(scope.root, input)).replaceAll(path.sep, "/")
+  const historical = !!relative && inArchive(relative + (roots[0]?.directory ? "/" : ""))
+  function add(file: string, directory: boolean) {
+    if (!historical && directory && inArchive(file + "/")) archives.push(file)
+    else if (directory) pending.push(file)
+    else if (collectFiles && !isScratchFile(file)) files.add(file)
+  }
+  for (const root of roots) add(path.relative(scope.root, root.absolute).replaceAll(path.sep, "/"), root.directory)
+  while (pending.length) {
+    signal.throwIfAborted()
+    const folder = pending.pop()!
+    const children = await fs.readdir(path.join(scope.root, folder), { withFileTypes: true }).catch(() => undefined)
+    if (!children) {
+      unread.push(folder)
+      continue
+    }
+    for (const child of children) {
+      const file = folder + "/" + child.name
+      if (child.isSymbolicLink()) links.push(file)
+      else if (child.isDirectory() && child.name !== ".git") add(file, true)
+      else if (child.isFile()) add(file, false)
+    }
+  }
+  return { files: [...files], roots, links: links.sort(), missing, unread, archives: archives.sort(), historical }
+}
+
+export async function metadata(scope: Scope, signal: AbortSignal, files: string[]) {
+  const read = async (file: string) => ({
+    path: file,
+    stat: await fs.lstat(path.join(scope.root, file), { bigint: true }).catch(() => undefined),
+  })
+  const entries = []
+  for (let i = 0; i < files.length; i += 4) {
+    signal.throwIfAborted()
+    entries.push(...(await Promise.all(files.slice(i, i + 4).map(read))))
+  }
+  return entries
 }
 
 // rg always includes explicit file arguments, even if they do not match its --glob.
-export async function searchTargets(
+export function searchTargets(
   scope: Scope,
-  input: string,
+  checked: Awaited<ReturnType<typeof targets>>,
   pattern?: string,
   hidden = true,
-  missing: string[] = [],
-  links: string[] = [],
 ) {
-  const checked = await targets(scope, input, missing, links)
   return checked.flatMap(({ absolute, directory }) => {
     const relative = path.relative(scope.root, absolute)
     if (!hidden && relative.split(path.sep).some((part) => part.startsWith("."))) return []

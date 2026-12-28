@@ -20,7 +20,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 17
+const VERSION = 22
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -135,8 +135,19 @@ const office = Effect.fn("Documents.office")(function* (
     )
   if (result.exitCode === 2)
     return yield* new ToolFailure({ message: "Incompatible Office engine. Update Rune and retry." })
-  if (result.exitCode || result.stdoutTruncated)
-    return yield* new ToolFailure({ message: "Locked, unreadable or too large for Office extraction." })
+  if (result.stdoutTruncated) return yield* new ToolFailure({ message: "Office output exceeded the 16 MiB limit." })
+  if (result.exitCode) {
+    // Password-protected OOXML files are commonly wrapped in an older Office container.
+    if (
+      mode !== "--recalculate" &&
+      ext !== ".xls" &&
+      Buffer.from(bytes.subarray(0, 8)).toString("hex") === "d0cf11e0a1b11ae1"
+    )
+      return yield* new ToolFailure({
+        message: "This file may be password protected or saved in an older Office format.",
+      })
+    return yield* new ToolFailure({ message: "Office could not open the file. It may be damaged or unsupported." })
+  }
   return result.stdout.toString("utf8")
 })
 
@@ -355,7 +366,9 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
           ]),
         ]
       : []
-    return { rows, warnings, visual, dated: false }
+    if (!attachable(media.bytes.length) && warnings.length)
+      warnings.push("The PDF exceeds the 20 MiB attachment limit. Only extracted text was available.")
+    return { rows, warnings, visual, dated: false, pages: doc.numPages }
   } finally {
     await task.destroy()
   }
@@ -402,8 +415,8 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   files: Environment.Files,
   version: Version,
 ) {
-  const { rows, warnings, visual, dated } = yield* extracted(proc, files, version)
-  return { ...blocks(rows), warnings, visual, dated }
+  const { rows, ...details } = yield* extracted(proc, files, version)
+  return { ...blocks(rows), ...details }
 })
 
 function blocks(rows: readonly Row[]) {
@@ -422,6 +435,7 @@ function blocks(rows: readonly Row[]) {
 const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
   const [absolute, numbers, , , size] = version
   const ext = path.extname(absolute).toLowerCase()
+  if (!size) return yield* new ToolFailure({ message: "The document is empty." })
   // Large PDFs wait for their own turn, so they never hold up the other readers.
   if (ext === ".pdf") {
     const read = withPdf(files, absolute, size, pdf)
@@ -563,6 +577,8 @@ export const slow = Effect.fn("Documents.slow")(function* (files: Environment.Fi
 
 // A byte order mark says that a text file is UTF-16, which has zero bytes in ordinary text.
 const utf16 = (bytes: Buffer) => {
+  // The mark of UTF-32 starts with the one of UTF-16.
+  if (bytes.toString("hex", 0, 4) === "fffe0000") return
   const mark = bytes.toString("hex", 0, 2)
   return mark === "fffe" ? "utf-16le" : mark === "feff" ? "utf-16be" : undefined
 }
@@ -580,7 +596,10 @@ export const searchable = Effect.fn("Documents.searchable")(function* (
 const copyLimit = 32 * 1024 * 1024
 const copies = Semaphore.makeUnsafe(copyLimit)
 
-/** A text file's content, saved so that a slow drive sends each version once. None if ripgrep has to read the file. */
+/**
+ * A text file's content, saved so that a slow drive sends each version once. Without values, ripgrep has to read the
+ * file.
+ */
 export const copy = Effect.fn("Documents.copy")(
   function* (files: Environment.Files, absolute: AbsolutePath, saved: Saved) {
     const removals = saved.removals ?? saved.store.removals(saved.deal)
@@ -589,54 +608,70 @@ export const copy = Effect.fn("Documents.copy")(
     return yield* Effect.gen(function* () {
       const stamp = stamps(info, 0).always
       const found = yield* saved.store.get(absolute, [stamp])
-      if (found) return { values: found.values, warnings: [] }
-      const values = terminated(decoded(yield* contents(files, absolute, info.size)))
-      if (!values) return
+      if (found) return { values: found.values, warnings: found.warnings }
+      const text = plainText(yield* contents(files, absolute, info.size))
+      const { values, warnings } = text
+      if (!values) return text
       yield* saved.store.set({
         deal: saved.deal,
         file: absolute,
         stamp,
-        text: { labels: Buffer.alloc(0), values, warnings: [], visual: [], dated: false },
+        text: { labels: Buffer.alloc(0), values, warnings, visual: [], dated: false },
         removals,
       })
-      return { values, warnings: [] }
+      return text
     }).pipe(copies.withPermits(Math.max(info.size, 1)))
   },
   Effect.orElseSucceed(() => undefined),
 )
 
-/** The lines of a text file in an encoding that ripgrep doesn't know. None if ripgrep can read the file itself. */
+/** The lines of a text file in an encoding that ripgrep doesn't know. Without values, ripgrep has to read the file. */
 export const converted = Effect.fn("Documents.converted")(
   function* (files: Environment.Files, absolute: AbsolutePath) {
     const { size } = yield* files.stat(absolute)
     if (size > copyLimit) return
     return yield* contents(files, absolute, size).pipe(
-      Effect.map((bytes) => (isUtf8(bytes) || utf16(Buffer.from(bytes)) ? undefined : terminated(decoded(bytes)))),
+      Effect.map(plainText),
+      Effect.map((text) => (text.warnings.length ? text : undefined)),
       copies.withPermits(Math.max(size, 1)),
     )
   },
   Effect.orElseSucceed(() => undefined),
 )
 
-/** Whether a search can miss letters in this text file, because it is too large to convert. */
+/** Why a search can miss words in this text file, if it is too large to convert. */
 export const unconverted = Effect.fn("Documents.unconverted")(
   function* (files: Environment.Files, absolute: AbsolutePath) {
     const { size } = yield* files.stat(absolute)
-    if (size <= copyLimit) return false
+    if (size <= copyLimit) return
     const decoder = new TextDecoder("utf-8", { fatal: true })
     const length = 4 * 1024 * 1024
     for (let offset = 0; offset < size; offset += length) {
       const { bytes } = yield* files.read(absolute, { offset, length })
-      if (!offset && utf16(Buffer.from(bytes))) return false
+      if (!offset && utf16(Buffer.from(bytes))) return
+      if (wide(Buffer.from(bytes))) return DealSearch.unknown
       const valid = yield* Effect.try(() => decoder.decode(bytes, { stream: offset + length < size })).pipe(
         Effect.option,
       )
-      if (valid._tag === "None") return true
+      if (valid._tag === "None")
+        return "It is too large to convert to UTF-8, so words with umlauts or accents can be missed."
     }
-    return false
   },
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed(() => undefined),
 )
+
+// Whether the zero bytes come from letters that take two or four bytes each. A stray one or padding hides no words.
+const wide = (bytes: Buffer) =>
+  bytes.includes(0) && /[^\0]\0[^\0]\0|[^\0]\0{3}[^\0]\0{3}/.test(bytes.toString("latin1"))
+
+// The lines of a text file, if it is text, and what a search in it can miss.
+function plainText(input: Uint8Array) {
+  const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
+  const values = terminated(decoded(bytes))
+  if (utf16(bytes)) return { values, warnings: [] }
+  if (wide(bytes)) return { warnings: [DealSearch.unknown] }
+  return { values, warnings: isUtf8(bytes) ? [] : [DealSearch.guessed] }
+}
 
 const terminated = (text?: Buffer) =>
   !text?.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
@@ -682,7 +717,7 @@ export const readPlain = Effect.fn("Documents.readPlain")(function* (
       ? found.failure instanceof ReadToolFileSystem.BinaryFileError
       : found.success.type === "text" && (found.success.oversized?.excerpt ?? found.success.content).includes("\ufffd")
   if (!garbled) return { output: yield* Effect.fromResult(found) }
-  const { bytes: start, info } = yield* files.read(absolute, { offset: 0, length: 2 })
+  const { bytes: start, info } = yield* files.read(absolute, { offset: 0, length: 4 })
   const unicode = utf16(Buffer.from(start))
   if (found._tag === "Failure" && !unicode) return yield* Effect.fail(found.failure)
   const unread = `Some letters in ${resource} could not be read and show as \ufffd.`
@@ -742,7 +777,8 @@ export const text = Effect.fn("Documents.text")(function* (
     const existing = caches.get(files)
     const snapshotOf = existing ?? (yield* snapshots(proc, files))
     if (!existing) caches.set(files, snapshotOf)
-    const text = found ?? (yield* snapshotOf([absolute, numbers, day, Environment.versionOf(info), info.size]))
+    const text: SavedText.Text =
+      found ?? (yield* snapshotOf([absolute, numbers, day, Environment.versionOf(info), info.size]))
     if (keeping && !found)
       yield* keeping.store.set({
         deal: keeping.deal,
@@ -751,16 +787,11 @@ export const text = Effect.fn("Documents.text")(function* (
         text,
         removals,
       })
-    const { labels, values, warnings, visual } = text
-    if (!values.length && !visual.length)
-      return yield* new ToolFailure({
-        message:
-          ext === ".pdf" && !attachable(info.size)
-            ? "No readable text. Scanned PDFs over 20 MiB can't be read."
-            : "No readable text.",
-      })
+    const { labels, values, warnings, visual, pages } = text
+    if (!values.length && !visual.length && !pages)
+      return yield* new ToolFailure({ message: ["No readable text.", ...warnings].join(" ") })
     const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
-    return { labels, values, warnings, notice, visual }
+    return { labels, values, warnings, notice, visual, pages }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
 
@@ -769,13 +800,14 @@ export const extract = Effect.fn("Documents.extract")(function* (...input: Param
   return pairs(yield* text(...input))
 })
 
-function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "warnings" | "visual"> & { readonly notice?: string }) {
+function pairs(doc: Omit<SavedText.Text, "dated"> & { readonly notice?: string }) {
   const names = lines(doc.labels)
   return {
     lines: lines(doc.values).map((value, index) => [names[index]!, value] as const),
     notice: doc.notice,
     warnings: doc.warnings,
     visual: doc.visual,
+    pages: doc.pages,
   }
 }
 
@@ -809,7 +841,7 @@ const look = Effect.fnUntraced(function* (
       .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
     const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
     const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
-    const merged = { ...blocks(rows), warnings: visual.length ? doc.warnings : [] }
+    const merged = { ...blocks(rows), pages: doc.pages, warnings: visual.length ? doc.warnings : [] }
     yield* saved.store.set({
       deal: saved.deal,
       file,
@@ -869,6 +901,10 @@ export const read = Effect.fn("Documents.read")(function* (
     return { output }
   }
   const extracted = yield* extract(proc, files, absolute, resource, saved)
+  if (range && extracted.pages !== undefined && range.first > extracted.pages)
+    return yield* new ToolFailure({
+      message: `${resource} has no pages ${input.pages}. The last page is ${extracted.pages}.`,
+    })
   const excerpt = ReadToolFileSystem.isExcerpt(input)
   const visual = excerpt ? [] : extracted.visual.filter(inRange)
   const most = reader ? PageReader.limit : attachedPages
@@ -886,7 +922,7 @@ export const read = Effect.fn("Documents.read")(function* (
   const problem =
     missing.length &&
     `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."} Tell the user.`
-  if (!doc.lines.length && (excerpt || problem))
+  if (!doc.lines.length && (!doc.visual.length || excerpt || problem))
     return yield* new ToolFailure({ message: problem || (doc.notice ?? `No readable text in ${resource}.`) })
   // Without any text, the original below tells the modeling tool that this is no input for it.
   if (doc.lines.length && (yield* WholeText)) {
@@ -894,7 +930,8 @@ export const read = Effect.fn("Documents.read")(function* (
     if (Buffer.byteLength(content) > wholeLimit)
       return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: doc.lines.length }
-    return { output, notice: doc.notice }
+    const warning = DealSearch.partial(doc.warnings, doc.notice ? [doc.notice] : [], false)
+    return { output, notice: doc.notice, warning }
   }
   const original =
     !reader && shown.length
@@ -935,7 +972,8 @@ export const read = Effect.fn("Documents.read")(function* (
   if (!selected && attachment) return { output: attachment, notice: pdfNotice, warning }
   if (!selected && range)
     return yield* new ToolFailure({
-      message: problem || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
+      message:
+        problem || [`${resource} has no readable text on pages ${input.pages}.`, doc.notice].filter(Boolean).join(" "),
     })
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()

@@ -1,7 +1,6 @@
 import { Environment } from "../../environment/index.js"
+import { historicalSource } from "../../diligence/archive.js"
 import { Diligence } from "../../diligence/scope.js"
-import { leftOut, skipping } from "../../diligence/archive.js"
-import { DealChanges } from "../../diligence/changes.js"
 export * as GlobTool from "./glob.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
@@ -62,7 +61,7 @@ export const Plugin = {
           name,
           options: { codemode: false },
           description: scoped
-            ? 'Search selected paths by glob pattern, for example "**/*.txt".'
+            ? 'Search selected paths (set path inside an Archive for historical files) by glob pattern, for example "**/*.txt".'
             : 'Search file paths using a glob pattern (examples: "**/*.ts", "src/**/*.tsx").',
           input: Input,
           output: Output,
@@ -87,43 +86,49 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
-              const missing: string[] = []
-              const links: string[] = []
               const latest = scoped && (yield* scoped(context.sessionID))
-              const targets = latest
-                ? yield* Effect.promise(() =>
-                    Diligence.searchTargets(latest, searchPath, input.pattern, input.hidden ?? false, missing, links),
-                  )
-                : undefined
-              const notices = missing.map(ToolSearch.unavailable)
-              const type = scope
-                ? "directory"
-                : yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
-              if (type !== "directory")
-                return yield* Effect.fail(new ToolFailure({ message: `Search path is not a directory: ${searchPath}` }))
               const root = target.absolute
-              const skipped = skipping()
-              // A deal is listed to the end, however long that takes, because the files left out are counted.
-              const search = scope ? ToolSearch.page : ToolSearch.bounded
-              const result = yield* search(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
+              const limit = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
+              if (latest && scoped) {
+                const canRead = ToolSearch.readable(access, permission, latest, Permission.invocation(context))
+                const selected = yield* ToolSearch.selected(
+                  latest,
+                  canRead,
+                  ripgrep,
+                  target.environment,
+                  searchPath,
+                  input.pattern,
+                  input.hidden ?? false,
+                )
+                const current = yield* scoped(context.sessionID)
+                if (current.revision !== latest.revision || current.root !== latest.root) return yield* Effect.interrupt
+                const notices = [
+                  ...selected.general,
+                  ...selected.missing.map(ToolSearch.unavailable),
+                  ...selected.closed.map(ToolSearch.unreadable),
+                ]
+                return {
+                  notices: [...notices, ...selected.archives],
+                  partial: !!notices.length,
+                  entries: selected.entries.slice(0, limit),
+                  truncated: selected.entries.length > limit,
+                }
+              }
+              const type = yield* ToolSearch.pathType(target.environment.files, root, searchPath)
+              if (type !== "directory")
+                return yield* Effect.fail(new ToolFailure({ message: "Search path is not a directory: " + searchPath }))
+              const result = yield* ToolSearch.bounded(limit, (limit) =>
                 ripgrep.glob({
                   environment: target.environment,
                   cwd: root,
-                  targets,
-                  exclude: scope ? skipped.exclude : undefined,
                   pattern: input.pattern,
                   hidden: input.hidden,
-                  limit: scope ? Number.POSITIVE_INFINITY : limit,
-                  onUnreadable: scope ? Effect.sync(() => void notices.push(ToolSearch.partial)) : undefined,
+                  limit,
                 }),
               )
-              if (latest) links.push(...(yield* DealChanges.links(latest, searchPath)))
-              const linked = ToolSearch.linked([...new Set(links)].toSorted())
-              const archives = leftOut(skipped.folders)
               return {
-                notices: [...ToolSearch.shown(notices), ...linked, ...archives],
-                left: [...new Set(notices), ...linked, ...archives],
-                partial: notices.length + linked.length > 0,
+                notices: [],
+                partial: false,
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({
                     ...entry,
@@ -150,10 +155,14 @@ export const Plugin = {
                 metadata: {
                   count: result.entries.length,
                   truncated: result.truncated,
-                  ...(result.left.length && {
+                  ...(result.notices.length && {
                     warning: {
-                      summary: result.partial ? "Some files not listed" : "Archive folders not listed",
-                      details: result.left,
+                      summary: result.partial
+                        ? "Some files not listed"
+                        : result.notices.includes(historicalSource)
+                          ? "Historical sources"
+                          : "Archive folders not listed",
+                      details: result.notices,
                     },
                   }),
                 },

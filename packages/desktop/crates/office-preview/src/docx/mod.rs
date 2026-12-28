@@ -109,15 +109,15 @@ pub(crate) fn undirected(bytes: &[u8]) -> Cow<'_, [u8]> {
             }
         }
     }
-    rewritten(bytes, unmark).map_or(Cow::Borrowed(bytes), Cow::Owned)
+    rewritten(bytes, |_, part| unmark(part)).map_or(Cow::Borrowed(bytes), Cow::Owned)
 }
 
 /// The file with `rewrite` applied to the parts with its text, or None if that changes nothing.
-pub(crate) fn rewritten(bytes: &[u8], rewrite: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+pub(crate) fn rewritten(bytes: &[u8], mut rewrite: impl FnMut(&str, &[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let mut parts = ooxml_opc::unzip_parts(bytes).ok()?;
     let mut changed = false;
-    for (_, part) in parts.iter_mut().filter(|(name, _)| name.starts_with("word/") && name.ends_with(".xml")) {
-        if let Some(rewritten) = rewrite(part) {
+    for (name, part) in parts.iter_mut().filter(|(name, _)| name.starts_with("word/") && name.ends_with(".xml")) {
+        if let Some(rewritten) = rewrite(name, part) {
             changed = true;
             *part = rewritten;
         }

@@ -137,6 +137,8 @@ export const Plugin = {
                 // Looked up each time, because the file can be removed from the deal meanwhile.
                 const validate = Effect.gen(function* () {
                   const latest = yield* scoped(context.sessionID)
+                  if (latest.root !== scope.root || (root && latest.revision !== scope.revision))
+                    return yield* new ToolFailure({ message: Diligence.removed })
                   if (root) return latest
                   yield* Effect.tryPromise({
                     try: () => Diligence.resolveRead(latest, absolute),
@@ -178,38 +180,47 @@ export const Plugin = {
                   yield* validate
                   return { ...doc, path: resource, metadata }
                 }
+                if (!root && info?.type !== "directory") {
+                  const found = yield* Documents.readPlain(
+                    target.environment.files,
+                    target.absolute,
+                    target.resource,
+                    input,
+                  )
+                  yield* validate
+                  return { ...found, path: resource, metadata }
+                }
                 const missing: string[] = []
                 const links: string[] = []
-                const found = root
-                  ? {
-                      output: ReadToolFileSystem.list(
-                        (yield* Effect.promise(() => Diligence.targets(latest, ".", missing, links))).map((item) => ({
-                          name: path.basename(item.absolute),
-                          type: item.directory ? "directory" : "file",
-                        })),
-                        input,
-                      ),
-                    }
-                  : yield* Documents.readPlain(target.environment.files, target.absolute, target.resource, input)
-                if (!root && found.output.type === "directory")
-                  links.push(
-                    ...(yield* target.environment.files.list(target.absolute)).flatMap((entry) =>
-                      entry.type === "symlink" ? [`${resource}/${entry.name}`] : [],
-                    ),
-                  )
+                const children = root
+                  ? (yield* Effect.promise((signal) => Diligence.targets(latest, ".", missing, links, signal))).map(
+                      (item) => ({
+                        name: path.basename(item.absolute),
+                        type: item.directory ? ("directory" as const) : ("file" as const),
+                      }),
+                    )
+                  : yield* target.environment.files.list(target.absolute)
+                const readable = ToolSearch.readable(access, permission, latest, Permission.invocation(context))
+                const visible = yield* Effect.filter(children, (item) =>
+                  readable(root ? item.name : resource + "/" + item.name),
+                )
+                const unavailable = yield* Effect.filter(missing, readable)
+                const named = yield* Effect.filter(links, readable)
+                const restricted =
+                  visible.length < children.length || unavailable.length < missing.length || named.length < links.length
+                for (const item of visible) if (item.type === "symlink") named.push(resource + "/" + item.name)
+                const details = [
+                  ...(restricted ? [ToolSearch.unpermitted] : []),
+                  ...unavailable.map(ToolSearch.unavailable),
+                  ...ToolSearch.linked(named.sort()),
+                ]
                 yield* validate
-                if (found.output.type !== "directory") return { ...found, path: resource, metadata }
-                const unavailable = missing.map(ToolSearch.unavailable)
-                const linked = ToolSearch.linked(links.toSorted())
                 return {
-                  output: found.output,
+                  output: ReadToolFileSystem.list(visible, input),
                   path: resource,
                   metadata,
-                  notice: [...ToolSearch.shown(unavailable), ...linked].join("\n"),
-                  warning:
-                    unavailable.length + linked.length
-                      ? { summary: "Some files not listed", details: [...unavailable, ...linked] }
-                      : undefined,
+                  notice: details.join("\n"),
+                  warning: details.length ? { summary: "Some files not listed", details } : undefined,
                 }
               }
               if (Skill.isUri(input.path)) {

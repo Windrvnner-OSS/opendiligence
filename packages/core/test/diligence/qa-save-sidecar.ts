@@ -165,6 +165,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
           return {
             data: JSON.parse(part?.type === "text" ? part.text : "null"),
             restore: result.metadata?.restore as { id: string } | undefined,
+            warning: result.metadata?.warning,
           }
         }),
       )
@@ -232,6 +233,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
         })
         .pipe(Effect.map((result) => ({ ...result, text: JSON.stringify(result.content) }))),
     ask,
+    inspected: (roles: object) => call("qa_inspect", roles),
     inspect: (roles: object) => Effect.map(call("qa_inspect", roles), (result) => result.data),
     prepare: (input: object) => Effect.map(call("qa_propose", input), (result) => result.data),
     selected: db
@@ -706,13 +708,35 @@ it.live("a search with many matches or an unreadable file is reported, and a que
       fs.writeFileSync(path.join(room.folder, "terms.txt"), "The lease ends in 2029.\n")
       fs.writeFileSync(path.join(room.folder, "scan.pdf"), "not a PDF")
     })
-    const { inspection, evidence } = yield* room.inspect({ evidence: "lease" })
+    const { data, warning } = yield* room.inspected({ evidence: "lease" })
+    const { inspection, evidence } = data
+    // The user sees it on the row, not only the assistant.
+    expect(warning).toMatchObject({
+      summary: "1 file not searched",
+      details: [expect.stringContaining("Unreviewed Deal/scan.pdf")],
+    })
     expect(evidence).toContain("Unreviewed Deal/scan.pdf")
     expect(evidence).toContain("Showing 12 of 31 matches.")
     expect(evidence).toContain("Line 1: The lease ends in 2029.")
     expect(evidence).toContain("More matches in Deal/minutes.txt.")
     const { changes } = yield* room.prepare({ inspection, append: [{ question: "When does the lease end?" }] })
     expect(changes).toContainEqual(expect.objectContaining({ cell: "B4", value: "When does the lease end?" }))
+  }),
+)
+
+it.live("tells the banker both what the log and what the search left out", () =>
+  Effect.gen(function* () {
+    const room = yield* dealWith(book({ A2: 1, B2: "Provide the lease.", A3: 2, B3: 42 }))
+    yield* Effect.sync(() => fs.writeFileSync(path.join(room.folder, "scan.pdf"), "not a PDF"))
+    const { warning } = yield* room.inspected({ evidence: "lease" })
+    expect(warning).toMatchObject({
+      summary: "Some rows of the Q&A log have no text question, 1 file not searched",
+      details: [
+        "Deal/Log.xlsx: Questions that are only a number or date: B3",
+        expect.stringContaining("Unreviewed Deal/scan.pdf"),
+      ],
+    })
+    expect(warning).not.toHaveProperty("minor")
   }),
 )
 

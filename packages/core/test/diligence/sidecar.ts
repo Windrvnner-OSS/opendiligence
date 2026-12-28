@@ -311,7 +311,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect(JSON.stringify((yield* invoke("financial_model", { code, source: "VDR/claim.txt" })).content)).toContain(
         '\\"result\\":true',
       )
-      expect(JSON.stringify((yield* invoke("deal_changes", {})).content)).toContain("changes")
+      expect(JSON.stringify((yield* invoke("deal_changes", {})).content)).toContain("files")
       for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"]) {
         expect((yield* invoke("read", { path }).pipe(Effect.result))._tag).toBe("Failure")
         expect((yield* invoke("financial_model", { code, source: path }).pipe(Effect.result))._tag).toBe("Failure")
@@ -361,7 +361,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     // A link is named wherever its files are left out, and never followed.
     const linked = "Not included, because links to files and folders are not followed: VDR/outside."
     const folder = yield* call("read", { path: "VDR" })
-    expect(folder.output).toMatchObject({ entries: ["claim.txt", "denied.txt"] })
+    expect(folder.output).toMatchObject({ entries: ["claim.txt"] })
     for (const result of [
       folder,
       yield* call("glob", { pattern: "**/*.txt" }),
@@ -374,6 +374,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       // The user sees it too, not only the assistant.
       expect(result.metadata).toMatchObject({ warning: { details: expect.arrayContaining([linked]) } })
       expect(content).not.toContain("Private.txt")
+      expect(JSON.stringify(result)).not.toContain("denied.txt")
     }
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", path: "VDR/claim.txt" })).content)).not.toContain(
       "outside",
@@ -403,18 +404,21 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
+    expect((yield* call("glob", { pattern: "**/*.txt", limit: 1 })).output).toEqual([
+      { type: "file", path: path.normalize("VDR/claim.txt") },
+    ])
     const checked = yield* call("deal_changes", {})
     // The user sees the notes too, not only the assistant.
     expect(checked.metadata).toMatchObject({
       warning: {
         summary: "Some files not checked",
-        details: [expect.stringContaining("This deal was first checked at "), linked],
+        details: expect.arrayContaining([linked]),
       },
     })
     const initial = JSON.stringify(checked.content)
-    expect(initial).not.toContain("claim.txt")
-    // Without this, a first check looks the same as a deal in which nothing changed.
-    expect(initial).toContain("This deal was first checked at ")
+    expect(initial).toContain("claim.txt")
+    expect(initial).toContain("created")
+    expect(initial).not.toContain("denied.txt")
     yield* write("VDR/new.txt", "New arrival")
     yield* checkSource("VDR/new.txt", "New arrival")
     expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
@@ -626,7 +630,12 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     expect(glob.metadata).toMatchObject({ truncated: false })
     const results = yield* call("grep", { pattern: "Lease" })
     expect(results.output).toMatchObject([{ text: expect.stringContaining("2029") }])
-    expect((yield* call("grep", { pattern: "Lease", path: past })).output).toEqual([])
+    expect((yield* call("grep", { pattern: "Lease", path: past })).output).toMatchObject([
+      { text: expect.stringContaining("2020") },
+    ])
+    expect((yield* call("glob", { pattern: "**/*.txt", path: path.dirname(past) })).output).toEqual([
+      { type: "file", path: path.normalize(past) },
+    ])
     const listing = yield* read(path.dirname(past))
     expect(listing.output).toMatchObject({ entries: ["notice.txt", "notice.txt.old"] })
     for (const content of [listing.content, (yield* read(past)).content, (yield* read("Archive")).content])
@@ -642,8 +651,7 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     yield* write("Archive/~$terms.txt", "Lock")
     const text = (name: string, input: unknown) =>
       call(name, input).pipe(Effect.map((result) => JSON.stringify(result.content)))
-    const skipped = (folders: string) => `Files left out because they are in Archive folders: ${folders}.`
-    const all = skipped("Archive (2), Evidence/Terms/00 - Archives (2), Evidence/Terms/99_ARCHIVE (1)")
+    const all = "Archive folders excluded: Archive, Evidence/Terms/00 - Archives, Evidence/Terms/99_ARCHIVE."
     expect(yield* text("grep", { pattern: "Lease" })).toContain(all)
     expect(yield* text("glob", { pattern: "**/*", limit: 1 })).toContain(all)
     // The user sees the same on the search itself.
@@ -651,23 +659,26 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     expect((yield* call("grep", { pattern: "Lease" })).metadata).toMatchObject(warned)
     expect((yield* call("glob", { pattern: "**/*", limit: 1 })).metadata).toMatchObject(warned)
     const checked = yield* call("deal_changes", {})
-    expect(JSON.stringify(checked.content)).toContain(all)
+    expect(JSON.stringify(checked.content)).toContain(
+      "Archive folders excluded: Archive, Evidence/Terms/00 - Archives, Evidence/Terms/99_ARCHIVE.",
+    )
     expect(checked.metadata).toMatchObject({ warning: { summary: "Archive folders not checked" } })
     expect(checked.metadata).not.toHaveProperty("warning.minor")
-    const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
-    expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
-    expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
-    expect(yield* text("grep", { pattern: "Lease", path: past })).toContain(skipped("Evidence/Terms/00 - Archives (1)"))
-    expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain("left out")
+    expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(all)
+    expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(all)
+    expect(yield* text("grep", { pattern: "Lease", path: past })).toContain("Historical source")
+    expect(yield* text("glob", { pattern: "**/*", path: "Archive" })).toContain("Historical source")
+    expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain(
+      "Historical source",
+    )
     const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
     expect(whole.metadata).not.toHaveProperty("warning")
     expect(current.metadata).not.toHaveProperty("warning")
-    // Every check says since when changes are known. Alone, that must not look like something is missing.
     yield* write("Lease.txt", "Lease")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["Lease.txt"] } })
-    expect((yield* call("deal_changes", {})).metadata).toMatchObject({
-      warning: { summary: "Earlier changes not known", minor: true },
-    })
+    const recent = yield* call("deal_changes", { date: "modified" })
+    expect(recent.metadata).not.toHaveProperty("warning")
+    expect(JSON.stringify(recent.content)).toContain("Lease.txt")
   }),
 )
 
@@ -1080,7 +1091,7 @@ it.live("selected documents carry source locations through read and grep for lea
         const found = yield* call("grep", { path: file, pattern: "untrusted" })
         expect(found).toContain("Unreviewed")
         if (file === "VDR/broken.xlsx" && process.env.OPENDILIGENCE_OFFICE_ENGINE)
-          expect(found).toContain("Locked, unreadable")
+          expect(found).toContain("damaged or unsupported")
         expect(found).not.toContain("untrusted fallback")
       }
     }
@@ -1109,7 +1120,8 @@ it.live("searching and listing say which selected files they could not reach", (
         .execute({ ...toolIdentity, sessionID: lead.id, call: { type: "tool-call", name, id: name, input } })
         .pipe(Effect.map((result) => JSON.stringify(result.content)))
     const search = (input: { path?: string } = {}) => call("grep", { pattern: "clause", ...input })
-    const list = (input: { path?: string; pattern?: string } = {}) => call("glob", { pattern: "**/*.txt", ...input })
+    const list = (input: { path?: string; pattern?: string; limit?: number } = {}) =>
+      call("glob", { pattern: "**/*.txt", ...input })
     const complete = yield* search()
     expect(complete).toContain("Found 3 matches")
     const listed = yield* list()
@@ -1117,6 +1129,62 @@ it.live("searching and listing say which selected files they could not reach", (
     const root = yield* call("read", { path: "." })
     expect(root).toContain("entries 1-2")
     expect(complete + listed + root).not.toMatch(/Unreviewed|Partial/)
+
+    // Compare directory filters to ripgrep itself, including a hidden path and a Unicode filename.
+    yield* Effect.promise(() => Bun.write(at("Reach/.hidden/財務.csv"), "marker"))
+    const rg = Bun.which("rg")
+    if (rg) {
+      for (const pattern of [
+        "**/*.txt",
+        "*.csv",
+        "Reach/**/*.txt",
+        "Closed/*.txt",
+        "!**/Closed/**",
+        "**/財?.csv",
+        "*.{txt,csv}",
+      ]) {
+        const native = yield* Effect.promise(async () => {
+          const proc = Bun.spawn(
+            [
+              rg,
+              "--no-config",
+              "--files",
+              "--hidden",
+              "--glob=" + pattern,
+              "--glob=!**/.git/**",
+              "--",
+              "./Reach",
+              "./Drive",
+            ],
+            { cwd: location.directory },
+          )
+          const paths = await new Response(proc.stdout).text()
+          expect(await proc.exited).toBeLessThan(2)
+          return paths
+            .trim()
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map((file) => path.normalize(file))
+            .sort()
+        })
+        const paths = Effect.fnUntraced(function* (name: string, input: Record<string, unknown>) {
+          const result = yield* selected.tools.execute({
+            ...toolIdentity,
+            sessionID: lead.id,
+            call: { type: "tool-call", name, id: name, input },
+          })
+          return name === "glob"
+            ? (result.output as FileSystem.Entry[]).map((item) => String(item.path)).sort()
+            : (result.output as FileSystem.Match[]).map((item) => String(item.entry.path)).sort()
+        })
+        expect(yield* paths("glob", { pattern, hidden: true }), pattern).toEqual(native)
+        expect(yield* paths("grep", { pattern: "clause|marker", include: pattern }), pattern).toEqual(native)
+      }
+    }
+    expect((yield* list({ pattern: "[" }).pipe(Effect.flip)).message).toContain("Invalid glob")
+    expect((yield* call("grep", { pattern: "clause", include: "[" }).pipe(Effect.flip)).message).toContain(
+      "Invalid glob",
+    )
 
     // As when a network drive goes offline.
     yield* Effect.promise(() => fs.rename(at("Drive"), at("Offline")))
@@ -1159,10 +1227,24 @@ it.live("searching and listing say which selected files they could not reach", (
     if (opened._tag === "Some") return
     const partial = yield* search()
     expect(partial).toContain("Found 2 matches")
-    expect(partial).toContain("Partial search: one or more files or folders could not be read.")
+    // A closed folder can have any number of files, so the headline gives no number.
+    const headline = yield* selected.tools
+      .execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", name: "grep", id: "headline", input: { pattern: "clause" } },
+      })
+      .pipe(Effect.map((result) => result.metadata?.warning))
+    expect(headline).toMatchObject({ summary: "Some files not searched" })
+    expect(partial).toContain("Unreviewed Reach/Closed: It could not be read.")
     const open = yield* list()
     expect(open).toContain("a.txt")
-    expect(open).toContain("Partial search: one or more files or folders could not be read.")
+    expect(open).toContain("Unreviewed Reach/Closed: It could not be read.")
+    // Also when the list stops before its end.
+    expect(yield* list({ limit: 1 })).toContain("Unreviewed Reach/Closed: It could not be read.")
+    yield* Effect.promise(() => fs.chmod(at("Reach/Open/a.txt"), 0))
+    expect(yield* search()).toContain("Unreviewed Reach/Closed, Reach/Open/a.txt: It could not be read.")
+    yield* Effect.promise(() => fs.chmod(at("Reach/Open/a.txt"), 0o600))
     expect((yield* call("read", { path: "Reach/Closed" }).pipe(Effect.flip)).message).toContain("Reach/Closed")
   }),
 )
@@ -1333,7 +1415,7 @@ it.live("a search looks at every file, shares the results between them and says 
     expect(all.files).toEqual({ "a.csv": 97, "notes.other": 1, "terms.txt": 1, "wide.dat": 1 })
     expect(all.content).toContain("More matches in Search/a.csv.")
     expect(all.content).toContain(".msg (Search/mail.msg), .jpg (Search/scan.jpg)")
-    expect(all.content).toStartWith("Unreviewed Search/blank.pdf: No readable text.")
+    expect(all.content).toStartWith("Unreviewed Search/blank.pdf: No readable text. No readable text on page 1")
     expect(all.content).toContain("Images, drawings or formatting not searched in Search/mixed.pdf.")
     expect(all.content).not.toContain("Partial review")
     // One file can use all of them.
@@ -1592,6 +1674,13 @@ it.live("financial models use full-precision cells and label estimates and incom
       notice: expect.stringContaining("No readable text on pages 1–10, 12"),
       result: true,
     })
+    // The user is told as on a read, not only the assistant.
+    expect(
+      (yield* invoke("financial_model", { source: "Model/partial.pdf", code: "return 1" })).metadata?.warning,
+    ).toEqual({
+      summary: "Some content not read",
+      details: [expect.stringContaining("No readable text on pages 1–10, 12")],
+    })
     // Without readable text there is nothing to calculate from. An empty input could pass for a zero.
     expect((yield* calculate("Model/scan.pdf", "return Number(input)").pipe(Effect.flip)).message).toContain(
       "Choose a complete input",
@@ -1778,19 +1867,58 @@ it.live("financial models receive only selected data and no host tools or bindin
       details: [expect.stringContaining("Inputs/windows.csv")],
       minor: true,
     })
+    // The link to the other project is named in every search.
+    const unfollowed = "Not included, because links to files and folders are not followed: Inputs/other."
     // Search finds the same letters, on a slow drive too, where it uses saved copies.
     for (const slow of [Number.POSITIVE_INFINITY, 0]) {
       const found = yield* selected.tools
         .execute({
           ...toolIdentity,
           sessionID: lead.id,
-          call: { type: "tool-call", id: "grep", name: "grep", input: { pattern: "Müller|Größe" } },
+          call: {
+            type: "tool-call",
+            id: "grep",
+            name: "grep",
+            input: { pattern: "Müller|Größe", include: "{unicode,windows}*" },
+          },
         })
         .pipe(Effect.provideService(Documents.SlowStart, slow))
       const text = JSON.stringify(found.content)
       for (const line of ["unicode.txt", "windows.csv", "Line 2: Forderung für Müller", "Line 3: Größe"])
         expect(text).toContain(line)
       expect(text).toContain("Found 3 matches")
+      // Another old encoding, such as DOS, looks the same, so the search says that it guessed.
+      expect(text).toContain("Some letters in Inputs/windows.csv were guessed")
+      expect(found.metadata?.warning).toEqual({
+        summary: "Some files not searched",
+        details: [unfollowed, expect.stringContaining("Inputs/windows.csv")],
+      })
+    }
+    // ripgrep can't read UTF-16 without a byte order mark, or UTF-32. A stray zero byte or padding hides no words.
+    yield* Effect.promise(async () => {
+      const file = (name: string) => path.join(location.directory, "Inputs", name)
+      const utf32 = Uint32Array.from("\ufeffMeier", (letter) => letter.codePointAt(0)!)
+      await Bun.write(file("wide-unmarked.csv"), Buffer.from("Meier\t1\r\n", "utf16le"))
+      await Bun.write(file("wide-32.txt"), Buffer.from(utf32.buffer))
+      await Bun.write(file("wide-large.txt"), Buffer.from("Meier ".repeat(3 * 1024 * 1024), "utf16le"))
+      await Bun.write(file("wide-stray.txt"), "Page 1\0\nMeier\n\0\0\0\0")
+    })
+    for (const slow of [Number.POSITIVE_INFINITY, 0]) {
+      const found = yield* selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: "grep", name: "grep", input: { pattern: "Meier", include: "wide*" } },
+        })
+        .pipe(Effect.provideService(Documents.SlowStart, slow))
+      const missed = "Unreviewed Inputs/wide-32.txt, Inputs/wide-large.txt, Inputs/wide-unmarked.csv: Its text encoding"
+      const text = JSON.stringify(found.content)
+      expect(text).toContain(missed)
+      expect(text).toContain("Found 1 matches\\n\\nInputs/wide-stray.txt")
+      expect(found.metadata?.warning).toEqual({
+        summary: "3 files not searched",
+        details: [unfollowed, expect.stringContaining(missed)],
+      })
     }
     // One that is too large to convert is searched as it is, and named if letters can be missed in it.
     const row = "Trade receivables;1.5\n"
@@ -1823,6 +1951,9 @@ it.live("financial models receive only selected data and no host tools or bindin
     expect(JSON.parse(JSON.stringify((yield* run("return 1", "Inputs/windows.csv")).content))[0].text).toMatch(
       /"approximate":false,"partial":false,"notice":".*Windows-1252/,
     )
+    expect((yield* run("return 1", "Inputs/windows.csv")).metadata?.warning).toMatchObject({
+      summary: "Some letters were guessed",
+    })
     const globals = yield* run(
       "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
     )

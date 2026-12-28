@@ -1,5 +1,11 @@
 export * as ToolSearch from "./search.js"
 
+import path from "node:path"
+import type { Permission } from "../permission.js"
+import type { FileAccess } from "../file-access.js"
+import type { Ripgrep } from "../ripgrep.js"
+import { historicalSource, ignored, isScratchFile, leftOut } from "../diligence/archive.js"
+import { Diligence } from "../diligence/scope.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { Environment } from "../environment/index.js"
@@ -24,10 +30,10 @@ export const unavailable = (file: string) =>
 export const linked = (files: readonly string[]) =>
   files.length ? [`Not included, because links to files and folders are not followed: ${files.join(", ")}.`] : []
 
-export const partial = "Partial search: one or more files or folders could not be read."
+export const unreadable = (file: string | undefined) =>
+  file === undefined ? partial : `Unreviewed ${file}: It could not be read.`
 
-/** Everything a search or list left out, each once. */
-export const shown = (notices: readonly string[]) => [...new Set(notices)]
+export const partial = "Partial search: one or more files or folders could not be read."
 
 // Fetches one result past the limit so truncation can be reported without a second search.
 export const page = <A, E, R>(limit: number, search: (limit: number) => Effect.Effect<readonly A[], E, R>) =>
@@ -45,3 +51,69 @@ export const bounded = <A, E, R>(limit: number, search: (limit: number) => Effec
         ),
     }),
   )
+
+export const unpermitted = "Partial search: read permission unavailable for one or more files."
+
+// Check the name alone so missing paths and excluded links also obey read denials.
+export const readable = (
+  access: FileAccess.Interface,
+  permission: Permission.Interface,
+  scope: Diligence.Scope,
+  requester: ReturnType<typeof Permission.invocation>,
+) =>
+  Effect.fnUntraced(function* (file: string) {
+    const absolute = path.resolve(scope.root, file)
+    if (!Diligence.includes(scope, absolute)) return false
+    const source = yield* access.resolve({ path: absolute })
+    if (source.environment.id !== Environment.localID || source.absolute !== absolute || source.externalDirectory)
+      return false
+    return yield* permission.allows({ action: "read", resources: [source.resource], ...requester })
+  })
+
+/** Use native directory filters. The accompanying walk only supplies omissions that rg silently skips. */
+export const selected = Effect.fn("ToolSearch.selected")(function* (
+  scope: Diligence.Scope,
+  canRead: ReturnType<typeof readable>,
+  ripgrep: Ripgrep.Interface,
+  environment: Environment.Interface,
+  input: string,
+  pattern: string,
+  hidden: boolean,
+) {
+  const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal, input, false))
+  const roots = listing.roots.filter(
+    (root) => !listing.archives.includes(path.relative(scope.root, root.absolute).replaceAll(path.sep, "/")),
+  )
+  const general = new Set<string>()
+  const unread = new Set(listing.unread)
+  const matches = yield* ripgrep.glob({
+    environment,
+    cwd: scope.root,
+    pattern,
+    hidden,
+    targets: Diligence.searchTargets(scope, roots, pattern, hidden),
+    prune: listing.archives,
+    exclude: listing.historical ? isScratchFile : ignored,
+    limit: Number.POSITIVE_INFINITY,
+    onUnreadable: (files) =>
+      Effect.sync(() => {
+        for (const file of files) {
+          if (file) unread.add(file.replaceAll(path.sep, "/"))
+          else general.add(partial)
+        }
+      }),
+  })
+  const allowed = Effect.fnUntraced(function* (file: string) {
+    if (yield* canRead(file)) return true
+    general.add(unpermitted)
+    return false
+  })
+  const entries = yield* Effect.filter(matches, (item) => allowed(item.path))
+  const missing = yield* Effect.filter(listing.missing, allowed)
+  const closed = yield* Effect.filter([...unread], allowed)
+  const links = yield* Effect.filter(listing.links, allowed)
+  const folders = yield* Effect.filter(listing.archives, allowed)
+  for (const note of linked(links)) general.add(note)
+  const archives = listing.historical ? [historicalSource] : leftOut(folders)
+  return { entries, missing, closed, general, archives }
+})

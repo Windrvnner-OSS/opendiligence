@@ -24,6 +24,8 @@ export interface Text {
   readonly warnings: readonly string[]
   /** Pages of a PDF with content outside their text, the ones that need to be seen most first. */
   readonly visual: readonly number[]
+  /** Total PDF pages, including scans that cannot be attached or searched. */
+  readonly pages?: number
   /** Whether formulas use the current date, so that the text is only right on the day it was read. */
   readonly dated: boolean
 }
@@ -61,7 +63,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Sa
 
 const decodeNotes = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
-    Schema.Struct({ warnings: Schema.Array(Schema.String), visual: Schema.Array(Schema.Int), dated: Schema.Boolean }),
+    Schema.Struct({
+      warnings: Schema.Array(Schema.String),
+      visual: Schema.Array(Schema.Int),
+      pages: Schema.optionalKey(Schema.Int),
+      dated: Schema.Boolean,
+    }),
   ),
 )
 
@@ -97,13 +104,14 @@ const layer = Layer.effect(
       Promise.all(["", "-wal", "-shm"].map((suffix) => fs.rm(file + suffix, { force: true }))),
     )
     const fresh = discard.pipe(Effect.andThen(connect))
-    // Opened on first use: only OpenDiligence saves text.
-    let current = yield* Effect.cached(
+    const opening = Effect.cached(
       connect.pipe(
         Effect.catchCause(() => fresh),
         Effect.uninterruptible,
       ),
     )
+    // Opened on first use: only OpenDiligence saves text.
+    let current = yield* opening
     /** Tries once more in a new file after a failure that `renew` accepts. */
     const run = <A, E>(
       use: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>,
@@ -127,6 +135,14 @@ const layer = Layer.effect(
               // Files are read at the same time: only the first failure starts a new file.
               if (current === used) current = next
               return yield* current.pipe(Effect.flatMap((open) => use(open.sql)))
+            }),
+          ),
+          // A file that couldn't be opened is tried again on the next use: another program may have let go of it.
+          Effect.tapCause(() =>
+            Effect.gen(function* () {
+              const failed = current
+              const next = yield* opening
+              if (Exit.isFailure(yield* Effect.exit(failed)) && current === failed) current = next
             }),
           ),
         )

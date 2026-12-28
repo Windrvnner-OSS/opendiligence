@@ -262,7 +262,7 @@ fn column_index(letters: &str) -> Option<u32> {
 }
 
 /// Hidden row spans such as "5:7", or column spans such as "C:D" (`parseSpans`).
-fn spans(list: &[String], columns: bool) -> Vec<[u32; 2]> {
+pub(crate) fn spans(list: &[String], columns: bool) -> Vec<[u32; 2]> {
     list.iter()
         .filter_map(|span| {
             let (first, last) = span.split_once(':').unwrap_or((span, span));
