@@ -124,24 +124,22 @@ pub fn prepare(
     for table in expected.tables.iter_mut().filter(|t| t.sheet == id) {
         let range = table.range;
         let touched = |&at: &CellRef| at.row > prior && range.contains(at);
-        if let Some((total, _)) = table.totals_range() {
-            let own = columns
-                .iter()
-                .any(|col| (range.start.col..=range.end.col).contains(col));
-            if changes
-                .iter()
-                .any(|&at| at.row >= total && range.contains(at))
-                || batch.append > 0 && own && total + 1 > batch.header && last >= total
-            {
-                refuse!(
-                    "{}!{} has a totals row at row {}. Insert blank rows above it in Excel",
-                    batch.sheet,
-                    range.to_a1(),
-                    total + 1
-                );
-            }
+        // A table with its own headings further down the sheet is separate from the log.
+        let separate = table.header_rows > 0 && range.start.row > batch.header;
+        let by = if separate { 0 } else { missing(range) };
+        if let Some((total, _)) = table.totals_range()
+            && (by > 0
+                || changes
+                    .iter()
+                    .any(|&at| at.row >= total && range.contains(at)))
+        {
+            refuse!(
+                "{}!{} has a totals row at row {}. Insert blank rows above it in Excel",
+                batch.sheet,
+                range.to_a1(),
+                total + 1
+            );
         }
-        let by = missing(range);
         if by == 0 && !changes.iter().any(touched) {
             continue;
         }

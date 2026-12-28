@@ -951,6 +951,30 @@ fn saves_the_files_of_other_apps() {
 }
 
 #[test]
+fn leaves_a_separate_table_between_questions_alone() {
+    let mut parts = unzip_parts(TABLES).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    // Questions in rows 2 and 8, with an independent table and its totals in rows 3–7.
+    *xml = String::from_utf8_lossy(xml)
+        .replace(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Project Alder</t></is></c></row>"#,
+            r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Number</t></is></c><c r="C1" t="inlineStr"><is><t>Question</t></is></c><c r="E1" t="inlineStr"><is><t>Status</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="C2" t="inlineStr"><is><t>First</t></is></c></row>"#)
+        .replace("</sheetData>", r#"<row r="8"><c r="A8"><v>2</v></c><c r="C8" t="inlineStr"><is><t>Second</t></is></c></row></sheetData>"#)
+        .into_bytes();
+    let source = rezip_parts(&parts).unwrap();
+    let saved = ask(&source, "Q&A", 1, 9..=9).unwrap();
+    assert_eq!(
+        package::take_out(&source).unwrap().1,
+        package::take_out(&saved).unwrap().1
+    );
+    let sheet = &catalog(&Workbook::open(&saved).unwrap()).unwrap()[0];
+    assert_eq!(sheet["cells"]["C9"], "New & open");
+    assert_eq!(sheet["tables"][0]["rows"], json!([3, 7]));
+}
+
+#[test]
 fn rejects_growth_through_totals_but_uses_blank_rows_above_them() {
     for (file, header, total, range) in [(TABLES, 3, 7, "A3:J7"), (PAIR, 1, 4, "A1:C4")] {
         for rows in [total..=total, total + 1..=total + 2] {
