@@ -21,7 +21,7 @@ return {
 def reply(body, last, tool_call, message_text):
     call = "fixture-model"
     if last["role"] == "user":
-        return tool_call(body, "financial_model", call, {"code": PROGRAM, "source": SOURCE})
+        return tool_call(body, "calculator", call, {"code": PROGRAM, "source": SOURCE})
     if last.get("tool_call_id") != call:
         return None
     try:

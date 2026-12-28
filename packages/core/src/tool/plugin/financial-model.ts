@@ -13,12 +13,12 @@ import { ToolOutput } from "../../tool-output.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 import { toolFailure } from "../runtime.js"
 
-const name = "financial_model"
+const name = "calculator"
 const Input = Schema.Struct({
   code: Schema.NonEmptyString.check(Schema.isMaxLength(32_768)),
   source: Schema.optional(Schema.NonEmptyString),
 })
-const recalculate = "recalculate_workbook"
+const recalculate = "financial_model"
 const Cell = Schema.NonEmptyString.check(Schema.isMaxLength(300))
 const Change = Schema.Struct({ cell: Cell, value: Schema.Union([Schema.Finite, Schema.String, Schema.Boolean]) })
 const RecalculateInput = Schema.Struct({
@@ -82,11 +82,11 @@ export const Plugin = {
     if (!Diligence.desktop) return
     const db = (yield* Database.Service).db
     const permission = yield* Permission.Service
-    const start = Effect.fnUntraced(function* (action: string, source: string, call: Tool.Context) {
+    const start = Effect.fnUntraced(function* (action: string, source: string | undefined, call: Tool.Context) {
       const scope = yield* Diligence.check(db, call.sessionID)
-      if (call.automation || call.codemode || (!scope.files.length && !scope.folders.length))
-        return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling." })
-      yield* permission.assert({ action, resources: [source], ...Permission.invocation(call) })
+      if (call.automation || call.codemode || (source !== undefined && !scope.files.length && !scope.folders.length))
+        return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling a file." })
+      yield* permission.assert({ action, resources: [source ?? "inline"], ...Permission.invocation(call) })
     })
     yield* ctx.tool
       .transform((editor) => {
@@ -95,7 +95,7 @@ export const Plugin = {
           options: { codemode: false },
           input: Input,
           description: [
-            "Run a read-only financial calculation in OpenCode Code Mode. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
+            "Calculate from numbers in the conversation or a selected input. No file is needed for chat figures. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
             "Optional source is a selected relative file. It arrives whole, up to 16 MiB of text. A workbook, PDF, Word or PowerPoint file has one cell, page, paragraph or slide per line. A CSV, JSON or other text file arrives as it is. The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
             "For workbooks (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlsb), numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
             "Estimates are returned as {source, approximate, partial, notice, result}. Label derived figures approximate and report any coverage notice.",
@@ -105,7 +105,7 @@ export const Plugin = {
           ].join(" "),
           execute: (args, call) =>
             Effect.gen(function* () {
-              yield* start(name, args.source ?? "inline", call)
+              yield* start(name, args.source, call)
               const source = args.source ? yield* data(call, args.source) : undefined
               // Never use the coding agent's tool catalog, extensions or persistent REPL for a deal.
               const result = yield* CodeMode.execute({
@@ -138,7 +138,7 @@ export const Plugin = {
           options: { codemode: false },
           input: RecalculateInput,
           description: [
-            "Change inputs of a selected Excel model and recalculate the whole workbook in memory, with its own formulas. Use it for sensitivities and what-if questions on a model instead of rebuilding its logic in financial_model. The file is never changed.",
+            "Change inputs of a selected Excel model and recalculate the whole workbook in memory, with its own formulas. Use it for sensitivities and what-if questions on a model instead of rebuilding its logic in calculator. The file is never changed.",
             "source is a selected relative .xlsx, .xlsm, .xltx or .xltm file. Each scenario lists the cells it changes as Sheet!A1 and starts again from the unchanged model. outputs are the cells or ranges to report, up to 200 filled cells.",
             "Read the model first to find the input and output cells. Give numbers in the cell's own units, percentages as fractions (5% is 0.05) and dates as Excel serial numbers. Put all scenarios in one call. Without scenarios it only checks the model.",
             "The unchanged model is recalculated first and compared with the results Excel saved. An output with a problem has no scenario results: say why, and never estimate them. Report how many formulas matched if any did not, and any note. A null result could not be calculated.",

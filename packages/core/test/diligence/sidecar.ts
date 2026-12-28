@@ -71,6 +71,7 @@ const withoutFiles = [
   "automation_pause",
   "automation_resume",
   "automation_update",
+  "calculator",
   "question",
   "read",
   "skill",
@@ -241,6 +242,15 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const lead = yield* sessions.create({ location })
     const names = (id: Session.ID) => context.select(id).pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name)))
     expect(yield* names(lead.id)).toEqual(withoutFiles)
+    const empty = yield* context.select(lead.id)
+    const compute = (source?: string) =>
+      empty.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", name: "calculator", id: "chat", input: { code: "return 120 * 0.075", source } },
+      })
+    expect((yield* compute()).content[0]).toMatchObject({ type: "text", text: "9" })
+    expect((yield* compute("Private.txt").pipe(Effect.result))._tag).toBe("Failure")
     yield* sessions.prompt({
       sessionID: lead.id,
       text: "Reply",
@@ -289,12 +299,12 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     for (const reviewer of [child, research]) {
       const snapshot = yield* context.select(reviewer.id)
       expect(snapshot.tools.definitions.map((t) => t.name)).toEqual([
+        "calculator",
         "deal_changes",
         "financial_model",
         "glob",
         "grep",
         "read",
-        "recalculate_workbook",
         "skill",
       ])
       const invoke = (name: string, input: unknown) =>
@@ -308,13 +318,13 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "Atlas unique phrase",
       )
       const code = "return input.includes('Atlas')"
-      expect(JSON.stringify((yield* invoke("financial_model", { code, source: "VDR/claim.txt" })).content)).toContain(
+      expect(JSON.stringify((yield* invoke("calculator", { code, source: "VDR/claim.txt" })).content)).toContain(
         '\\"result\\":true',
       )
       expect(JSON.stringify((yield* invoke("deal_changes", {})).content)).toContain("files")
       for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"]) {
         expect((yield* invoke("read", { path }).pipe(Effect.result))._tag).toBe("Failure")
-        expect((yield* invoke("financial_model", { code, source: path }).pipe(Effect.result))._tag).toBe("Failure")
+        expect((yield* invoke("calculator", { code, source: path }).pipe(Effect.result))._tag).toBe("Failure")
       }
       for (const tool of ["subagent", "question", "qa_inspect", "qa_write", "webfetch", "write"])
         expect((yield* invoke(tool, {}).pipe(Effect.result))._tag).toBe("Failure")
@@ -335,13 +345,13 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
         ...withoutFiles.filter((name) => name.startsWith("automation_")),
+        "calculator",
         "deal_changes",
         "financial_model",
         "glob",
         "grep",
         "question",
         "read",
-        "recalculate_workbook",
         "skill",
         "subagent",
       ])
@@ -1655,7 +1665,7 @@ it.live("financial models use full-precision cells and label estimates and incom
         call: { type: "tool-call", id: name, name, input },
       })
     const calculate = (source: string, code: string) =>
-      invoke("financial_model", { source, code }).pipe(
+      invoke("calculator", { source, code }).pipe(
         Effect.map((result) => {
           const item = result.content[0]
           if (item?.type !== "text") throw new Error("Expected a financial result")
@@ -1676,7 +1686,7 @@ it.live("financial models use full-precision cells and label estimates and incom
     })
     // The user is told as on a read, not only the assistant.
     expect(
-      (yield* invoke("financial_model", { source: "Model/partial.pdf", code: "return 1" })).metadata?.warning,
+      (yield* invoke("calculator", { source: "Model/partial.pdf", code: "return 1" })).metadata?.warning,
     ).toEqual({
       summary: "Some content not read",
       details: [expect.stringContaining("No readable text on pages 1–10, 12")],
@@ -1718,7 +1728,7 @@ it.live("financial models use full-precision cells and label estimates and incom
         ],
       },
     })
-    const recalculated = yield* invoke("recalculate_workbook", {
+    const recalculated = yield* invoke("financial_model", {
       source,
       outputs: ["Forecast!A4"],
       scenarios: [[{ cell: "Forecast!A1", value: 2000 }]],
@@ -1741,7 +1751,7 @@ it.live("financial models use full-precision cells and label estimates and incom
       call: {
         type: "tool-call",
         id: "recalculate",
-        name: "recalculate_workbook",
+        name: "financial_model",
         input: { source, outputs: ["Forecast!A4"], scenarios: [[{ cell: "Forecast!A1", value: 2000 }]] },
       },
     })
@@ -1803,7 +1813,7 @@ it.live("financial models receive only selected data and no host tools or bindin
       selected.tools.execute({
         ...toolIdentity,
         sessionID: lead.id,
-        call: { type: "tool-call", id: "model", name: "financial_model", input: { code, source } },
+        call: { type: "tool-call", id: "model", name: "calculator", input: { code, source } },
       })
     expect((yield* run("const balance = 10").pipe(Effect.result))._tag).toBe("Failure")
     for (const code of ["return 1 / 0", "return { ratios: [3, 0 / 0] }", "return [{ loss: -1 / 0 }]"])
@@ -1985,7 +1995,7 @@ it.live("financial models receive only selected data and no host tools or bindin
           call: {
             type: "tool-call",
             id: "recalculate",
-            name: "recalculate_workbook",
+            name: "financial_model",
             input: { source, outputs: ["Model!A1"], scenarios: [] },
           },
         })

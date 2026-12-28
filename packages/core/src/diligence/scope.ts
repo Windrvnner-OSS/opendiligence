@@ -347,8 +347,8 @@ export const toolNames = [
   "qa_select",
   "qa_propose",
   "qa_write",
+  "calculator",
   "financial_model",
-  "recalculate_workbook",
   "webfetch",
   "skill",
 ] as const
@@ -365,7 +365,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   return new Set<string>(
     toolNames.filter((name) => {
       // Without a selection, `read` opens only the files beside the user's skills.
-      if (name === "skill" || name === "read") return true
+      if (name === "skill" || name === "read" || name === "calculator") return true
       if (name === "question" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
       if (name === "subagent") return selected && !reviewer
