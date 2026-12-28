@@ -25,7 +25,7 @@ concurrency:
 jobs:
   connection:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
@@ -52,9 +52,15 @@ jobs:
           python3 script/owner-test/build.py service
           bash script/owner-test/linux.sh run python3 script/owner-test/connection.py "$OD_OUTPUT/opencode-cli" \
             "$OD_OUTPUT/engines/office/OpenCode Office Engine/opencode-office-engine"
-      - name: Run the tests that need the Office engine
+      - name: Run the tests that need the bundled Office and Calc engines
         if: ${{ !cancelled() }}
         working-directory: packages/core
         env:
           OPENDILIGENCE_OFFICE_ENGINE: ${{ runner.temp }}/app/engines/office/OpenCode Office Engine/opencode-office-engine
-        run: bun run test ./test/diligence/documents.test.ts ./test/diligence/qa-save.test.ts ./test/diligence/scope.test.ts
+          OPENDILIGENCE_CALC_DIR: ${{ runner.temp }}/app/engines/calc
+        run: |
+          OPENDILIGENCE_CALC_SHA256="$("$RUNNER_TEMP/app/opencode-cli" --calc-sha256)"
+          [[ "$OPENDILIGENCE_CALC_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          export OPENDILIGENCE_CALC_SHA256
+          python3 -B calc/test_worker.py
+          bun run test --timeout=120000 ./test/diligence/documents.test.ts ./test/diligence/qa-save.test.ts ./test/diligence/scope.test.ts

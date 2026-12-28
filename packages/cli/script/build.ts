@@ -186,6 +186,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     },
     define: {
       OPENDILIGENCE_BACKEND: "true",
+      OPENDILIGENCE_CALC_SHA256: JSON.stringify(process.env.OPENDILIGENCE_CALC_SHA256 ?? ""),
       OPENDILIGENCE_OFFICE_SHA256: JSON.stringify(process.env.OPENDILIGENCE_OFFICE_SHA256 ?? ""),
       OPENDILIGENCE_WORKBOOK_SHA256: JSON.stringify(process.env.OPENDILIGENCE_WORKBOOK_SHA256 ?? ""),
       OPENCODE_VERSION: `'${Script.version}'`,

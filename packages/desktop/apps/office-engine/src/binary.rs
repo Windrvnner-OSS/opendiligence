@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 
 use anyhow::Result;
-use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsb, XlsbError};
+use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsb, XlsbError, Xlsx};
 use office_preview::extract::{Numbers, Text};
 
 /// calamine holds every .xls sheet as full rectangles of values and formulas, about 30 bytes a cell, blank ones included.
@@ -45,6 +45,51 @@ impl Format {
             None
         }
     }
+}
+
+// Read the original project, independently of Calc's VBA import and any cell extraction.
+// For .xls the complete workbook is itself the compound file, so no sheet allocation is needed.
+pub fn vba(format: Option<Format>, bytes: &[u8], module: &str, out: &mut dyn Write) -> Result<()> {
+    let mut input = Cursor::new(bytes);
+    let project = match format {
+        Some(Format::Xls) => Some(calamine::vba::VbaProject::new(&mut input)?),
+        Some(Format::Xlsb) => Xlsb::new(input)?.vba_project()?,
+        None => Xlsx::new(input)?.vba_project()?,
+    };
+    let mut text = Text::default();
+    let Some(project) = project else {
+        text.note("No VBA project found in the workbook.".into());
+        return text.finish(out);
+    };
+    let names = project.get_module_names();
+    if names.is_empty() {
+        text.note("No VBA modules found in the project.".into());
+    } else if module != "*" && !names.contains(&module) {
+        text.note(format!("VBA module not found. Available modules: {}", names.join(", ")));
+    } else {
+        text.push("VBA modules".into(), names.join(", "));
+        for name in names {
+            if module != "*" && name != module {
+                continue;
+            }
+            let Ok(source) = project.get_module(name) else {
+                text.note(format!("VBA module {name} could not be read."));
+                continue;
+            };
+            if source.trim().is_empty() {
+                text.note(format!("VBA module {name} has no source text."));
+                continue;
+            }
+            if name.contains('\u{fffd}') || source.contains(['\u{fffd}', '\0']) {
+                text.note(format!("VBA module {name} contains unreadable characters."));
+            }
+            // Keep blank lines and indentation. Core pages the decoded source by line.
+            if !text.push(name.to_owned(), source) {
+                break;
+            }
+        }
+    }
+    text.finish(out)
 }
 
 pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write) -> Result<()> {

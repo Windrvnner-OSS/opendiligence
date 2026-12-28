@@ -270,7 +270,10 @@ it.live("adding access keeps running chats valid, and removing it does not", () 
 // limit per test reports a hang, so it has to run out before the limit here.
 test("Rune sidecar enforces project access", async () => {
   await using app = await installation()
-  await runInstalled(app.file, ["./test/diligence/sidecar.ts"], { env: { ...process.env, OPENCODE_CLIENT: undefined } })
+  await runInstalled(app.file, ["./test/diligence/sidecar.ts"], {
+    timeout: process.env.OPENDILIGENCE_CALC_DIR ? 180000 : 25000,
+    env: { ...process.env, OPENCODE_CLIENT: undefined },
+  })
 }, 300_000)
 
 test("the installed app loads the user's own files and none from a deal folder", async () => {

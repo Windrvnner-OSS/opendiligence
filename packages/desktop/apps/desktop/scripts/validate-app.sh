@@ -55,6 +55,11 @@ codesign -d --verbose=4 "$cli" 2>&1 | grep -Fq "TeamIdentifier=$team_id" || fail
 office="$bundle/Contents/Resources/engines/office/OpenCode Office Engine.app/Contents/MacOS/opencode-office-engine"
 [ -x "$office" ] && [ ! -L "$office" ] || fail "missing bundled Office engine or symlink"
 [ "$(shasum -a 256 "$office" | cut -d ' ' -f 1)" = "$("$cli" --office-sha256)" ] || fail "wrong bundled Office engine digest"
+calc="$bundle/Contents/Resources/engines/calc"
+[ -s "$calc/worker.py" ] && [ ! -L "$calc/worker.py" ] || fail "missing bundled Calc worker or symlink"
+[ -x "$calc/LibreOffice.app/Contents/MacOS/soffice" ] || fail "missing bundled Calc executable"
+[ "$(shasum -a 256 "$calc/manifest.json" | cut -d ' ' -f 1)" = "$("$cli" --calc-sha256)" ] || fail "wrong bundled Calc manifest digest"
+codesign --verify --deep --strict "$calc/LibreOffice.app"
 signature=$(codesign -d --verbose=4 "$bundle" 2>&1)
 printf '%s\n' "$signature" | grep -Fq "Identifier=$expected_id" || fail "code signature has the wrong identifier"
 printf '%s\n' "$signature" | grep -Fq "TeamIdentifier=$team_id" || fail "code signature has the wrong team"

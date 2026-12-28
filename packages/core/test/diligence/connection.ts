@@ -58,7 +58,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
-const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook", "skill"]
+const helperTools = ["calculator", "deal_changes", "financial_model", "glob", "grep", "read", "skill"]
 const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
@@ -696,6 +696,20 @@ it.live("sidecar connection: " + scenario, () =>
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
         expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(withoutFiles)
+        const check = yield* sessions.create({ location, model, title: "Arithmetic" })
+        const beforeArithmetic = turns.length
+        yield* ask(check.id, "Delegate arithmetic")
+        const [arithmetic] = (yield* sessions.list({ parentID: check.id })).data
+        yield* sessions.wait(arithmetic.id)
+        yield* sessions.wait(check.id)
+        const calculation = turns
+          .slice(beforeArithmetic)
+          .find((turn) => turn.messages.at(-1)?.tool_call_id === "private")
+        expect(names(calculation!)).toEqual(["calculator", "read", "skill"])
+        expect(window(calculation!).slice(-2)).toEqual([
+          { role: "tool", id: "inline", content: "9" },
+          { role: "tool", id: "private", content: expect.stringContaining("Choose inputs in Project Settings") },
+        ])
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
@@ -2818,9 +2832,11 @@ const withoutFiles = [
   "automation_pause",
   "automation_resume",
   "automation_update",
+  "calculator",
   "question",
   "read",
   "skill",
+  "subagent",
 ]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
 const violations: string[] = []
@@ -2926,7 +2942,24 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       },
       "TOOL_CALL",
     )
-  if (text === "Start review")
+  if (text === "You are a subagent spawned by another session.\nCheck arithmetic")
+    return reply(
+      {
+        tool_calls: ["inline", "private"].map((id) => ({
+          id: "database-" + id,
+          tool_call_id: id,
+          state: "pending",
+          function: {
+            name: "calculator",
+            arguments: JSON.stringify(
+              id === "inline" ? { code: "return 120 * 0.075" } : { code: "return input", source: "a.txt" },
+            ),
+          },
+        })),
+      },
+      "TOOL_CALL",
+    )
+  if (text === "Start review" || text === "Delegate arithmetic")
     return reply(
       {
         tool_calls: [
@@ -2939,7 +2972,7 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
               arguments: JSON.stringify({
                 agent: "explore",
                 description: "Trace the sources",
-                prompt: "Check evidence",
+                prompt: text === "Delegate arithmetic" ? "Check arithmetic" : "Check evidence",
               }),
             },
           },

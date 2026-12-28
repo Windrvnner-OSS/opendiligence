@@ -44,7 +44,9 @@ MAC = sys.platform == "darwin"
 WIN = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
 HERE = Path(__file__).resolve().parent
-APP = re.compile(r"opencode|opendiligence", re.I)
+# The installed preflight starts private Python directly, without an opencode
+# ancestor. Include its native names and the Calc server on all three systems.
+APP = re.compile(r"opencode|opendiligence|soffice|libreoffice|calc-python|python\.bin", re.I)
 ALLOWED_NAMES = re.compile(r"(wpad(\.[\w.-]+)?|localhost|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
 # Chromium checks for IPv6 by connecting a UDP socket here, which sends nothing. Anything sent on it counts.
 IPV6_PROBE = ("2001:4860:4860::8888", "443")

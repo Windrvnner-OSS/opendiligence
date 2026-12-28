@@ -31,6 +31,15 @@ try {
     & $recipe -Out $work -Arch x64 -Profile release-thin -NoPgo -StageOnly
     $stage = Join-Path $work 'stage'
 
+    # Rune counts directories and PAX extension headers as entries. Budget
+    # one additional header per path, including all engines and the desktop.
+    $items = @(Get-ChildItem -LiteralPath $stage -Force -Recurse)
+    $sizes = $items | Where-Object { !$_.PSIsContainer } | Measure-Object -Property Length -Sum -Maximum
+    if (2 * $items.Count -gt 32768 -or $sizes.Sum -gt 2GB -or $sizes.Maximum -gt 1GB) {
+        throw "Stage exceeds setup budget: $($items.Count) paths, $($sizes.Sum) bytes"
+    }
+    Write-Host "Setup stage: $($items.Count) paths, $($sizes.Sum) bytes"
+
     # Embed the stage into the setup executable using the Rune installer recipe.
     $payload = Join-Path $work 'install.tar.zst'
     $entries = @(Get-ChildItem -Force -LiteralPath $stage | Sort-Object Name | ForEach-Object Name)

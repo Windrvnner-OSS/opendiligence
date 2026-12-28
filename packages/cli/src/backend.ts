@@ -13,6 +13,7 @@ import { OPENCODE_VERSION } from "./version"
 
 declare const OPENDILIGENCE_BACKEND: boolean
 declare const OPENDILIGENCE_OFFICE_SHA256: string
+declare const OPENDILIGENCE_CALC_SHA256: string
 declare const OPENDILIGENCE_WORKBOOK_SHA256: string
 const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENCE_OFFICE_SHA256 : ""
 
@@ -120,6 +121,8 @@ export async function carryOver(from: string, to: string) {
 async function main(args: string[]) {
   const command = args.join(" ")
   const reinstall = args.length === 2 && args[0] === "--reinstall"
+  if (args.length === 1 && command === "--calc-sha256")
+    return console.log(typeof OPENDILIGENCE_CALC_SHA256 === "string" ? OPENDILIGENCE_CALC_SHA256 : "")
   if (args.length === 1 && command === "--workbook-sha256")
     return console.log(typeof OPENDILIGENCE_WORKBOOK_SHA256 === "string" ? OPENDILIGENCE_WORKBOOK_SHA256 : "")
   if (args.length === 1 && command === "--office-sha256") return console.log(officePin)

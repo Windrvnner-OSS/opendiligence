@@ -14,7 +14,7 @@ import tempfile
 from urllib.parse import quote
 from zipfile import ZipFile
 
-from package_metadata import ARCHIVE_CHECK, PACKAGE_VERSION, package_name, service_version
+from package_metadata import ARCHIVE_CHECK, CALC_CHECK, PACKAGE_VERSION, package_name, service_version
 
 REPO = "Windrvnner-OSS/opendiligence"
 PREFIX = f"repos/{REPO}"
@@ -109,6 +109,8 @@ def inspect_linux(package):
         f"{root}/engines/office/OpenCode Office Engine/opencode-office-engine",
         f"{root}/engines/office/OpenCode Office Engine/opencode-workbook",
         f"{root}/engines/browser/OpenCode Browser Engine/opencode-browser-engine",
+        f"{root}/engines/calc/program/python.bin",
+        f"{root}/engines/calc/program/soffice.bin",
     }
     with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(package)], stdout=subprocess.PIPE) as child:
         with tarfile.open(fileobj=child.stdout, mode="r|") as archive:
@@ -147,6 +149,8 @@ def inspect_macos(package):
             f"{root}/engines/office/OpenCode Office Engine.app/Contents/MacOS/opencode-office-engine",
             f"{root}/engines/office/OpenCode Office Engine.app/Contents/MacOS/opencode-workbook",
             f"{root}/engines/browser/OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine",
+            f"{root}/engines/calc/LibreOffice.app/Contents/MacOS/soffice",
+            f"{root}/engines/calc/LibreOffice.app/Contents/Frameworks/LibreOfficePython.framework/Versions/3.13/bin/python3.13",
         ]
         for path in executables:
             with archive.open(path) as stream:
@@ -190,6 +194,7 @@ def collect_packages(run_id, source, workspace):
             "Installed service passed fresh receipt and loopback lifecycle smoke",
             "Workbook helper corrected a cell, Office reopened the result, and a formula edit was refused",
             ARCHIVE_CHECK,
+            CALC_CHECK,
         }
         require(checks <= set(report["checks"]), f"Incomplete installed verification for {target}")
         require((package_artifact / "SHA256SUMS").read_text() == f"{digest}  {filename}\n",
