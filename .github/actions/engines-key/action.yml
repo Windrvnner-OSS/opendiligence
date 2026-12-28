@@ -9,4 +9,4 @@ runs:
     # The guardrails keep the two lists of engine inputs up to date.
     - id: hash
       shell: bash
-      run: echo "key=${{ hashFiles('packages/desktop/scripts/guardrails/engine-inputs.txt', 'packages/desktop/scripts/guardrails/office-engine-inputs.txt', 'packages/desktop/rust-toolchain.toml', 'packages/desktop/.cargo/config.toml', 'packages/desktop/crates/opencode-i18n/locales/locales.json', 'packages/core/workbook/**', 'script/owner-test/build.py', 'script/owner-test/linux.sh', '.github/workflows/owner-test.yml') }}" >> "$GITHUB_OUTPUT"
+      run: echo "key=${{ hashFiles('packages/desktop/scripts/guardrails/engine-inputs.txt', 'packages/desktop/scripts/guardrails/office-engine-inputs.txt', 'packages/desktop/rust-toolchain.toml', 'packages/desktop/.cargo/config.toml', 'packages/desktop/crates/opencode-i18n/locales/locales.json', 'packages/core/workbook/**', 'packages/core/calc/**', 'script/owner-test/calc.py', 'script/owner-test/build.py', 'script/owner-test/linux.sh', '.github/workflows/owner-test.yml') }}" >> "$GITHUB_OUTPUT"

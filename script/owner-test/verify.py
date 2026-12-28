@@ -271,6 +271,8 @@ def verify_binaries(desktop, resources, metadata):
             "Installed service does not match the desktop's SHA-256 pin")
     require(run("service's Office pin", cli, "--office-sha256") == digest(office),
             "Installed Office renderer does not match the service's SHA-256 pin")
+    require(run("service's Calc pin", cli, "--calc-sha256") == digest(engines / "calc" / "manifest.json"),
+            "Installed Calc manifest does not match the service's SHA-256 pin")
     workbook = office_dir / f"opencode-workbook{extension}"
     check_arch(workbook, system)
     require(run("service's workbook pin", cli, "--workbook-sha256") == digest(workbook),

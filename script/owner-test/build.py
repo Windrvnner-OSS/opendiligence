@@ -13,6 +13,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+import calc
 from package_metadata import PACKAGE_VERSION, package_name, service_version
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -164,6 +165,9 @@ def build_service(work, sha, make_engines):
     # The workflow restores finished engines when nothing they are built from has changed.
     if not engines.exists():
         make_engines(work, engines)
+    os.environ["OPENDILIGENCE_CALC_SHA256"] = calc.stage(
+        work, engines, ROOT / "packages/core/calc/worker.py", download, digest
+    )
     office = engines / "office" / ("OpenCode Office Engine.app/Contents/MacOS" if MAC else "OpenCode Office Engine")
     os.environ["OPENDILIGENCE_OFFICE_SHA256"] = digest(office / ("opencode-office-engine" + EXT))
     os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / ("opencode-workbook" + EXT))
@@ -202,7 +206,8 @@ def main():
         # Only what connection.py runs: the service beside the Office engine, laid out as installed.
         with tempfile.TemporaryDirectory(prefix="od-") as temp:
             engines, backend = build_service(Path(temp), sha, build_office)
-        shutil.copytree(engines / "office", dest / "engines/office", symlinks=True)
+        for kind in ("office", "calc"):
+            shutil.copytree(engines / kind, dest / "engines" / kind, symlinks=True)
         shutil.copy2(backend, dest / ("opencode-cli" + EXT))
         return
     with tempfile.TemporaryDirectory(prefix="od-") as temp:

@@ -106,6 +106,16 @@ for (const [kind, name, installer] of [
   writeFileSync(join(dest, "version"), release + "\n");
 }
 
+// Copy Calc in the same installer transaction as the service that pins its manifest.
+const calc = join(args.dest, "engines", "calc");
+cpSync(join(engines, "calc"), calc, { recursive: true, verbatimSymlinks: true });
+const manifest = join(calc, "manifest.json");
+required(manifest);
+required(join(calc, "worker.py"));
+const calcPin = execFileSync(staged, ["--calc-sha256"], { encoding: "utf8", timeout: 30000 }).trim();
+if (createHash("sha256").update(readFileSync(manifest)).digest("hex") !== calcPin)
+  throw new Error("Rebuild the service with the final Calc manifest digest");
+
 // Use the same pinned BetterOffice metadata that the renderer reads.
 const pack = readFileSync(join(root, "crates/office-protocol/src/cjk.rs"), "utf8");
 const fonts = pack.match(/const VERSION: &str = "([^"]+)"/)?.[1];
@@ -119,4 +129,4 @@ for (const [, file, size, sha] of files) {
     throw new Error("Wrong Office font file " + file);
   writeFileSync(join(output, file), data);
 }
-console.error("Staged " + identity + " with local browser, Office and fonts");
+console.error("Staged " + identity + " with local browser, Office, Calc and fonts");
