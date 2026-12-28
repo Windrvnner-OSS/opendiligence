@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, readlink, realpath, rm } from "node:fs/prom
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
+import type { Tool } from "@opencode/schema/tool"
 import { Hash } from "@opencode/util/hash"
 import type { AppProcess } from "@opencode/util/process"
 import { Cause, Effect, Exit, Queue, Schema, Scope, Semaphore, Stream } from "effect"
@@ -57,11 +58,19 @@ export type Request = {
   readonly changes: ReadonlyArray<Change>
   readonly expected?: string
   readonly verifyOnly?: boolean
-  readonly live?: { manager: Manager; id: string; source: string; reset: boolean; project: string; revision: string }
+  readonly progress?: Tool.Context["progress"]
+  readonly live?: {
+    manager: Manager
+    id: string
+    source: string
+    reset: boolean
+    project: string
+    revision: string
+    replay: readonly Change[]
+  }
 }
 
-const failed = () =>
-  new ToolFailure({ message: "Calc could not complete the request. Check the workbook and retry with fewer changes." })
+const failed = () => new ToolFailure({ message: "Calc could not complete the request. Check the workbook and retry." })
 const decodeResult = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))
 
 const launch = Effect.fnUntraced(function* (proc: AppProcess.Interface, ext: string, session: boolean) {
@@ -100,25 +109,41 @@ const launch = Effect.fnUntraced(function* (proc: AppProcess.Interface, ext: str
   )
   const pull = yield* Stream.toPull(handle.stdout)
   const send = Effect.fnUntraced(function* (request: Request, changes: readonly Change[], bytes?: Uint8Array) {
-    const header = { outputs: request.outputs, changes, scenarios: request.scenarios, byteLength: bytes?.length }
+    const header = {
+      outputs: request.outputs,
+      changes,
+      scenarios: request.scenarios,
+      byteLength: bytes?.length,
+      progress: !!request.progress,
+    }
     yield* Queue.offer(input, Buffer.from(JSON.stringify(header) + "\n"))
     if (bytes) yield* Queue.offer(input, bytes)
     if (!session) yield* Queue.end(input)
     const parts: Uint8Array[] = []
     let size = 0
     while (true) {
+      // The caller can interrupt a slow calculation. Progress and the final answer
+      // are newline-delimited and can arrive in a single chunk.
       const chunks = yield* pull.pipe(Effect.mapError(failed))
       for (const chunk of chunks) {
-        size += chunk.length
-        if (size > 16 * 1024 * 1024)
-          return yield* new ToolFailure({
-            message: "Calc exceeded its 16 MiB transfer budget. Split the output ranges or scenarios.",
-          })
-        parts.push(chunk)
-        if (chunk.includes(10)) {
+        let start = 0
+        while (start < chunk.length) {
+          const newline = chunk.indexOf(10, start)
+          const part = chunk.subarray(start, newline < 0 ? chunk.length : newline + 1)
+          size += part.length
+          if (size > 16 * 1024 * 1024)
+            return yield* new ToolFailure({
+              message: "Calc exceeded its 16 MiB transfer budget. Split the output ranges or scenarios.",
+            })
+          parts.push(part)
+          if (newline < 0) break
           const answer = yield* decodeResult(Buffer.concat(parts).toString("utf8")).pipe(Effect.mapError(failed))
           if (typeof answer.refused === "string") return yield* new ToolFailure({ message: answer.refused })
-          return answer
+          if (typeof answer.progress !== "string") return answer
+          if (request.progress) yield* request.progress({ status: answer.progress })
+          parts.length = 0
+          size = 0
+          start = newline + 1
         }
       }
     }
@@ -137,7 +162,7 @@ interface Manager {
     digest: string,
     live: NonNullable<Request["live"]>,
   ) => Effect.Effect<Readonly<Record<string, Schema.Json>>, ToolFailure>
-  close: (id: string) => Effect.Effect<void>
+  close: (id: string, source?: string) => Effect.Effect<void>
 }
 export const make = Effect.gen(function* () {
   const lock = Semaphore.makeUnsafe(1)
@@ -150,19 +175,19 @@ export const make = Effect.gen(function* () {
         revision: string
         scope: Scope.Closeable
         worker: Effect.Success<ReturnType<typeof launch>>
-        edits: readonly Change[]
+        source: string
       }
     | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  const discard = Effect.fnUntraced(function* (id?: string) {
-    if (!active || (id && active.id !== id)) return
+  const discard = Effect.fnUntraced(function* (id?: string, source?: string) {
+    if (!active || (id && active.id !== id) || (source && active.source !== source)) return
     clearTimeout(timer)
     const scope = active.scope
     active = undefined
     yield* Scope.close(scope, Exit.void)
   })
   yield* Effect.addFinalizer(() => discard())
-  const close = (id: string) => discard(id).pipe(lock.withPermit)
+  const close = (id: string, source?: string) => discard(id, source).pipe(lock.withPermit)
   const ask = Effect.fnUntraced(
     function* (
       proc: AppProcess.Interface,
@@ -176,10 +201,7 @@ export const make = Effect.gen(function* () {
       clearTimeout(timer)
       if (
         active &&
-        (live.reset ||
-          active.key !== key ||
-          !(yield* active.worker.running.pipe(Effect.orElseSucceed(() => false))) ||
-          JSON.stringify(active.edits) !== JSON.stringify(request.changes.slice(0, active.edits.length)))
+        (live.reset || active.key !== key || !(yield* active.worker.running.pipe(Effect.orElseSucceed(() => false))))
       )
         yield* discard()
       const fresh = !active
@@ -189,14 +211,21 @@ export const make = Effect.gen(function* () {
           Scope.provide(scope),
           Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)),
         )
-        active = { id: live.id, project: live.project, revision: live.revision, key, scope, worker, edits: [] }
+        active = {
+          id: live.id,
+          project: live.project,
+          revision: live.revision,
+          key,
+          scope,
+          worker,
+          source: live.source,
+        }
       }
       const answer = yield* active.worker.send(
         request,
-        request.changes.slice(active.edits.length),
+        fresh ? [...live.replay, ...request.changes] : request.changes,
         fresh ? bytes : undefined,
       )
-      active.edits = request.changes
       const current = active
       timer = setTimeout(
         () =>
@@ -235,6 +264,6 @@ export const run = Effect.fn("Calc.run")(function* (
         Effect.flatMap((worker) => worker.send(request, request.changes, bytes)),
         Effect.scoped,
       )
-  const answer = yield* call.pipe(Effect.timeoutOrElse({ duration: "5 minutes", orElse: () => Effect.fail(failed()) }))
+  const answer = yield* call
   return JSON.stringify({ ...answer, digest })
 })

@@ -4,6 +4,7 @@ import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { comparablePathKey } from "@opencode/util/path"
 import { Project } from "@opencode/schema/project"
 import type { Tool } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
@@ -27,7 +28,9 @@ const Input = Schema.Struct({
 })
 const recalculate = "financial_model"
 const Cell = Schema.NonEmptyString.check(Schema.isMaxLength(300))
-const Change = Schema.Struct({ cell: Cell, value: Schema.Union([Schema.Finite, Schema.String, Schema.Boolean]) })
+const Literal = Schema.Union([Schema.Finite, Schema.String, Schema.Boolean])
+const Change = Schema.Struct({ cell: Cell, value: Literal })
+const edits = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ cell: Cell, to: Literal })))
 const Changes = Schema.Array(Change).check(Schema.isMinLength(1))
 const RecalculateInput = Schema.Struct({
   source: Schema.NonEmptyString,
@@ -184,9 +187,9 @@ export const Plugin = {
           options: { codemode: false },
           input: RecalculateInput,
           description: [
-            "Work on a private copy of one selected Excel model with local LibreOffice Calc. The original is never modified.",
+            "Work on private copies of selected Excel models with local LibreOffice Calc. The original is never modified.",
             "source is a selected relative .xlsx, .xlsm, .xltx or .xltm. Open or read with outputs like Sheet!A1 or Sheet!A1:C5 to see values and formulas. Omit outputs for a workbook overview.",
-            "Use set with changes to recalculate typed assumptions. Use fractions for percentages and Excel serials for dates. Changes accumulate in this conversation. Read again without changes, reset to the original or close to discard changes.",
+            "Use set with changes to recalculate typed assumptions. Use fractions for percentages and Excel serials for dates. Changes persist separately for each workbook in this conversation. Literal text stays text. Disclose replaced formulas. For multi-cell arrays supply the entire array. Reset or close discards only this workbook’s changes.",
             "For independent comparisons pass scenarios instead of changes. Each starts from the unchanged source and leaves the working copy alone. If the response contains a fragment, pass only source and the next token as continuation until complete. Join the fragments in order to read one JSON result.",
             "Check the baseline and model checks. Independently verify outputs marked unverified, including spill-dependent totals. Investigate warnings, saved differences and errors before drawing conclusions. Disclose material issues and uncertainty. A returned number alone does not verify the result. Never treat a failed output as zero. Report assumptions and identify Calc as the engine.",
           ].join(" "),
@@ -202,10 +205,12 @@ export const Plugin = {
               const batch = !!args.scenarios?.length
               if ((action === "set") !== !!args.changes || (batch && action !== "read"))
                 return yield* new ToolFailure({ message: "Use set with changes, or pass independent scenarios alone." })
-              const key = "calc.session." + call.sessionID
-              // Closing discards the session's edits even after the source has moved or access was withdrawn.
+              // Closing discards only this workbook, even after a move or loss of access.
               const scope = yield* start(recalculate, action === "close" ? undefined : source, call)
-              const owner = JSON.stringify([call.sessionID, source, scope.revision])
+              const session = "calc.session." + call.sessionID
+              const identity = comparablePathKey(path.resolve(scope.root, source))
+              const key = session + ":" + identity
+              const owner = JSON.stringify([key, scope.revision])
               if (args.continuation) {
                 const [id, cursor] = args.continuation.split(":")
                 const snapshot = id && results.get(id)
@@ -236,37 +241,31 @@ export const Plugin = {
                 yield* Documents.keep(id)
                 return { content: page(snapshot.content, id, offset) }
               }
-              const saved = batch ? undefined : yield* kv.get(key)
-              const state = Schema.is(State)(saved) ? saved : undefined
-              if (state && state.source !== source && action !== "read")
-                return yield* new ToolFailure({ message: "Close the current workbook before changing another one." })
               if (action === "close") {
-                yield* manager.close(key)
+                yield* manager.close(session, identity)
                 yield* kv.remove(key)
                 return { content: JSON.stringify({ closed: true, notice: "Working copy discarded." }) }
               }
-              const current = state?.source === source && action !== "reset" ? state : undefined
+              const saved = batch || action === "reset" ? undefined : yield* kv.get(key)
+              const current = Schema.is(State)(saved) ? saved : undefined
               if (current && scope.revision !== current.revision)
                 return yield* new ToolFailure({
                   message: "File access changed. Reset the working copy before continuing.",
-                })
-              const changes = [...(current?.changes ?? []), ...(args.changes ?? [])]
-              if (changes.length > 200)
-                return yield* new ToolFailure({
-                  message: "Reset the working copy before applying more than 200 changes.",
                 })
               const file = yield* call.tool.call("read", { path: source }).pipe(
                 Effect.provideService(Documents.Recalculation, {
                   scenarios: args.scenarios?.map(pairs) ?? [],
                   outputs: args.outputs ?? [],
-                  changes: pairs(changes),
+                  changes: pairs(args.changes ?? []),
+                  progress: call.progress,
                   expected: current?.digest,
                   live: batch
                     ? undefined
                     : {
                         manager,
-                        id: key,
-                        source,
+                        id: session,
+                        replay: pairs(current?.changes ?? []),
+                        source: identity,
                         project: scope.projectId,
                         revision: scope.revision,
                         reset: action === "reset",
@@ -284,6 +283,7 @@ export const Plugin = {
               // Keep only typed edits. A cold worker replays them against the same authorized source.
               // Commit after the worker and read permissions have both succeeded.
               if (action === "set") {
+                const changes = (yield* edits(result.changes)).map((edit) => ({ cell: edit.cell, value: edit.to }))
                 yield* db.transaction(
                   () =>
                     Effect.gen(function* () {

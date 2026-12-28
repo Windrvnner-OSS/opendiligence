@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -27,7 +26,7 @@ def properties(**values):
 
 
 @contextlib.contextmanager
-def office(root, session):
+def office(root):
     # The caller verifies the runtime and owns the process group, including on cancellation.
     global uno
     base = Path(__file__).resolve().parent
@@ -59,10 +58,6 @@ def office(root, session):
     for attempt in range(2):
         process = subprocess.Popen(command, env=env, cwd=root, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        watchdog = threading.Timer(270, process.kill)
-        # Core owns per-turn timeouts and closes stdin when a live workbook goes idle.
-        if not session:
-            watchdog.start()
         try:
             while process.poll() is None:
                 try:
@@ -80,7 +75,6 @@ def office(root, session):
             if process.returncode != 81 or attempt:
                 raise Refused("The Calc component stopped before it was ready.")
         finally:
-            watchdog.cancel()
             if process.poll() is None:
                 process.kill()
                 process.wait()
@@ -88,8 +82,9 @@ def office(root, session):
 
 @contextlib.contextmanager
 def opened(desktop, path, settings):
+    # Calc ignores number format changes in read-only mode. This file is the temporary copy.
     doc = desktop.loadComponentFromURL(path.as_uri(), "_blank", 0, properties(
-        Hidden=True, Silent=True, ReadOnly=True, AsTemplate=False,
+        Hidden=True, Silent=True, ReadOnly=False, AsTemplate=False,
         MacroExecutionMode=uno.getConstantByName("com.sun.star.document.MacroExecMode.NEVER_EXECUTE"),
         UpdateDocMode=uno.getConstantByName("com.sun.star.document.UpdateDocMode.NO_UPDATE")))
     if not doc:
@@ -151,6 +146,9 @@ def cells(doc, reference, edit=False):
     end_x, end_y = position(last) if sep else (x, y)
     if x > end_x or y > end_y:
         raise Refused(f"Invalid range {reference}.")
+    if not sep:
+        yield address(sheet.Name, x, y), sheet.getCellByPosition(x, y)
+        return
     # Ask Calc for populated areas before expanding potentially whole-sheet references.
     selection = sheet.getCellRangeByPosition(x, y, end_x, end_y)
     found = False
@@ -221,28 +219,31 @@ def inspect(path):
             name = sheet.get("name")
             saved = formulas[name] = []
             tables = []
+            row_number = 0
             with package.open(paths[key]) as stream:
                 for _, row in ET.iterparse(stream):
                     if not row.tag.endswith("}row"):
                         continue
-                    for cell in row:
-                        formula = cell.find("{*}f")
+                    # OOXML permits both row and cell addresses to be implicit.
+                    row_number = int(row.get("r", row_number + 1))
+                    x, y = -1, row_number - 1
+                    for cell in row.findall("{*}c"):
                         ref = cell.get("r")
+                        x, y = position(ref) if ref else (x + 1, y)
+                        formula = cell.find("{*}f")
                         if formula is None:
                             if cell.get("t") == "b":
-                                booleans.add(address(name, *position(ref)))
+                                booleans.add(address(name, x, y))
                             # Only the top left of a what-if table carries a formula in the file.
                             if not tables:
                                 continue
-                            x, y = position(ref)
                             if not any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in tables):
                                 continue
                             table = True
                         else:
-                            x, y = position(ref)
                             text = formula.text or ""
                             check_formula(text, volatile)
-                            extent = formula.get("ref", ref)
+                            extent = formula.get("ref") or ref or address("", x, y)[1:]
                             table = formula.get("t") == "dataTable"
                             if table:
                                 risks[TABLE].append((name, extent))
@@ -256,7 +257,7 @@ def inspect(path):
                             cached = float(raw) if kind == "n" else raw == "1" if kind == "b" else raw
                         saved.append((x, y, cached, "table" if table else kind))
                     if tables:
-                        tables = [area for area in tables if area[3] >= int(row.get("r", 0))]
+                        tables = [area for area in tables if area[3] >= row_number]
                     row.clear()
         if volatile:
             warnings.append(", ".join(sorted(volatile)) + " can change with time or recalculation.")
@@ -334,31 +335,47 @@ def errors(doc):
             return error_at(ref, cell)
 
 
-def apply(doc, changes, settings, booleans, scenario):
-    edits = []
+def apply(doc, changes, settings, booleans):
+    # Resolve aliases before checking coverage. Only the final literal for each cell matters.
+    pending = {}
     for ref, new in changes:
         key, cell = next(cells(doc, ref, edit=True))
-        old = value(doc, cell)
-        change = {"cell": key, "from": old, "to": new}
-        if cell.Type.value == "FORMULA" and key not in booleans:
-            if not scenario or cell.Formula.startswith("{="):
-                raise Refused(f"{key} contains a formula. Change a typed input instead.")
-            change["replacedFormula"] = True
-        if isinstance(new, str):
-            if isinstance(old, (float, bool)):
-                raise Refused(f"{key} holds a number. Give a number or an Excel date serial.")
-            cell.String = new
-        elif isinstance(new, bool):
-            cell.NumberFormat = doc.NumberFormats.getStandardFormat(1024, uno.createUnoStruct("com.sun.star.lang.Locale"))
-            cell.Value = float(new)
-        else:
-            if isinstance(old, bool):
-                raise Refused(f"{key} holds a logical value. Give it true or false.")
-            cell.Value = float(new)
-        if value(doc, cell) != new or cell.Type.value == "FORMULA":
-            raise Refused(f"Calc did not retain the requested literal at {key}.")
+        pending[key] = cell, new
+
+    edits = []
+    protected = set()
+    for key, (cell, new) in pending.items():
+        change = {"cell": key, "from": value(doc, cell), "to": new}
+        if cell.Type.value == "FORMULA":
+            # A Boolean cached at an array follower can look like a literal in OOXML.
+            matrix = cell.Formula.startswith("{=")
+            if matrix or key not in booleans:
+                change["replacedFormula"] = True
+            if matrix:
+                cursor = cell.Spreadsheet.createCursorByRange(cell)
+                cursor.collapseToCurrentArray()
+                area = cursor.RangeAddress
+                protected.add((cell.Spreadsheet.Name, area.StartColumn, area.StartRow, area.EndColumn, area.EndRow))
         edits.append(change)
-    if changes:
+
+    for sheet, left, top, right, bottom in protected:
+        if any(address(sheet, x, y) not in pending
+               for y in range(top, bottom + 1) for x in range(left, right + 1)):
+            raise Refused(f"Cannot replace part of a multi-cell array at {address(sheet, left, top)}. "
+                          "Change its inputs or supply the entire array.")
+    for key, (cell, new) in pending.items():
+        if isinstance(new, str):
+            cell.String = new
+        else:
+            logical = bool(doc.NumberFormats.getByKey(cell.NumberFormat).Type & 1024)
+            if logical != isinstance(new, bool):
+                kind = 16 if logical else 1024
+                cell.NumberFormat = doc.NumberFormats.getStandardFormat(kind, uno.createUnoStruct("com.sun.star.lang.Locale"))
+            cell.Value = float(new)
+        actual = value(doc, cell)
+        if actual != new or isinstance(actual, bool) != isinstance(new, bool) or cell.Type.value == "FORMULA":
+            raise Refused(f"Calc did not retain the requested literal at {key}.")
+    if edits:
         calculate(doc, settings)
     return edits
 
@@ -402,11 +419,14 @@ def read(doc, references, original, booleans, risks):
 
 
 def run(desktop, path, request, session, formulas, settings, warnings, booleans, risks):
+    progress(request, "Opening workbook")
     with opened(desktop, path, settings) as doc:
         if list(doc.Sheets.ElementNames) != list(formulas):
             raise Refused("Calc and the workbook disagree on which sheets are present.")
+        progress(request, "Calculating baseline")
         iteration = calculate(doc, settings)
         original = {}
+        progress(request, "Checking saved results")
         report = baseline(doc, formulas, original)
         if report["notCalculated"]["count"]:
             warnings.append("Some formula results could not be checked against the file and remain unverified.")
@@ -414,14 +434,16 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans,
             warnings.append("Some recalculated values differ from the saved baseline. Affected results are unverified.")
         result = dict(engine="LibreOffice Calc", sheets=list(formulas), iteration=iteration, **report,
                       changes=[], scenarios=[], reused=False)
+        effective = {}
         while True:
             if session and request["scenarios"]:
                 raise Refused("Run independent scenarios outside the working copy.")
             if request["changes"]:
-                edits = apply(doc, request["changes"], settings, booleans, False)
-                for edit in edits:
+                progress(request, "Recalculating assumptions")
+                for edit in apply(doc, request["changes"], settings, booleans):
                     original.setdefault(edit["cell"], (edit["from"], edit["from"], None))
-                result["changes"].extend(edits)
+                    effective.setdefault(edit["cell"], edit)["to"] = edit["to"]
+                result["changes"] = list(effective.values())
             # Refresh only after a calculation. A later edit may fix an error.
             if request["changes"] or not result["reused"]:
                 issue = errors(doc)
@@ -437,10 +459,11 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans,
             result["reused"] = True
 
     scenarios = result["scenarios"]
-    for changeset in request["scenarios"]:
+    for index, changeset in enumerate(request["scenarios"], 1):
+        progress(request, f"Calculating scenario {index} of {len(request['scenarios'])}")
         with opened(desktop, path, settings) as doc:
             calculate(doc, settings)
-            edits = apply(doc, changeset, settings, booleans, True)
+            edits = apply(doc, changeset, settings, booleans)
             scenario = dict(changes=edits, results={})
             if issue := errors(doc):
                 scenario["problem"] = issue
@@ -458,6 +481,11 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans,
                     scenario.setdefault("errors", {})[key] = problem
             scenarios.append(scenario)
     return result
+
+
+def progress(request, stage):
+    if request.get("progress"):
+        respond(dict(progress=stage))
 
 
 def respond(result):
@@ -484,8 +512,9 @@ def main():
                     remaining -= len(chunk)
             else:
                 shutil.copyfileobj(sys.stdin.buffer, output)
+        progress(request, "Checking workbook")
         source = inspect(path)
-        with office(root, session) as desktop:
+        with office(root) as desktop:
             result = run(desktop, path, request, session, *source)
         if not session:
             respond(result)

@@ -65,7 +65,7 @@ class Worker(unittest.TestCase):
             dict(cell="Forecast!A4", saved=4, calculated=4, value=6, formula="=A1*2")])
         self.assertEqual(updated["outputs"], [dict(cell="Forecast!A1", saved=2, calculated=2, value=5)])
         self.assertEqual(again["outputs"][0]["value"], 10)
-        self.assertEqual([e["from"] for e in again["changes"]], [2, 3])
+        self.assertEqual(again["changes"], [{"cell": "Forecast!A1", "from": 2, "to": 5}])
 
     def test_edits_survive_an_error_and_replay_until_corrected(self):
         book = workbook("A1*2", extra='<row r="6"><c r="A6"><f>1/(A1-3)</f><v>-1</v></c></row>')
@@ -108,10 +108,23 @@ class Worker(unittest.TestCase):
         self.assertIsNone(live["outputs"][1]["value"])
 
     def test_live_error_discards_session(self):
-        opened, failure = self.run_calc(workbook("A1*2"), followups=[
-            ([], [["Forecast!A1", 10], ["Forecast!A4", 5]]), (["Forecast!A1"], [])])
+        extra = '<row r="6"><c r="A6"><f t="array" ref="A6:B6">A1:B1*2</f><v>4</v></c><c r="B6"><v>0</v></c></row>'
+        book = workbook("A1*2", extra=extra)
+        opened, failure = self.run_calc(book, followups=[
+            ([], [["Forecast!A1", 10], ["Forecast!A6", 5]]), (["Forecast!A1"], [])])
         self.assertFalse(opened["reused"])
-        self.assertIn("contains a formula", failure["refused"])
+        self.assertIn("multi-cell array", failure["refused"])
+        batch = self.run_calc(book, scenarios=[[["Forecast!B6", 1]]])
+        self.assertIn("multi-cell array", batch["refused"])
+        boolean = ('<row r="6"><c r="A6" t="b"><f t="array" ref="A6:B6">A1:B1&gt;1</f><v>1</v></c>'
+                   '<c r="B6" t="b"><v>0</v></c></row>')
+        follower = self.run_calc(workbook("A1*2", extra=boolean), changes=[["Forecast!B6", 9]])
+        self.assertIn("multi-cell array", follower["refused"])
+        outputs = ["Forecast!A6:B6"]
+        complete, revised = self.run_calc(book, outputs, changes=[["Forecast!A6", 7], ["Forecast!B6", 8]],
+                                          followups=[(outputs, [["Forecast!B6", 9]])])
+        self.assertEqual([item["value"] for item in complete["outputs"]], [7, 8])
+        self.assertEqual([item["value"] for item in revised["outputs"]], [7, 9])
 
     def test_rejects_external_functions_before_loading(self):
         for book, message in [(workbook("A1*2", link=True), "External"),
@@ -155,6 +168,8 @@ class Worker(unittest.TestCase):
                 self.assertIn("dependent totals are unverified", str(cells["Forecast!" + key]["unverified"]))
             if expected == 90:
                 self.assertEqual(cells["Forecast!D6"]["value"], expected)
+        partial = self.run_calc(book, scenarios=[[["Forecast!C7", 12]]])
+        self.assertIn("multi-cell array", partial["refused"])
         scenario = self.run_calc(book, outputs, scenarios=[shrink])["scenarios"][0]
         self.assertEqual(scenario["results"]["Forecast!G6"], 40)
         self.assertCountEqual(scenario["unverified"], ["Forecast!" + key for key in ("C6", "C7", "C8", "D6", "E6")])
@@ -180,8 +195,27 @@ class Worker(unittest.TestCase):
         self.assertEqual(cells["Forecast!A5"]["value"], "=1+1")
         self.assertIs(cells["Forecast!B5"]["value"], True)
         self.assertNotIn("formula", cells["Forecast!A5"])
-        result = self.run_calc(workbook("A1*2"), changes=[["Forecast!A4", 7]])
-        self.assertIn("contains a formula", result["refused"])
+
+    def test_literal_overrides_and_implicit_cells(self):
+        extra = ('<row r="7"><c><v>3</v></c><c><f>A7*2</f><v>6</v></c><c t="b"><v>0</v></c>'
+                 '<c><f t="array" ref="D7">A1*2</f><v>4</v></c></row>')
+        book = workbook("A1*2", extra=extra + '<row><c><f>A7+1</f><v>4</v></c></row>')
+        outputs = ["Forecast!A4", "Forecast!B7", "Forecast!C7", "Forecast!D7", "Forecast!A8", "Forecast!Z10"]
+        edits = [["Forecast!A4", "=1+1"], ["Forecast!A7", 8], ["Forecast!C7", 5], ["Forecast!D7", 9],
+                 ["Forecast!Z10", True]]
+        live, updated = self.run_calc(book, outputs, changes=edits,
+            followups=[(outputs, [["'Forecast'!$a$4", 11], ["Forecast!Z10", 1]])])
+        self.assertEqual(live["matching"], 4)
+        self.assertEqual([item["value"] for item in live["outputs"]], ["=1+1", 16, 5, 9, 9, True])
+        self.assertIs(live["outputs"][-1]["value"], True)
+        self.assertNotIn("formula", live["outputs"][0])
+        self.assertEqual(len(updated["changes"]), 5)
+        self.assertEqual(updated["changes"][0], {"cell": "Forecast!A4", "from": 4, "to": 11, "replacedFormula": True})
+        self.assertIsNot(updated["outputs"][-1]["value"], True)
+        scenario = self.run_calc(book, outputs, scenarios=[edits])["scenarios"][0]
+        self.assertEqual(scenario["results"]["Forecast!A4"], "=1+1")
+        self.assertTrue(scenario["changes"][0]["replacedFormula"])
+        self.assertFalse(scenario["changes"][2].get("replacedFormula"))
 
 
 if __name__ == "__main__":

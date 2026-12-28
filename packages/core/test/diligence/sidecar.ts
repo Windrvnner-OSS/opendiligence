@@ -78,6 +78,7 @@ const withoutFiles = [
   "question",
   "read",
   "skill",
+  "subagent",
 ]
 
 // Hold a real read after bytes have arrived, before they reach the tool result.
@@ -1782,7 +1783,7 @@ it.live("financial models use full-precision cells and label estimates and incom
       expect(
         (yield* read({ scenarios: [[{ cell: "Forecast!A2", value: 0.2 }]] })).scenarios[0].results["Forecast!A4"],
       ).toBe(2469.2)
-      expect((yield* set("Forecast!A4", 1).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* set("Missing!A4", 1).pipe(Effect.result))._tag).toBe("Failure")
       // The failed change disposed the live model. Replay only the two committed inputs.
       const replay = yield* read({})
       expect(replay.reused).toBe(false)
@@ -1803,7 +1804,7 @@ it.live("financial models use full-precision cells and label estimates and incom
       yield* Effect.promise(() => Bun.write(path.join(location.directory, next), bytes))
       const replacement = yield* read({ source: next, changes: [{ cell: "Forecast!A1", value: 3 }] })
       expect(replacement.outputs[3].value).toBe(6)
-      expect((yield* read({ action: "close", source }).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* read({ action: "close", source })).closed).toBe(true)
       expect((yield* read({ source: next })).outputs[3].value).toBe(6)
       yield* Effect.promise(() => Bun.write(path.join(location.directory, "Other.pdf"), pdf))
       yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: ["Other.pdf"] } })
@@ -1811,7 +1812,7 @@ it.live("financial models use full-precision cells and label estimates and incom
       expect((yield* read({ source: next })).outputs[3].value).toBe(6)
       yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
       const store = yield* KV.Service
-      expect(yield* store.get("calc.session." + lead.id)).toBeUndefined()
+      expect(yield* KV.scanAll(store, "calc.session." + lead.id + ":")).toEqual([])
       yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
       const reopened = yield* read({ source: next })
       expect(reopened.reused).toBe(false)
@@ -1878,6 +1879,85 @@ it.live("financial models use full-precision cells and label estimates and incom
     expect(JSON.stringify((yield* invoke("read", { path: source })).content)).toContain("Forecast!A1: 1,235")
     expect(JSON.stringify((yield* invoke("grep", { path: source, pattern: "12%" })).content)).toContain("12%")
     expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
+  }),
+)
+
+it.live("financial models retain separate working copies across switches and interruption", () =>
+  Effect.gen(function* () {
+    if (!process.env.OPENDILIGENCE_CALC_DIR) return
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const store = yield* KV.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const bytes = yield* Effect.promise(() =>
+      Bun.file(path.join(import.meta.dir, "../fixtures/xlsx/financial-model.xlsx")).bytes(),
+    )
+    const a = "One.xlsx"
+    const b = "Two.xlsx"
+    for (const file of [a, b]) yield* Effect.promise(() => Bun.write(path.join(location.directory, file), bytes))
+    const select = (files: string[]) => projects.update({ projectID: project.id, selection: { files, folders: [] } })
+    yield* select([a, b])
+    const lead = yield* sessions.create({ location })
+    const prefix = "calc.session." + lead.id + ":"
+    const selected = yield* context.select(lead.id)
+    const progress: string[] = []
+    const read = (source: string, input: object = {}, cancel = false) =>
+      selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          progress: (update) => {
+            progress.push(String(update.status))
+            return cancel && update.status === "Recalculating assumptions" ? Effect.interrupt : Effect.void
+          },
+          call: {
+            type: "tool-call",
+            id: "model",
+            name: "financial_model",
+            input: { source, outputs: ["Forecast!A4", "Forecast!B200"], ...input },
+          },
+        })
+        .pipe(
+          Effect.map((result) => {
+            const item = result.content[0]
+            if (item?.type !== "text") throw new Error("Expected Calc results")
+            return JSON.parse(item.text)
+          }),
+        )
+    const changes = Array.from({ length: 200 }, (_, i) => ({ cell: "Forecast!B" + (i + 1), value: i + 1 }))
+    const set = (value: number) => ({ changes: [{ cell: "Forecast!A1", value }] })
+    expect((yield* read(a, { changes })).changes).toHaveLength(200)
+    expect((yield* read(a, set(3))).changes).toHaveLength(201)
+    expect((yield* read(a, set(4))).changes).toHaveLength(201)
+    const override = yield* read(b, { changes: [{ cell: "Forecast!A4", value: "=2+2" }] })
+    expect(override.changes).toEqual([{ cell: "Forecast!A4", from: 2469.2, to: "=2+2", replacedFormula: true }])
+    expect(yield* KV.scanAll(store, prefix)).toHaveLength(2)
+    const replay = yield* read(a)
+    expect(replay.reused).toBe(false)
+    expect(replay.outputs).toMatchObject([{ value: 8 }, { value: 200 }])
+    expect(replay.changes).toHaveLength(201)
+    expect(Exit.hasInterrupts(yield* read(a, set(20), true).pipe(Effect.exit))).toBe(true)
+    expect(progress).toContain("Recalculating assumptions")
+    expect((yield* read(a)).outputs[0].value).toBe(8)
+    expect((yield* read(b)).outputs[0].value).toBe("=2+2")
+    expect((yield* read(b, { action: "reset" })).outputs[0].value).toBe(2469.2)
+    expect((yield* read(a)).outputs[0].value).toBe(8)
+    yield* read(b, set(5))
+    yield* select([b])
+    expect(yield* KV.scanAll(store, prefix)).toMatchObject([{ value: { source: b } }])
+    yield* select([a, b])
+    expect((yield* read(a)).outputs[0].value).toBe(2469.2)
+    expect((yield* read(b)).outputs[0].value).toBe(10)
+    yield* read(a, set(6))
+    yield* read(b, { action: "close" })
+    expect((yield* read(a)).outputs[0].value).toBe(12)
+    yield* sessions.remove(lead.id)
+    expect(yield* KV.scanAll(store, prefix)).toEqual([])
+    for (const file of [a, b])
+      expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, file)).bytes())).toEqual(bytes)
   }),
 )
 

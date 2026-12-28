@@ -380,9 +380,8 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
     toolNames.filter((name) => {
       // Without a selection, `read` opens only the files beside the user's skills.
       if (name === "skill" || name === "read" || name === "calculator") return true
-      if (name === "question" || name.startsWith("automation_")) return !reviewer
+      if (name === "question" || name === "subagent" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
-      if (name === "subagent") return selected && !reviewer
       if (name.startsWith("qa_")) return selected && !reviewer && workbook
       return selected
     }),
