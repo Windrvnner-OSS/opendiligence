@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { DateTime, Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
@@ -25,6 +25,7 @@ import { Automation } from "@opencode/schema/automation"
 import { Session } from "@opencode/schema/session"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { pdfOf } from "../fixture/pdf"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
@@ -180,6 +181,44 @@ it.live("a second address of a folder opens the one deal where it is kept", () =
     expect(yield* chatsAt(original)).toEqual([])
     expect(yield* access(original)).toEqual({ folders: [], files: [], log: undefined })
     expect((yield* (yield* Project.Service).list({ archived: true })).map((item) => item.id)).toEqual([deal.id])
+  }),
+)
+
+it.live("a remounted deal keeps its chat after its only selected PDF was edited", () =>
+  Effect.gen(function* () {
+    const kv = yield* KV.Service
+    const watcher = yield* Watcher.Test
+    const at = yield* base()
+    const file = path.join(at("Atlas"), "Terms.pdf")
+    yield* Effect.promise(() =>
+      Bun.write(
+        file,
+        pdfOf(1, () => "Draft"),
+      ),
+    )
+    const old = yield* resolve(at("Atlas"))
+    yield* open(old.canonical)
+    yield* select(old, 2000, { folders: [], files: ["Terms.pdf"] })
+    const lead = yield* chat(old, "lead")
+    yield* observe(old)
+    const identity = kv.get(Diligence.identityKey(old.id, old.canonical))
+    const before = yield* identity
+    expect(before).toBeDefined()
+
+    yield* Effect.promise(() =>
+      Bun.write(
+        file,
+        pdfOf(1, () => "Signed terms"),
+      ),
+    )
+    yield* watcher.emit({ path: file, type: "update" })
+    yield* identity.pipe(
+      Effect.repeat({ until: (sample) => !Bun.deepEquals(sample, before), schedule: Schedule.spaced("10 millis") }),
+      Effect.timeoutOption("5 seconds"),
+    )
+    yield* Effect.promise(() => fs.rename(at("Atlas"), at("Atlas-1")))
+    expect(yield* open(at("Atlas-1"))).toMatchObject({ status: "moved" })
+    expect(yield* scopeOf(lead)).toMatchObject({ root: at("Atlas-1"), files: ["Terms.pdf"] })
   }),
 )
 

@@ -5,11 +5,12 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { Global } from "@opencode/util/global"
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm"
-import { Context, Effect, Option, Schema, Semaphore } from "effect"
+import { Context, Effect, Option, Schema, Semaphore, Stream } from "effect"
 import { AutomationTable } from "../automation/sql.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
+import { Watcher } from "../filesystem/watcher.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
 import { Project } from "../project.js"
@@ -88,8 +89,65 @@ export const remember = Effect.fn("SameDeal.remember")(function* (scope: Diligen
       if (stat?.isFile() && stat.ino && stat.nlink === 1n) entries.push({ path, stamp: Environment.stampOf(stat) })
     if (entries.length >= Math.min(ENOUGH, files.length)) break
   }
-  if (!entries.length || (yield* Diligence.current(db, scope.projectId, scope.root)).revision !== scope.revision) return
-  yield* kv.set(Diligence.identityKey(scope.projectId, scope.root), { entries: entries.slice(0, SAMPLE) })
+  if (!entries.length) return
+  const sample = entries.slice(0, SAMPLE)
+  const key = Diligence.identityKey(scope.projectId, scope.root)
+  // Check and save together so a late event cannot restore a sample cleared by revocation.
+  const save = db
+    .transaction(
+      () =>
+        Effect.gen(function* () {
+          const latest = yield* Diligence.current(db, scope.projectId, scope.root)
+          if (
+            latest.revision !== scope.revision ||
+            !sample.every((entry) => Diligence.includes(latest, path.join(scope.root, entry.path)))
+          )
+            return false
+          yield* kv.set(key, { entries: sample })
+          return true
+        }),
+      { behavior: "immediate" },
+    )
+    .pipe(Effect.orDie)
+  if (!(yield* save)) return
+
+  // A save can replace a file. Only recheck sampled paths, and resolve them again before trusting the stamp.
+  const index = new Map(sample.map((entry) => [path.join(scope.root, entry.path), entry]))
+  const refresh = Effect.fnUntraced(function* (update: Watcher.Update) {
+    const entry = index.get(update.path)
+    if (!entry) return
+    const latest = yield* Diligence.current(db, scope.projectId, scope.root)
+    if (latest.revision !== scope.revision) return
+    const stat = yield* Effect.promise(() =>
+      Diligence.resolveRead(latest, entry.path, "file")
+        .then((file) => fs.lstat(file, { bigint: true }))
+        .catch(() => undefined),
+    )
+    if (!stat?.isFile() || !stat.ino || stat.nlink !== 1n) return
+    const stamp = Environment.stampOf(stat)
+    if (stamp === entry.stamp) return
+    entry.stamp = stamp
+    yield* save
+  })
+
+  const watcher = yield* Watcher.Service
+  const parents = Map.groupBy(index.keys(), path.dirname)
+  // Watching a nested folder on Windows blocks renaming the deal. Never watch an entire drive or share recursively.
+  const tree =
+    process.platform === "win32" &&
+    path.dirname(scope.root) !== scope.root &&
+    [...parents.keys()].some((parent) => parent !== scope.root)
+  const targets: Watcher.WatchInput[] = tree
+    ? [{ type: "directory", path: scope.root }]
+    : Array.from(parents, ([parent, files]) => ({
+        type: "entries",
+        path: parent,
+        names: files.map((file) => path.basename(file)),
+      }))
+  for (const target of targets) {
+    const updates = yield* watcher.subscribe(target)
+    yield* updates.pipe(Stream.runForEach(refresh), Effect.forkScoped({ startImmediately: true }))
+  }
 })
 
 /** Whether two file stamps, from any addresses of a share, are of the very same file. */

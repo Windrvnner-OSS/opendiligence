@@ -78,7 +78,8 @@ export const Plugin = {
       Stream.filter(({ data }) => data.id === deal && !!data.selection),
       Stream.map(() => undefined),
       Stream.merge(Stream.make(undefined)),
-      Stream.switchMap(() => Stream.fromEffect(read)),
+      // Keep the sample watches after preparation until this selection changes or the deal closes.
+      Stream.switchMap(() => Stream.fromEffect(read).pipe(Stream.concat(Stream.never), Stream.scoped)),
       Stream.runDrain,
       Effect.forkScoped({ startImmediately: true }),
     )
