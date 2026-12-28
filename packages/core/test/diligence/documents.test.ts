@@ -2356,7 +2356,7 @@ calc("Calc: returns an independent result alongside an unsupported formula and i
   }),
 )
 
-calc("Calc: refuses Excel what-if tables with cached non-formula values", () =>
+calc("Calc: keeps independent results alongside Excel what-if tables", () =>
   Effect.gen(function* () {
     const result = yield* recalculate(
       [
@@ -2375,8 +2375,23 @@ calc("Calc: refuses Excel what-if tables with cached non-formula values", () =>
       ],
       [[["Inputs!B1", 10]]],
       ["Model!B1", "Model!C1", "Model!D1", "Model!C3"],
-    ).pipe(Effect.flip)
-    expect(result.message).toContain("data table")
+    )
+    expect(result.outputs).toMatchObject([
+      { cell: "Model!B1", saved: 0.2, problem: expect.stringContaining("#NAME?") },
+      { cell: "Model!C1", saved: 0.4, problem: expect.stringContaining("#NAME?") },
+      { cell: "Model!D1", saved: 1000, value: 1000 },
+      { cell: "Model!C3", saved: 6, problem: expect.stringContaining("data table") },
+    ])
+    expect(result.outputs[2]).not.toHaveProperty("problem")
+    expect(result.outputs[2]).not.toHaveProperty("unverified")
+    expect(result.notCalculated.count).toBe(4)
+    const scenario = result.scenarios[0]
+    expect(scenario.results).toEqual({ "Model!B1": null, "Model!C1": null, "Model!D1": 10, "Model!C3": null })
+    expect(scenario.errors).toEqual({
+      "Model!B1": expect.stringContaining("#NAME?"),
+      "Model!C1": expect.stringContaining("#NAME?"),
+      "Model!C3": expect.stringContaining("data table"),
+    })
   }),
 )
 
@@ -2576,15 +2591,39 @@ const value = (cell: string, text: string, saved: number | string | boolean) =>
       : formula(cell, escaped(text), saved)
 const misreadAt = (index: number) => `B${index + 30}`
 
-calc("Calc: refuses an unsupported dynamic array instead of returning stale scenario values", () =>
+calc("Calc: calculates scenarios of formulas that the engine reads differently from Excel", () =>
   Effect.gen(function* () {
-    const error = yield* recalculate(
+    const result = yield* recalculate(
       [["Data", tables + misread.map(([text, saved], i) => row(i + 30, value(misreadAt(i), text, saved!))).join("")]],
-      [[["Data!B20", 25]]],
+      [[["Data!B20", 25]], [["Data!B20", 5]], [["Data!C20", "c*"]], [["Data!C20", "?a*"]]],
       misread.map((_, i) => `Data!${misreadAt(i)}`),
       definitions,
-    ).pipe(Effect.flip)
-    expect(error.message).toContain("SORTBY")
+    )
+    // Compare every case before asserting so one incompatible formula cannot hide the other 427.
+    expect(misread).toHaveLength(107)
+    expect(result.scenarios).toHaveLength(4)
+    const failures: unknown[] = []
+    result.scenarios.forEach(
+      (scenario: { results: Record<string, unknown>; errors?: Record<string, string> }, index: number) => {
+        const errors = new Set(Object.keys(scenario.errors ?? {}))
+        misread.forEach(([text, ...expected], i) => {
+          const key = `Data!${misreadAt(i)}`
+          const want = expected[index + 1]!
+          const got = scenario.results[key]
+          if (typeof want === "string" && want.startsWith("#")) {
+            if (errors.delete(key) && got === null && scenario.errors?.[key]?.includes(`(${want},`)) return
+          } else if (typeof got === "number" && typeof want === "number" ? Math.abs(got - want) < 1e-9 : got === want)
+            return
+          failures.push({ index, key, text, want, got: scenario.errors?.[key] ?? got })
+        })
+        if (errors.size) failures.push({ index, unexpectedErrors: [...errors] })
+      },
+    )
+    expect({ failures, different: result.different.cells, missing: result.notCalculated.count }).toEqual({
+      failures: [],
+      different: [],
+      missing: 0,
+    })
   }),
 )
 
@@ -2856,7 +2895,7 @@ calc("Calc: says so when a changed circular model does not settle", () =>
   Effect.gen(function* () {
     // At a rate of 300%, each round moves the debt further away.
     const result = yield* recalculate(debtModel, [[["Inputs!B3", 3]], [["Inputs!B1", 1100]]], ["Model!B4", "Model!C1"])
-    expect(result.scenarios[0]).toMatchObject({
+    expect(result.scenarios[0]).toEqual({
       changes: [{ cell: "Inputs!B3", from: 0.1, to: 3 }],
       problem: expect.stringMatching(/#NUM!|did not settle|code 503/),
       results: { "Model!B4": null, "Model!C1": 20 },

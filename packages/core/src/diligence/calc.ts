@@ -56,6 +56,7 @@ export type Request = {
   readonly outputs: ReadonlyArray<string>
   readonly changes: ReadonlyArray<Change>
   readonly expected?: string
+  readonly verifyOnly?: boolean
   readonly live?: { manager: Manager; id: string; source: string; reset: boolean; project: string; revision: string }
 }
 
@@ -109,7 +110,10 @@ const launch = Effect.fnUntraced(function* (proc: AppProcess.Interface, ext: str
       const chunks = yield* pull.pipe(Effect.mapError(failed))
       for (const chunk of chunks) {
         size += chunk.length
-        if (size > 16 * 1024 * 1024) return yield* failed()
+        if (size > 16 * 1024 * 1024)
+          return yield* new ToolFailure({
+            message: "Calc exceeded its 16 MiB transfer budget. Split the output ranges or scenarios.",
+          })
         parts.push(chunk)
         if (chunk.includes(10)) {
           const answer = yield* decodeResult(Buffer.concat(parts).toString("utf8")).pipe(Effect.mapError(failed))
@@ -223,6 +227,7 @@ export const run = Effect.fn("Calc.run")(function* (
     return yield* new ToolFailure({
       message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
     })
+  if (request.verifyOnly) return JSON.stringify({ digest })
   const live = request.live
   const call = live
     ? live.manager.ask(proc, ext, bytes, request, digest, live)

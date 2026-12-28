@@ -1824,12 +1824,45 @@ it.live("financial models use full-precision cells and label estimates and incom
     }
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"
-    yield* Effect.promise(async () =>
-      Bun.write(
-        path.join(location.directory, large),
-        await Bun.file(path.join(fixtures, "office/large-model.xlsx")).bytes(),
-      ),
-    )
+    const largeBytes = yield* Effect.promise(() => Bun.file(path.join(fixtures, "office/large-model.xlsx")).bytes())
+    yield* Effect.promise(() => Bun.write(path.join(location.directory, large), largeBytes))
+    if (process.env.OPENDILIGENCE_CALC_DIR) {
+      const model = (input: object) =>
+        invoke("financial_model", { source: large, ...input }).pipe(
+          Effect.map((result) => {
+            const item = result.content[0]
+            if (item?.type !== "text") throw new Error("Expected Calc results")
+            expect(Buffer.byteLength(item.text)).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
+            return JSON.parse(item.text)
+          }),
+        )
+      const changes = Array.from({ length: 21 }, (_, i) => ({ cell: `Revenue!B${i + 1}`, value: i + 100 }))
+      const outputs = [...Array.from({ length: 50 }, (_, i) => `Revenue!B${i + 1}`), "Revenue!B51:B1000"]
+      const first = yield* model({ changes, outputs })
+      expect(first.next).toBeString()
+      let part = first
+      let content = part.fragment
+      while (part.next) {
+        part = yield* model({ continuation: part.next })
+        content += part.fragment
+      }
+      const result = JSON.parse(content)
+      expect(result.outputs.map((cell: { value: number }) => cell.value)).toEqual(
+        Array.from({ length: 1000 }, (_, i) => changes[i]?.value ?? (i + 1) * 1.5),
+      )
+      expect((yield* model({ outputs: ["Revenue!B21"] })).outputs[0].value).toBe(120)
+      const scenarios = Array.from({ length: 51 }, (_, i) => [{ cell: "Forecast!A1", value: i + 10 }])
+      const batch = yield* model({ source, outputs: ["Forecast!A4"], scenarios })
+      expect(batch.scenarios.map((item: { results: unknown }) => item.results)).toEqual(
+        scenarios.map(([edit]) => ({ "Forecast!A4": edit!.value * 2 })),
+      )
+      yield* Effect.promise(() => Bun.write(path.join(location.directory, large), bytes))
+      expect((yield* model({ continuation: first.next }).pipe(Effect.flip)).message).toContain(
+        "source workbook has changed",
+      )
+      yield* model({ action: "close" })
+      yield* Effect.promise(() => Bun.write(path.join(location.directory, large), largeBytes))
+    }
     // Paging it steers the agent to search instead.
     const paged = JSON.stringify((yield* invoke("read", { path: large })).content)
     expect(paged).toContain("Continue reading with offset")

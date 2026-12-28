@@ -170,13 +170,19 @@ def value(doc, cell):
     return result
 
 
-UNSAFE = re.compile(r"\b(FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY|NOW|TODAY|RAND|RANDBETWEEN|DDE|WEBSERVICE|RTD)\s*\(", re.I)
+UNSAFE = re.compile(r"\b(DDE|WEBSERVICE|RTD)\s*\(", re.I)
+VOLATILE = re.compile(r"\b(NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY)\s*\(", re.I)
+DYNAMIC = re.compile(r"\b(?:_xlfn\.)?(?:_xlws\.)?(FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY)\s*\(", re.I)
+SPILL = "Calc can repeat or omit values when dynamic arrays resize. Spill results and dependent totals are unverified."
+TABLE = "Excel what-if data table values and dependent totals are unverified."
+EMPTY_TABLE = "Calc returned a blank for a saved Excel what-if data table result."
 
 
-def check_formula(text):
+def check_formula(text, volatile):
     match = UNSAFE.search(text or "")
     if match:
         raise Refused(f"Cannot verify {match[1].upper()} in this workbook. Use Excel to check this model.")
+    volatile.update(fn.upper() for fn in VOLATILE.findall(text or ""))
 
 
 def inspect(path):
@@ -198,8 +204,12 @@ def inspect(path):
         book = ET.fromstring(package.read("xl/workbook.xml"))
         links = ET.fromstring(package.read("xl/_rels/workbook.xml.rels"))
         paths = {r.get("Id"): posixpath.normpath(posixpath.join("xl", r.get("Target"))).lstrip("/") for r in links}
+        volatile = set()
+        risks = {SPILL: [], TABLE: []}
         for name in book.findall(".//{*}definedName"):
-            check_formula(name.text)
+            check_formula(name.text, volatile)
+            if DYNAMIC.search(name.text or "") and SPILL not in warnings:
+                warnings.append(SPILL)
         calc = book.find("{*}calcPr")
         props = calc.attrib if calc is not None else {}
         settings = dict(enabled=props.get("iterate") in ("true", "1"),
@@ -208,28 +218,52 @@ def inspect(path):
         booleans = set()  # Calc imports literal OOXML booleans as =TRUE() or =FALSE().
         for sheet in book.findall("./{*}sheets/{*}sheet"):
             key = next(v for k, v in sheet.attrib.items() if k.endswith("}id"))
-            saved = formulas[sheet.get("name")] = []
+            name = sheet.get("name")
+            saved = formulas[name] = []
+            tables = []
             with package.open(paths[key]) as stream:
                 for _, row in ET.iterparse(stream):
                     if not row.tag.endswith("}row"):
                         continue
                     for cell in row:
                         formula = cell.find("{*}f")
+                        ref = cell.get("r")
                         if formula is None:
                             if cell.get("t") == "b":
-                                booleans.add(address(sheet.get("name"), *position(cell.get("r"))))
-                            continue
-                        if formula.get("t") == "dataTable":
-                            raise Refused("An Excel what-if data table cannot be checked in Calc.")
-                        check_formula(formula.text)
+                                booleans.add(address(name, *position(ref)))
+                            # Only the top left of a what-if table carries a formula in the file.
+                            if not tables:
+                                continue
+                            x, y = position(ref)
+                            if not any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in tables):
+                                continue
+                            table = True
+                        else:
+                            x, y = position(ref)
+                            text = formula.text or ""
+                            check_formula(text, volatile)
+                            extent = formula.get("ref", ref)
+                            table = formula.get("t") == "dataTable"
+                            if table:
+                                risks[TABLE].append((name, extent))
+                                tables.append((x, y, *position(extent.split(":")[-1])))
+                            elif DYNAMIC.match(text) or (formula.get("t") == "array" and DYNAMIC.search(text)):
+                                risks[SPILL].append((name, extent))
                         raw = cell.findtext("{*}v")
                         kind = cell.get("t", "n")
                         cached = raw if kind == "str" else None
                         if raw:
                             cached = float(raw) if kind == "n" else raw == "1" if kind == "b" else raw
-                        saved.append((*position(cell.get("r")), cached, kind))
+                        saved.append((x, y, cached, "table" if table else kind))
+                    if tables:
+                        tables = [area for area in tables if area[3] >= int(row.get("r", 0))]
                     row.clear()
-        return formulas, settings, warnings, booleans
+        if volatile:
+            warnings.append(", ".join(sorted(volatile)) + " can change with time or recalculation.")
+        for note, ranges in risks.items():
+            if ranges and note not in warnings:
+                warnings.append(note)
+        return formulas, settings, warnings, booleans, risks
 
 
 NO_SAVED = "No comparable baseline result."
@@ -260,8 +294,9 @@ def baseline(doc, formulas, original):
                 key = address(sheet, x, y)
                 if kind == "b" and new in (0.0, 1.0):
                     new = bool(new)
-                if old is None or kind == "e" or new is None:
-                    note = NO_SAVED
+                blank = kind == "table" and old not in (None, "") and new == ""
+                if blank or old is None or kind == "e" or new is None:
+                    note = EMPTY_TABLE if blank else NO_SAVED
                     missing["count"] += 1
                     if len(missing["cells"]) < 20:
                         missing["cells"].append(key)
@@ -328,28 +363,45 @@ def apply(doc, changes, settings, booleans, scenario):
     return edits
 
 
-def read(doc, references, original, booleans):
+def unverified(doc, risks):
+    # Query Calc once per feature, including cells downstream of the declared ranges.
+    affected = []
+    for note, ranges in risks.items():
+        if not ranges:
+            continue
+        roots = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+        roots.addRangeAddresses(tuple(doc.Sheets.getByName(name).getCellRangeByName(ref).RangeAddress
+                                      for name, ref in ranges), False)
+        affected.append((note, roots.queryDependents(True)))
+    return affected
+
+
+def read(doc, references, original, booleans, risks):
     outputs = {}
+    affected = unverified(doc, risks) if references else []
     for ref in references:
         for key, cell in cells(doc, ref):
-            if len(outputs) >= 200:
-                raise Refused("Ask for at most 200 output cells.")
             problem = error_at(key, cell)
             current = None if problem else value(doc, cell)
             formula = cell.Type.value == "FORMULA" and key not in booleans
             saved, calculated, note = original.get(
                 key, (None, None, NO_SAVED) if formula else (current, current, None))
+            if note == EMPTY_TABLE and current == "":
+                problem, current = EMPTY_TABLE, None
             item = outputs[key] = dict(cell=key, saved=saved, calculated=calculated, value=current)
+            for warning, areas in affected:
+                if areas.queryIntersection(cell.RangeAddress).getCount():
+                    item.setdefault("unverified", []).append(warning)
             if formula:
                 item["formula"] = cell.Formula
-            if note:
+            if note and note != problem:
                 item["note"] = note
             if problem:
                 item["problem"] = problem
     return list(outputs.values())
 
 
-def run(desktop, path, request, session, formulas, settings, warnings, booleans):
+def run(desktop, path, request, session, formulas, settings, warnings, booleans, risks):
     with opened(desktop, path, settings) as doc:
         if list(doc.Sheets.ElementNames) != list(formulas):
             raise Refused("Calc and the workbook disagree on which sheets are present.")
@@ -374,7 +426,7 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans)
             if request["changes"] or not result["reused"]:
                 issue = errors(doc)
                 result["warnings"] = warnings + [issue] if issue else warnings
-            result["outputs"] = read(doc, request["outputs"], original, booleans)
+            result["outputs"] = read(doc, request["outputs"], original, booleans, risks)
             if not session:
                 break
             respond(result)
@@ -396,7 +448,12 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans)
                 key = item["cell"]
                 cell = next(cells(doc, key))[1]
                 problem = error_at(key, cell)
-                scenario["results"][key] = None if problem else value(doc, cell)
+                current = None if problem else value(doc, cell)
+                if item.get("problem") == EMPTY_TABLE and current == "":
+                    problem, current = EMPTY_TABLE, None
+                scenario["results"][key] = current
+                if "unverified" in item:
+                    scenario.setdefault("unverified", []).append(key)
                 if problem:
                     scenario.setdefault("errors", {})[key] = problem
             scenarios.append(scenario)

@@ -28,13 +28,14 @@ const Input = Schema.Struct({
 const recalculate = "financial_model"
 const Cell = Schema.NonEmptyString.check(Schema.isMaxLength(300))
 const Change = Schema.Struct({ cell: Cell, value: Schema.Union([Schema.Finite, Schema.String, Schema.Boolean]) })
-const Changes = Schema.Array(Change).check(Schema.isMinLength(1), Schema.isMaxLength(20))
+const Changes = Schema.Array(Change).check(Schema.isMinLength(1))
 const RecalculateInput = Schema.Struct({
   source: Schema.NonEmptyString,
   action: Schema.optional(Schema.Literals(["open", "read", "set", "reset", "close"])),
-  outputs: Schema.optional(Schema.Array(Cell).check(Schema.isMaxLength(50))),
+  outputs: Schema.optional(Schema.Array(Cell)),
+  continuation: Schema.optional(Schema.NonEmptyString),
   changes: Schema.optional(Changes),
-  scenarios: Schema.optional(Schema.Array(Changes).check(Schema.isMaxLength(50))),
+  scenarios: Schema.optional(Schema.Array(Changes)),
 })
 const State = Schema.Struct({
   source: Schema.String,
@@ -80,6 +81,19 @@ const Recalculated = Schema.StructWithRest(Schema.Struct({ digest: Schema.String
 ])
 const recalculated = Schema.decodeUnknownEffect(Schema.fromJsonString(Recalculated))
 
+// Large responses are fragments of the same JSON result. Neither volatile workbooks nor edits
+// can be replayed to reconstruct the next page. Reserve room for JSON escaping the fragment.
+function page(content: string, id: string, offset = 0) {
+  const remaining = content.slice(offset)
+  const overhead = JSON.stringify({ fragment: "", next: id + ":" + content.length })
+  const budget = Math.floor((ToolOutput.MAX_BYTES - Buffer.byteLength(overhead)) / 2)
+  const length = new TextEncoder().encodeInto(remaining, new Uint8Array(budget)).read
+  return JSON.stringify({
+    fragment: remaining.slice(0, length),
+    next: length < remaining.length ? id + ":" + (offset + length) : undefined,
+  })
+}
+
 // Code Mode's JSON boundary converts NaN and infinities to null. Check the actual serialized
 // values inside the same confined run so an explicit null still means missing data.
 function checkedCalculation(code: string) {
@@ -100,6 +114,8 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const kv = yield* KV.Service
     const manager = yield* Calc.make
+    const results = new Map<string, { owner: string; digest: string; content: string }>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => results.clear()))
     const bus = yield* Bus.Service
     yield* bus.subscribe(Project.Event.Updated).pipe(
       Stream.runForEach(({ data }) =>
@@ -171,8 +187,8 @@ export const Plugin = {
             "Work on a private copy of one selected Excel model with local LibreOffice Calc. The original is never modified.",
             "source is a selected relative .xlsx, .xlsm, .xltx or .xltm. Open or read with outputs like Sheet!A1 or Sheet!A1:C5 to see values and formulas. Omit outputs for a workbook overview.",
             "Use set with changes to recalculate typed assumptions. Use fractions for percentages and Excel serials for dates. Changes accumulate in this conversation. Read again without changes, reset to the original or close to discard changes.",
-            "For independent comparisons pass scenarios instead of changes. Each starts from the unchanged source and leaves the working copy alone. Request at most 200 output cells.",
-            "Check the baseline and model checks. Investigate whether warnings, saved differences or errors affect the requested outputs before drawing conclusions. Disclose material issues and uncertainty. A returned number alone does not verify the result. Never treat a failed output as zero. Report assumptions and identify Calc as the engine.",
+            "For independent comparisons pass scenarios instead of changes. Each starts from the unchanged source and leaves the working copy alone. If the response contains a fragment, pass only source and the next token as continuation until complete. Join the fragments in order to read one JSON result.",
+            "Check the baseline and model checks. Independently verify outputs marked unverified, including spill-dependent totals. Investigate warnings, saved differences and errors before drawing conclusions. Disclose material issues and uncertainty. A returned number alone does not verify the result. Never treat a failed output as zero. Report assumptions and identify Calc as the engine.",
           ].join(" "),
           execute: (args, call) =>
             Effect.gen(function* () {
@@ -189,6 +205,37 @@ export const Plugin = {
               const key = "calc.session." + call.sessionID
               // Closing discards the session's edits even after the source has moved or access was withdrawn.
               const scope = yield* start(recalculate, action === "close" ? undefined : source, call)
+              const owner = JSON.stringify([call.sessionID, source, scope.revision])
+              if (args.continuation) {
+                const [id, cursor] = args.continuation.split(":")
+                const snapshot = id && results.get(id)
+                const offset = Number(cursor)
+                if (
+                  !snapshot ||
+                  snapshot.owner !== owner ||
+                  !Number.isSafeInteger(offset) ||
+                  offset < 1 ||
+                  offset >= snapshot.content.length
+                )
+                  return yield* new ToolFailure({
+                    message: "This calculation page is unavailable. Read the workbook again.",
+                  })
+                if (action !== "read" || batch || args.outputs)
+                  return yield* new ToolFailure({ message: "Pass only source and continuation to read the next page." })
+                // The normal nested read still authorizes the source and checks its digest.
+                const file = yield* call.tool.call("read", { path: source }).pipe(
+                  Effect.provideService(Documents.Recalculation, {
+                    scenarios: [],
+                    outputs: [],
+                    changes: [],
+                    expected: snapshot.digest,
+                    verifyOnly: true,
+                  }),
+                )
+                yield* text(file.output).pipe(Effect.flatMap((response) => recalculated(response.content)))
+                yield* Documents.keep(id)
+                return { content: page(snapshot.content, id, offset) }
+              }
               const saved = batch ? undefined : yield* kv.get(key)
               const state = Schema.is(State)(saved) ? saved : undefined
               if (state && state.source !== source && action !== "read")
@@ -228,17 +275,14 @@ export const Plugin = {
               )
               const result = yield* text(file.output).pipe(Effect.flatMap((page) => recalculated(page.content)))
               const content = JSON.stringify({
+                warnings: result.warnings,
                 ...result,
                 digest: undefined,
                 source,
                 notice: "Calculated locally by LibreOffice Calc. The original file was not changed.",
               })
-              if (Buffer.byteLength(content) > ToolOutput.MAX_BYTES)
-                return yield* new ToolFailure({
-                  message: "The recalculation output was too large. Ask for fewer outputs or scenarios.",
-                })
               // Keep only typed edits. A cold worker replays them against the same authorized source.
-              // Commit after the worker, read permissions and response size have all succeeded.
+              // Commit after the worker and read permissions have both succeeded.
               if (action === "set") {
                 yield* db.transaction(
                   () =>
@@ -251,7 +295,16 @@ export const Plugin = {
                 )
               }
               if (action === "reset") yield* kv.remove(key)
-              return { content }
+              if (Buffer.byteLength(content) <= ToolOutput.MAX_BYTES) return { content }
+              const id = crypto.randomUUID()
+              results.set(id, { owner, digest: result.digest, content })
+              yield* Documents.keep(id, {
+                size: content.length * 2,
+                drop: Effect.sync(() => {
+                  results.delete(id)
+                }),
+              })
+              return { content: page(content, id) }
             }).pipe(
               Effect.onError(() => manager.close("calc.session." + call.sessionID)),
               modelLock.withLock(call.sessionID),

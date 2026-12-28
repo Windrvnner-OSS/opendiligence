@@ -113,11 +113,51 @@ class Worker(unittest.TestCase):
         self.assertFalse(opened["reused"])
         self.assertIn("contains a formula", failure["refused"])
 
-    def test_rejects_refresh_and_spills_before_loading(self):
+    def test_rejects_external_functions_before_loading(self):
         for book, message in [(workbook("A1*2", link=True), "External"),
                               (workbook('WEBSERVICE("https://example.invalid/")'), "WEBSERVICE"),
-                              (workbook("_xlfn._xlws.FILTER(A1:A2,A1:A2>0)"), "FILTER")]:
+                              (workbook('DDE("app","topic","item")'), "DDE"),
+                              (workbook('RTD("app",,"topic")'), "RTD")]:
             self.assertIn(message, self.run_calc(book)["refused"])
+
+    def test_local_formulas_do_not_block_other_outputs(self):
+        formulas = ["TODAY()", "NOW()", "RAND()", "RANDBETWEEN(1,10)", "_xlfn.RANDARRAY(1)",
+                    "_xlfn.SEQUENCE(1)", "_xlfn._xlws.SORT(A1:A2)", "_xlfn.SORTBY(A1:A2,A1:A2)", "_xlfn.UNIQUE(A1:A2)"]
+        extra = "".join(f'<row r="{i}"><c r="A{i}"><f>{text}</f></c></row>' for i, text in enumerate(formulas, 6))
+        result = self.run_calc(workbook("A1*2", extra=extra), ["Forecast!A4", "Forecast!A6:A9"],
+                               scenarios=[[["Forecast!A1", 5]]])
+        self.assertIn("TODAY", str(result["warnings"]))
+        self.assertEqual(result["scenarios"][0]["results"]["Forecast!A4"], 10)
+        self.assertTrue(all(isinstance(cell["value"], (int, float)) for cell in result["outputs"]))
+
+    def test_filter_resize_flags_spill_and_totals_but_not_inline_filter(self):
+        extra = '''<row r="6"><c r="A6"><v>10</v></c><c r="B6"><v>10</v></c>
+        <c r="C6" cm="1"><f t="array" ref="C6:C8">_xlfn._xlws.FILTER(A6:A9,A6:A9&gt;B6)</f><v>20</v></c>
+        <c r="D6"><f>SUM(C6:C8)</f><v>90</v></c>
+        <c r="E6"><f>SUM(D6,2)</f><v>92</v></c>
+        <c r="F6"><f>A6*2</f><v>20</v></c>
+        <c r="G6"><f>SUM(_xlfn._xlws.FILTER(A6:A9,A6:A9&gt;B6))</f><v>90</v></c>
+        </row><row r="7"><c r="A7"><v>20</v></c><c r="C7"><v>30</v></c></row>
+        <row r="8"><c r="A8"><v>30</v></c><c r="C8"><v>40</v></c></row>
+        <row r="9"><c r="A9"><v>40</v></c></row>'''
+        book = workbook("A1*2", extra=extra)
+        outputs = ["Forecast!C6:G6", "Forecast!C7:C8"]
+        shrink = [["Forecast!B6", 30]]
+        base, changed, restored = self.run_calc(book, outputs, followups=[
+            (outputs, shrink), (outputs, [["Forecast!B6", 10]])])
+        for response, expected in [(base, 90), (changed, 40), (restored, 90)]:
+            cells = {item["cell"]: item for item in response["outputs"]}
+            self.assertEqual(cells["Forecast!G6"]["value"], expected)
+            self.assertEqual(cells["Forecast!F6"]["value"], 20)
+            self.assertNotIn("unverified", cells["Forecast!G6"])
+            self.assertNotIn("unverified", cells["Forecast!F6"])
+            for key in ["C6", "C7", "C8", "D6", "E6"]:
+                self.assertIn("dependent totals are unverified", str(cells["Forecast!" + key]["unverified"]))
+            if expected == 90:
+                self.assertEqual(cells["Forecast!D6"]["value"], expected)
+        scenario = self.run_calc(book, outputs, scenarios=[shrink])["scenarios"][0]
+        self.assertEqual(scenario["results"]["Forecast!G6"], 40)
+        self.assertCountEqual(scenario["unverified"], ["Forecast!" + key for key in ("C6", "C7", "C8", "D6", "E6")])
 
     def test_iteration_and_isolated_scenarios(self):
         # A4 = 2 + A4/A1. At 0.5 the iteration diverges, at 3 it converges to 3.

@@ -496,7 +496,7 @@ function cost(result: Snapshot) {
 }
 
 // Marks an extraction most recently used, adding a new one, then drops the oldest while the total is over budget.
-const keep = Effect.fnUntraced(function* (
+export const keep = Effect.fnUntraced(function* (
   id: string,
   added?: { readonly size: number; readonly drop: Effect.Effect<void> },
 ) {
