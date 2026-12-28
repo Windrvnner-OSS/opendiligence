@@ -36,12 +36,12 @@ fn main() {
             self_check(args.next());
             return;
         }
-        Some(mode @ ("--extract" | "--extract-values")) => {
+        Some(mode @ ("--extract" | "--extract-values" | "--extract-vba")) => {
             use office_preview::extract::Numbers;
             use std::io::Read;
             let numbers = if mode == "--extract-values" { Numbers::FullPrecision } else { Numbers::Display };
             let extension = args.next().unwrap_or_default();
-            let now = args.next().and_then(|value| value.parse().ok());
+            let option = args.next();
             let mut bytes = Vec::new();
             let mut input = io::stdin().lock().take(office_protocol::MAX_BIN_BYTES as u64 + 1);
             if input.read_to_end(&mut bytes).is_err() || bytes.len() > office_protocol::MAX_BIN_BYTES {
@@ -50,8 +50,14 @@ fn main() {
             let out = &mut io::stdout().lock();
             // Binary workbooks come through calamine in this binary only, so the desktop app does not carry it.
             let written = match (binary::Format::of(&extension), Kind::of(&extension)) {
+                (format, _) if mode == "--extract-vba" => {
+                    binary::vba(format, &bytes, option.as_deref().unwrap_or("*"), out)
+                }
                 (Some(format), _) => binary::write(format, &bytes, numbers, out),
-                (None, Some(kind)) => office_preview::extract::write(kind, &bytes, now, numbers, out),
+                (None, Some(kind)) => {
+                    let now = option.and_then(|value| value.parse().ok());
+                    office_preview::extract::write(kind, &bytes, now, numbers, out)
+                }
                 (None, None) => Err(anyhow::anyhow!("unsupported extension")),
             };
             if written.is_err() {

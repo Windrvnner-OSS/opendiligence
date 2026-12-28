@@ -42,6 +42,10 @@ const DocumentInput = Schema.Struct({
   pages: Schema.optionalKey(Schema.String).annotate({
     description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',
   }),
+  vba: Schema.optionalKey(Schema.String).annotate({
+    description:
+      'Read embedded Excel VBA source instead of cells. Use "*" for all modules or an exact module name. Supports offset and limit. Never runs or approves code.',
+  }),
 })
 type Missing = { input: string; requested: FileAccess.Target; context: FileAccess.Invocation }
 
@@ -105,6 +109,8 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
+              if ("vba" in input && !Documents.workbook(input.path))
+                return yield* new ToolFailure({ message: "The vba option is for Excel workbooks only." })
               const scope = scoped && (yield* scoped(context.sessionID))
               if (scope && !(yield* ownSkill(input.path, scope.root))) {
                 const absolute = path.resolve(scope.root, input.path)

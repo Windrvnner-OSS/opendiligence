@@ -1651,44 +1651,103 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
   }),
 )
 
+const loan = Effect.fnUntraced(function* (runtime: string) {
+  const projects = yield* Project.Service
+  const location = yield* Location.Service
+  yield* Plugin.awaitActivation
+  const project = yield* projects.resolve(location.directory)
+  const source = "Loan.xlsm"
+  const file = path.join(location.directory, source)
+  // Only the test's own short solver. No downloaded macro workbook enters this test.
+  const tmp = (yield* tmpdirScoped()).path
+  const bytes = yield* Effect.promise(async () => {
+    const manifest = await Bun.file(path.join(runtime, "manifest.json")).json()
+    const fixture = path.join(import.meta.dir, "../fixtures/xlsx/loan.py")
+    const proc = Bun.spawn([path.join(runtime, manifest.python), "-I", "-S", "-B", fixture, runtime], {
+      cwd: tmp,
+      env: {
+        HOME: tmp,
+        TMPDIR: tmp,
+        TEMP: tmp,
+        TMP: tmp,
+        USERPROFILE: tmp,
+        SystemRoot: process.env.SystemRoot,
+        LD_LIBRARY_PATH: path.join(runtime, manifest.program),
+      },
+      stderr: "inherit",
+    })
+    expect(await proc.exited).toBe(0)
+    const book = await Bun.file(path.join(tmp, source)).bytes()
+    await Bun.write(file, book)
+    return book
+  })
+  const select = (files: string[]) => projects.update({ projectID: project.id, selection: { files, folders: [] } })
+  yield* select([source])
+  return { location, source, file, bytes, select }
+})
+
+it.live("read shows original VBA across modules and pages without granting execution", () =>
+  Effect.gen(function* () {
+    const runtime = process.env.OPENDILIGENCE_CALC_DIR
+    if (!runtime || !process.env.OPENDILIGENCE_OFFICE_ENGINE) return
+    const { location, source, file, bytes, select } = yield* loan(runtime)
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const forms = yield* Form.Service
+    const store = yield* KV.Service
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const read = (input: Documents.PageInput = {}) =>
+      selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: "read", name: "read", input: { path: source, ...input } },
+        })
+        .pipe(
+          Effect.map((result) => {
+            if (input.vba) expect(result.metadata?.warning).toBeUndefined()
+            return result.content[0]?.type === "text" ? result.content[0].text : ""
+          }),
+        )
+    const cells = yield* read()
+    expect(cells).toContain("Loan!B4: 350")
+    expect(cells).not.toContain("SizeLoan")
+    const first = yield* read({ vba: "*", limit: 1 })
+    expect(first).toContain("Original workbook VBA")
+    expect(first).toContain("VBA modules: Finance, Report")
+    expect(first).toContain("Continue reading with offset: 2")
+    const rest = yield* read({ vba: "*", offset: 2 })
+    expect(rest).toContain('VBA Finance L1: Attribute VB_Name = "Finance"')
+    expect(rest).toContain("VBA Report L4:     Call Finance.SizeLoan")
+    const routine = yield* read({ vba: "Finance" })
+    expect(routine).toContain('Range("B4").Value = Range("B5").Value')
+    expect(routine).not.toContain("Call Finance.SizeLoan")
+    expect((yield* read({ vba: "Absent" }).pipe(Effect.flip)).message).toContain("VBA module not found")
+    expect(yield* read()).not.toContain("SizeLoan")
+    expect(yield* forms.list({ sessionID: lead.id })).toEqual([])
+    expect(yield* KV.scanAll(store, "calc.session." + lead.id + ":")).toEqual([])
+    expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
+    const fixtures = path.join(import.meta.dir, "../fixtures/office")
+    yield* Effect.promise(() => fs.copyFile(path.join(fixtures, "circular.xlsx"), file))
+    expect((yield* read({ vba: "*" }).pipe(Effect.flip)).message).toContain("No VBA project found")
+    // The macro-enabled fixture has a deliberately invalid 27-byte VBA project.
+    yield* Effect.promise(() => fs.copyFile(path.join(fixtures, "circular.xlsm"), file))
+    expect((yield* read({ vba: "*" }).pipe(Effect.flip)).message).toContain("VBA source unavailable")
+    yield* Effect.promise(() => Bun.write(file, bytes))
+    yield* select([])
+    expect((yield* read({ vba: "*" }).pipe(Effect.flip)).message).toContain("removed from the deal")
+  }),
+)
+
 it.live("only a human can enable embedded routines for this workbook version and conversation", () =>
   Effect.gen(function* () {
     const runtime = process.env.OPENDILIGENCE_CALC_DIR
     if (!runtime) return
-    const projects = yield* Project.Service
+    const { location, source, file, bytes, select } = yield* loan(runtime)
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
-    const location = yield* Location.Service
     const forms = yield* Form.Service
-    yield* Plugin.awaitActivation
-    const project = yield* projects.resolve(location.directory)
-    const source = "Loan.xlsm"
-    const file = path.join(location.directory, source)
-    // Only the test's own short solver. No downloaded macro workbook enters this test.
-    const tmp = (yield* tmpdirScoped()).path
-    const bytes = yield* Effect.promise(async () => {
-      const manifest = await Bun.file(path.join(runtime, "manifest.json")).json()
-      const fixture = path.join(import.meta.dir, "../fixtures/xlsx/loan.py")
-      const proc = Bun.spawn([path.join(runtime, manifest.python), "-I", "-S", "-B", fixture, runtime], {
-        cwd: tmp,
-        env: {
-          HOME: tmp,
-          TMPDIR: tmp,
-          TEMP: tmp,
-          TMP: tmp,
-          USERPROFILE: tmp,
-          SystemRoot: process.env.SystemRoot,
-          LD_LIBRARY_PATH: path.join(runtime, manifest.program),
-        },
-        stderr: "inherit",
-      })
-      expect(await proc.exited).toBe(0)
-      const book = await Bun.file(path.join(tmp, source)).bytes()
-      await Bun.write(file, book)
-      return book
-    })
-    const select = (files: string[]) => projects.update({ projectID: project.id, selection: { files, folders: [] } })
-    yield* select([source])
     const chat = Effect.gen(function* () {
       const lead = yield* sessions.create({ location })
       const selected = yield* context.select(lead.id)

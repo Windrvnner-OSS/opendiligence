@@ -1,4 +1,4 @@
-# OFFICE_ENGINE_REVISION: 36
+# OFFICE_ENGINE_REVISION: 37
 # Inputs: apps/office-engine, crates/office-preview, crates/office-protocol
 
 4ab37eb9dce78ac8531ddb37568ec6594b0f8830 apps/office-engine/Cargo.lock
@@ -7,14 +7,14 @@ eeb6b053693e82bf8c4db1b2e2c2c96f1601401e apps/office-engine/Cargo.toml
 7314e3bbd4b93447933705191c23e8a0d5afc2c8 apps/office-engine/scripts/package-macos.sh
 827df3223276ae1ccfa81a294e774884d7e4251f apps/office-engine/scripts/package-windows.ps1
 facc3a61d3d7bc2978a332d519028b9fe79e44da apps/office-engine/scripts/serve.ts
-f2c0daba809c90fbfcd041dca3e244cdf18d49f5 apps/office-engine/src/binary.rs
+8bde26cac7375a3c1b8eb765b720b5e1d71d236d apps/office-engine/src/binary.rs
 990f9d6e80bfd72e4ec1f25486bb9fa0e13cfc25 apps/office-engine/src/d3d_lane/dx12.rs
 2650db315fbd9ca1be6c450e5136012f8c2876b9 apps/office-engine/src/d3d_lane/iosurface.rs
 20371f2df179e2af5a76db83eb0d122a8b9b589b apps/office-engine/src/d3d_lane/mac.rs
 e3986657363e6220446248575dc6e33e0908fc9a apps/office-engine/src/d3d_lane/mod.rs
 5353536a6944323ff0116988f6a9f01193e1b700 apps/office-engine/src/d3d_lane/swizzle.rs
 90e0c50c42cec10433bd234489f088a035684ac3 apps/office-engine/src/d3d_lane/win.rs
-4a4881ca3e7075393833fc31497e6face44422ee apps/office-engine/src/main.rs
+9b96ed3d33fbeb8804b3088d9d9fc05142a413ff apps/office-engine/src/main.rs
 b94082d0e9ddfd2a0bd7357551ee2c5044b66539 apps/office-engine/src/raster.rs
 096cba557827f327fd126c5716c5a0de6462cc07 apps/office-engine/src/worker.rs
 46805084f72345cb0401f644c8ec2cd71276b878 crates/office-preview/Cargo.toml

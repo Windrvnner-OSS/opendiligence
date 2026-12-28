@@ -12,6 +12,8 @@ with worker.office(Path.cwd()) as desktop:
         UpdateDocMode=worker.uno.getConstantByName("com.sun.star.document.UpdateDocMode.NO_UPDATE"))
     doc = desktop.loadComponentFromURL("private:factory/scalc", "_blank", 0, options)
     libraries = doc.BasicLibraries
+    # Set RTL_TEXTENCODING_MS_1252. A new library otherwise exports project code page 0.
+    worker.uno.invoke(libraries, "setPropertyValue", ("VBATextEncoding", worker.uno.Any("unsigned short", 1)))
     libraries.VBACompatibilityMode = True
     libraries.ProjectName = "VBAProject"
     libraries.createLibrary(libraries.ProjectName)
@@ -35,6 +37,13 @@ End Function
     info = worker.uno.createUnoStruct("com.sun.star.script.ModuleInfo")
     info.ModuleType = worker.uno.getConstantByName("com.sun.star.script.ModuleType.NORMAL")
     project.insertModuleInfo("Finance", info)
+    project.insertByName("Report", """Option VBASupport 1
+Option Explicit
+Sub UpdateLoan()
+    Call Finance.SizeLoan
+End Sub
+""")
+    project.insertModuleInfo("Report", info)
     sheet = doc.Sheets[0]
     sheet.Name = "Loan"
     cell = sheet.getCellRangeByName
