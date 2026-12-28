@@ -172,12 +172,19 @@ function locate(
   const second = (row: Row) =>
     count(row) * 2 >= needed.length && (count(row) > 1 || needed.length === 1 || repeated(row))
   // An independent list may have different headings, or the same fields in other columns.
-  const known = new Set(rows.filter((row) => {
-    const keys = row.texts.map(({ text }) => aliases.get(normalize(text)))
+  const another = (row: Row) => {
+    // Group labels can sit immediately above the headings.
+    if (row.row === best!.row - 1) return false
+    const keys = row.texts.map(
+      ({ text, column }) => row.pairs.find((pair) => pair.column === column)?.key ?? aliases.get(normalize(text)),
+    )
     return keys.includes("question") && (keys.includes("answer") || keys.includes("number"))
-  }))
-  const [upper, lower] = rows.filter((row) => row === best || second(row) || (known.has(row) && Math.abs(row.row - best!.row) > 1))
-  if (lower) throw new Error(`Rows ${upper!.row} and ${lower.row} both contain Q&A headings. Choose a sheet with one list of questions.`)
+  }
+  const [upper, lower] = rows.filter((row) => row === best || second(row) || another(row))
+  if (lower)
+    throw new Error(
+      `Rows ${upper!.row} and ${lower.row} both contain Q&A headings. Choose a sheet with one list of questions.`,
+    )
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
@@ -198,7 +205,9 @@ const typed = (sheet: Sheet) => ({
   ...sheet,
   cells: {
     ...sheet.cells,
-    ...Object.fromEntries([...sheet.merged.map(([first]) => first), ...sheet.formulas.flat()].map((cell) => [cell, null])),
+    ...Object.fromEntries(
+      [...sheet.merged.map(([first]) => first), ...sheet.formulas.flat()].map((cell) => [cell, null]),
+    ),
   },
 })
 const hidden = {
@@ -326,8 +335,8 @@ export function leftOut({ sheet, header, all }: Log) {
   return places.length ? `rows ${new Intl.ListFormat("en-GB").format(places)}` : ""
 }
 /** The question numbers that are used more than once, such as "number 2 is used in rows 3 and 4", or an empty string. */
-export function repeated({ sheet, header, all }: Log) {
-  const rows = all.filled("question", header).map(({ row }) => row)
+export function repeated({ sheet, header, all }: Log, appended: number[] = []) {
+  const rows = [...all.filled("question", header).map(({ row }) => row), ...appended]
   const numbered = rows.filter((row) => normalize(all.get("number", row)))
   return [...Map.groupBy(numbered, (row) => normalize(all.get("number", row)))]
     .filter(([, rows]) => rows.length > 1)
@@ -411,7 +420,6 @@ export function marked(sheet: Sheet, cell = "") {
 export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
   const [first, second] = rows.filter(recognized)
-  const headings = (row: Row) => JSON.stringify(row.texts.map((cell) => normalize(cell.text)).sort())
   const header = first ?? rows.find((row) => has(row, "question")) ?? rows.find((row) => row.texts.length >= 3)
   const reason =
     hidden[sheet.visibility] ??
@@ -420,12 +428,7 @@ export function describe(sheet: Sheet) {
       : !rows.length
         ? "This sheet has no headings. Choose another sheet."
         : second
-          ? `Rows ${first!.row} and ${second.row} ${
-              // The log is saved by its headings, so they must differ.
-              headings(first!) === headings(second)
-                ? "have the same headings. Remove one in Excel."
-                : "both look like heading rows. Remove one, or choose the row."
-            }`
+          ? `Rows ${first!.row} and ${second.row} both look like heading rows. ${second.row === first!.row + 1 ? "Choose the row with the column headings." : "Choose a sheet with one list of questions."}`
           : !has(header, "question")
             ? "No Question column was found. Choose the heading row and columns."
             : undefined)
@@ -519,10 +522,9 @@ export function prepare(
   // What is unusual about the batch, for the model and the approval prompt.
   const notes: string[] = []
   if (hidden.length && input.append?.length) notes.push(`Hidden in this sheet: ${whereHidden(sheet, hidden)}`)
-  const twice = repeated(working)
-  if (twice) notes.push(capital(twice))
   notes.push(...unread(working).map(capital))
   const changes: Change[] = []
+  const appended: number[] = []
   const w = { ...working, ...access({ ...sheet, cells }, working.columns) }
   if (!sheet.editable) throw new Error(locked)
   const targets = new Set<string>()
@@ -601,8 +603,10 @@ export function prepare(
     used.unshift(...numbers(prepared))
     for (const [i, entry] of input.append.entries()) {
       const row = start + i
+      appended.push(row)
       if (isHidden(sheet, row)) notes.push(`New question in hidden row ${row}`)
-      const kept = prepared.includes(row) || formulas.has(w.at("number", row)) ? numbers([row])[0] ?? undefined : undefined
+      const kept =
+        prepared.includes(row) || formulas.has(w.at("number", row)) ? (numbers([row])[0] ?? undefined) : undefined
       const keeps = !prepared.includes(row) ? undefined : `keeps No. ${marked(sheet, w.at("number", row))}`
       const number = kept ?? entry.number ?? nextNumber(used)
       if (kept === undefined && inUse(number))
@@ -642,6 +646,9 @@ export function prepare(
   }
   const asked = new Map(questions.map((row) => [row, w.get("question", row)]))
   const written = changes.filter(({ cell }) => split(cell).col === w.columns.question && split(cell).row > header)
+  // Include prepared numbers that first gain a question in this proposal.
+  const twice = repeated(working, appended)
+  if (twice) notes.push(capital(twice))
   for (const { cell, value } of written) asked.set(split(cell).row, String(value))
   for (const change of written.filter(({ value }) => value !== "")) {
     const { row } = split(change.cell)
@@ -739,22 +746,36 @@ function place(
   const next = prepared[0] ?? 0
   const open = next > 0 && !isHidden(sheet, next) && below.every(({ row }) => row !== next)
   const free = (below.at(-1)?.row ?? last) + 1
-  const start = open ? next : below.some(({cell}) => !(cell in sheet.hidden)) ? last + 1 : (prepared.find((row) => row >= free) ?? free)
+  const start = open
+    ? next
+    : below.some(({ cell }) => !(cell in sheet.hidden))
+      ? last + 1
+      : (prepared.find((row) => row >= free) ?? free)
   const end = start + count - 1
   if (table?.totals && end >= table.rows[1])
-    throw new Error(`${sheet.name} has a totals row at row ${table.rows[1]}. In Excel, make room above it for the new questions.`)
-  const blocked = below.find(({row}) => row >= start && row <= end)
+    throw new Error(
+      `${sheet.name} has a totals row at row ${table.rows[1]}. In Excel, make room above it for the new questions.`,
+    )
+  const blocked = below.find(({ row }) => row >= start && row <= end)
   if (blocked) {
     const where = isHidden(sheet, blocked.row) ? "hidden " : ""
     throw new Error(
       `${sheet.name}!${blocked.cell} has ${where}content below the last question. In Excel, make room above row ${blocked.row} for the new questions.`,
     )
   }
-  const skipped = below.find(({col,row}) => row < start && (
-    (table && row > table.rows[1] && covers(table.columns, col)) ||
-    sheet.tables.some(({columns, rows}) => covers(columns, w.columns.question!) && last < rows[0] && rows[0] <= row && row <= rows[1])
-  ))
+  // A hidden row can be skipped in a plain log. Never skip over a table boundary.
+  const skipped = below.find(
+    ({ cell, col, row }) =>
+      row < start &&
+      ((table && (row > table.rows[1] || formulas.has(cell)) && covers(table.columns, col)) ||
+        sheet.tables.some(
+          ({ columns, rows }) =>
+            covers(columns, w.columns.question!) && last < rows[0] && rows[0] <= row && row <= rows[1],
+        )),
+  )
   if (skipped)
-    throw new Error(`${sheet.name}!${skipped.cell} has content below the last question. In Excel, make room before it.`)
+    throw new Error(
+      `${sheet.name}!${skipped.cell} has hidden content below the last question. In Excel, make room before it.`,
+    )
   return { last, prepared, start, used, inUse, numbers }
 }

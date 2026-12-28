@@ -35,8 +35,37 @@ test("different question lists must not become one editable log or a single set 
 
 test("different sheets can still be chosen for the log and its returned copy", () => {
   const legal = sheet({ A1: "No.", B1: "Question", C1: "Reply", A2: 1, B2: "Provide the lease." })
-  const tax = sheet({ A1: "Question", B1: "Reply", A2: "Tax rate?", B2: "20%" }, {name: "Tax"})
+  const tax = sheet({ A1: "Question", B1: "Reply", A2: "Tax rate?", B2: "20%" }, { name: "Tax" })
   const book = [legal, tax]
   expect(Workbook.log(book, "Q&A").get("question", 2)).toBe("Provide the lease.")
   expect(Workbook.copy("Return.xlsx", book, "Tax").get("answer", 2)).toBe("20%")
+})
+
+test("a second list can mix the chosen heading with a known alias", () => {
+  const book = [
+    sheet({
+      A1: "Q #",
+      B1: "Points",
+      C1: "Seller Feedback",
+      D1: "State",
+      E1: "VDR ID",
+      A2: 1,
+      B2: "Why?",
+      A4: "Tax",
+      B5: "Points",
+      C5: "Answer",
+      B6: "Tax rate?",
+      C6: "20%",
+    }),
+  ]
+  const chosen = {
+    ...columns,
+    number: "Q #",
+    question: "Points",
+    answer: "Seller Feedback",
+    status: "State",
+    reference: "VDR ID",
+    date: null,
+  }
+  expect(() => Workbook.log(book, "Q&A", chosen)).toThrow("Rows 1 and 5 both contain Q&A headings")
 })

@@ -127,13 +127,14 @@ await Effect.runPromise(
         const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + name), id: "call_" + name }
         // Simulate the pending record left by an older version that could add headings.
         const pending = yield* db.transaction(
-          () => Effect.gen(function* () {
-            const current = yield* WorkbookRestore.begin(kv, scope, call, staged, scope.logs[0])
-            if (name !== "pending") return current
-            const legacy = { ...current, headings: ["status" as const] }
-            yield* kv.set(key, legacy)
-            return legacy
-          }),
+          () =>
+            Effect.gen(function* () {
+              const current = yield* WorkbookRestore.begin(kv, scope, call, staged, scope.logs[0])
+              if (name !== "pending") return current
+              const legacy = { ...current, headings: ["status" as const] }
+              yield* kv.set(key, legacy)
+              return legacy
+            }),
           behavior,
         )
         if (name === "pending" && scenario === "before-replace") process.exit(42)

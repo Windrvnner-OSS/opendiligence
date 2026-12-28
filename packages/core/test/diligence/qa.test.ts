@@ -93,6 +93,30 @@ it.live("projects retain existing stored workbook bindings and grant revisions",
   }),
 )
 
+it.live("a legacy choice survives unrelated updates and never narrows to one log implicitly", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const kv = yield* KV.Service
+    const dir = yield* tmpdirScoped()
+    const project = yield* projects.resolve(AbsolutePath.make(dir.path))
+    const key = Diligence.selectionKey(project.id, project.canonical)
+    const logs = ["Tax.xlsx", "Legal.xlsx"].map((file) => ({ file, sheet: "Requests", create: false, revision: file }))
+    const files = logs.map((log) => log.file)
+    const saved = { files, folders: [], logs, revision: "access" }
+    yield* kv.set(key, saved)
+    const update = (selection: NonNullable<Project.UpdateInput["selection"]>) =>
+      projects.update({ projectID: project.id, selection })
+    expect(yield* update({ files, folders: [], experimental: { qa: logs } }).pipe(Effect.flip)).toMatchObject({
+      message: "Choose only one Q&A log for this project.",
+    })
+    expect(yield* update({ files: files.slice(1), folders: [] }).pipe(Effect.flip)).toMatchObject({
+      message: Diligence.chooseLog,
+    })
+    expect(yield* kv.get(key)).toEqual(saved)
+    expect((yield* update({ files, folders: ["Room"] })).selection?.experimental?.qa).toEqual(logs)
+  }),
+)
+
 const columns = {
   number: "Q #",
   raised: null,
@@ -244,7 +268,10 @@ if (Diligence.desktop) {
         ],
         [{ ...log, sheet: "Requests\nStatus", columns }, unnamed],
         [log, "No Question column was found. Choose the heading row and columns."],
-        [{ ...log, sheet: "Twice" }, "Rows 1 and 3 have the same headings. Remove one in Excel."],
+        [
+          { ...log, sheet: "Twice" },
+          "Rows 1 and 3 both look like heading rows. Choose a sheet with one list of questions.",
+        ],
         [{ ...log, columns: { ...columns, question: null } }, "Choose the Question column."],
         [{ ...log, columns: { ...columns, answer: "Reply" } }, missing],
         [
@@ -562,16 +589,21 @@ if (Diligence.desktop) {
       waiting = Effect.void
       const addAnswer = Effect.fnUntraced(function* (call: Effect.Success<typeof open>) {
         const { inspection } = yield* call("qa_inspect", {})
-        const { proposal } = yield* call("qa_propose", { inspection, edits: [{cell:"C2", value:"Uploaded."}] })
+        const { proposal } = yield* call("qa_propose", { inspection, edits: [{ cell: "C2", value: "Uploaded." }] })
         return yield* call("qa_write", { proposal })
       })
-      for (const [name, input] of [["qa_select", ledger], ["qa_inspect", {create:"Room/Other.xlsx"}]] as const)
-        expect(yield* blocked(name, input).pipe(Effect.flip)).toMatchObject({message: expect.stringContaining("already set")})
+      for (const [name, input] of [
+        ["qa_select", ledger],
+        ["qa_inspect", { create: "Room/Other.xlsx" }],
+      ] as const)
+        expect(yield* blocked(name, input).pipe(Effect.flip)).toMatchObject({
+          message: expect.stringContaining("already set"),
+        })
 
       // The date follows the banker's computer, here half an hour before midnight.
-      const dated = { ...sheet, cells: {...headings, E1:"Response Date"} }
+      const dated = { ...sheet, cells: { ...headings, E1: "Response Date" } }
       yield* Effect.promise(() => Bun.write(path.join(room.path, log.file), JSON.stringify([dated])))
-      yield* save({...log, columns: {...columns, date:"Response Date"}}, both)
+      yield* save({ ...log, columns: { ...columns, date: "Response Date" } }, both)
       const answering = yield* open
       const { inspection } = yield* answering("qa_inspect", {})
       const now = new Date(2026, 11, 21, 23, 30).getTime()

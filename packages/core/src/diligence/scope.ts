@@ -382,6 +382,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
       if (name === "skill" || name === "read" || name === "calculator") return true
       if (name === "question" || name === "subagent" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
+      if (name === "qa_select" && scope.logs.length) return false
       if (name.startsWith("qa_")) return selected && !reviewer && workbook
       return selected
     }),

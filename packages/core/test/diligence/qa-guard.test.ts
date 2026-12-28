@@ -6,8 +6,9 @@ test("only a selected lead gets workbook tools, with or without a log", () => {
   const bound = { ...scope, logs: [{ file: "Ledger.xlsx", sheet: "Requests", revision: "2", create: false }] }
   const tools = (...input: Parameters<typeof Diligence.tools>) =>
     [...Diligence.tools(...input)].filter((name) => name.startsWith("qa_"))
+  expect(tools(scope, false, true)).toEqual(["qa_inspect", "qa_select", "qa_propose", "qa_write"])
+  expect(tools(bound, false, true)).toEqual(["qa_inspect", "qa_propose", "qa_write"])
   for (const log of [scope, bound]) {
-    expect(tools(log, false, true)).toEqual(["qa_inspect", "qa_select", "qa_propose", "qa_write"])
     for (const [reviewer, workbook] of [
       [true, true],
       [false, false],

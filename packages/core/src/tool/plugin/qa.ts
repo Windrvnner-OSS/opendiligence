@@ -381,12 +381,8 @@ export const Plugin = {
         pins,
         logs: {
           create: qa.create,
-          working: qa.create
-            ? Workbook.blank()
-            : Workbook.log(source.sheets, qa.sheet, qa.columns),
-          returned:
-            returned &&
-            Workbook.copy(returned.pin.file, returned.sheets, roles.returnedSheet, qa.columns),
+          working: qa.create ? Workbook.blank() : Workbook.log(source.sheets, qa.sheet, qa.columns),
+          returned: returned && Workbook.copy(returned.pin.file, returned.sheets, roles.returnedSheet, qa.columns),
           sent: sent && Workbook.copy(sent.pin.file, sent.sheets, roles.sentSheet, qa.columns),
         },
       }))
@@ -661,8 +657,7 @@ export const Plugin = {
                 yield* check
                 const save = Effect.fnUntraced(function* (prepared: WorkbookFiles.Prepared) {
                   const pending = yield* db.transaction(
-                    () =>
-                      check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared, log))),
+                    () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared, log))),
                     transaction,
                   )
                   let started = false

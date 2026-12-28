@@ -409,7 +409,7 @@ const layer = Layer.effect(
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
         const old = project.selection?.experimental?.qa ?? []
         const log = logs[0]!
-        if (!log.columns && old.some((saved) => isDeepStrictEqual({ ...saved, ...log }, saved))) return {project}
+        if (!log.columns && old.some((saved) => isDeepStrictEqual({ ...saved, ...log }, saved))) return { project }
         if (log.create && log.columns)
           return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
@@ -470,7 +470,9 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         if (!row) return yield* new NotFoundError({ projectID: input.projectID })
         // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
-        return yield* Diligence.update(kv, fromRow(row), input.selection).pipe(Effect.mapError((message) => new WorkbookError({ message })))
+        return yield* Diligence.update(kv, fromRow(row), input.selection).pipe(
+          Effect.mapError((message) => new WorkbookError({ message })),
+        )
       })
       const { project, retired } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))

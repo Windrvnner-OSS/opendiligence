@@ -119,8 +119,8 @@ test("missing optional columns are left out and sender headings stay in place", 
   expect(() => prepare({ working: Workbook.log([sheet]) }, { append: [{ question, category: "Tax" }] })).toThrow(
     "Append row 5 has no category heading. Check the column mapping in Project Settings or omit this optional field.",
   )
-  const working = Workbook.log([{...sheet, formulas: [["C4"]]}])
-  expect(() => prepare({working}, {edits: [{cell:"C4", value:"Replacement"}]})).toThrow("C4 contains a formula")
+  const working = Workbook.log([{ ...sheet, formulas: [["C4"]] }])
+  expect(() => prepare({ working }, { edits: [{ cell: "C4", value: "Replacement" }] })).toThrow("C4 contains a formula")
 })
 
 test("the banker is told which formulas miss a new question", () => {
@@ -210,7 +210,11 @@ test("new rows and numbers go around hidden content, and the banker is told wher
 })
 
 test("blank numbers on earlier questions stay blank", () => {
-  expect(added({ A3: "", A4: "  " })).toEqual([["A5", 1], ["D5", "Open"], ["B5", question]])
+  expect(added({ A3: "", A4: "  " })).toEqual([
+    ["A5", 1],
+    ["D5", "Open"],
+    ["B5", question],
+  ])
 })
 
 test.each([
@@ -307,6 +311,10 @@ test("questions in a later table without headings are part of the log", () => {
   for (const totals of [false, true]) {
     const working = Workbook.log([{ ...sheet, cells, tables: later(totals) }])
     expect(working.questions).toEqual([3, 4, 5, 6])
+    if (totals) {
+      expect(() => prepare({ working }, { append: [{ question }] })).toThrow("totals row at row 7")
+      continue
+    }
     const { changes, notes } = prepare({ working }, { append: [{ question }] })
     expect(changes.map(({ cell }) => cell)).toContain("B7")
     expect(notes).toEqual([])
@@ -416,9 +424,9 @@ test("new questions follow the last one, whatever is between the others, and onl
   // Row 3 is a section, and rows 4 to 6 are empty.
   const { A4, B4, C4, D4, E4, ...first } = sheet.cells
   const cells = { ...first, A3: "Tax", B3: "", D3: "", E3: "", A7: A4, B7: B4 }
-  const row = (change: object, more: Sheet["cells"] = {}) => {
+  const row = (change: object, more: Sheet["cells"] = {}, count = 1) => {
     const working = Workbook.log([{ ...sheet, cells: { ...cells, ...more }, ...change }])
-    return prepare({ working }, { append: [{ question }] })
+    return prepare({ working }, { append: Array.from({ length: count }, () => ({ question })) })
   }
   expect(row({}).changes[0]).toMatchObject({ cell: "A8", value: 3 })
   // A formula below is part of the list if any question has the same one. The others can be edited or typed over.
@@ -445,10 +453,12 @@ test("new questions follow the last one, whatever is between the others, and onl
       { A9: "Firm", B9: "Contact", B10: "X" },
       "A9",
     ],
-  ] as const)
-    expect(() => row(change, more)).toThrow(
-      `Requests!${cell} has content below the last question. Move or delete it in Excel first.`,
+  ] as const) {
+    if (cell.endsWith("9")) expect(row(change, more).changes[0]).toMatchObject({ cell: "A8" })
+    expect(() => row(change, more, 2)).toThrow(
+      `Requests!${cell} has content below the last question. In Excel, make room`,
     )
+  }
   // Another table can be between the questions.
   const between = { tables: [{ columns: ["A", "C"], rows: [5, 6], totals: false, headings: true }] }
   expect(row(between, { A5: "Firm", B5: "Contact", B6: "X" }).changes[0]).toMatchObject({ cell: "A8", value: 3 })
@@ -479,17 +489,17 @@ test("new questions follow the last one, whatever is between the others, and onl
   // Below the log's table, hidden content would keep the new question out of it.
   const hide = (hidden: Sheet["hidden"], own = table(4, false), cells = {}) =>
     add(cells, {}, { tables: [own], hidden, hiddenRows: [[6, 6]] }).changes.at(-1)?.cell
-  const stop = "Hidden row 6 has content directly below the table. Move or delete it in Excel first."
+  const stop = "has hidden content below the last question. In Excel, make room before it."
   for (const cell of ["B6", "E6"]) expect(() => hide({ [cell]: "Note" })).toThrow(stop)
-  expect(() => hide({ E6: null }, table(5))).toThrow(stop)
+  expect(() => hide({ E6: null }, table(5))).toThrow("totals row at row 5")
   const column = { tables: [table(4, false)], hidden: { E6: "Note" }, hiddenColumns: [["E", "E"]] as const }
-  expect(() => add({}, {}, column)).toThrow("Row 6 has hidden content directly below the table.")
+  expect(() => add({}, {}, column)).toThrow("Requests!E6 has hidden content below the last question.")
   // Without a table of its own, the log only has to stay out of another one.
   const other = { tables: [{ ...table(7, false), rows: [6, 7] as const }], hiddenRows: [[6, 7]] as const }
   expect(() => add({}, {}, { ...other, hidden: { B6: "Contact", B7: "X" } })).toThrow(
-    "Hidden row 6 has content below the last question. Move or delete it in Excel first.",
+    "Requests!B6 has hidden content below the last question.",
   )
-  // A hidden total in the table's last row would be continued as the formula of its column.
+  // A hidden total must stay below the new questions.
   const total = { tables: [table(6, false)], hidden: { E6: null }, hiddenRows: [[6, 6]] as const }
   expect(() => add({}, {}, { ...total, formulas: [["E6"]] })).toThrow(stop)
   // A prepared row, a note in the table and other columns don't.
@@ -502,7 +512,7 @@ test("new questions follow the last one, whatever is between the others, and onl
   const start = (formulas: Sheet["formulas"]) =>
     prepare({ working: Workbook.log([{ ...sheet, cells: empty, formulas }]) }, { append: [{ question }] }).changes
   expect(start([["A3", "A4"]])).toMatchObject([{ cell: "B3" }])
-  expect(() => start([["A1", "A4"], ["A3"]])).toThrow("Requests!A4 has content below the last question.")
+  expect(start([["A1", "A4"], ["A3"]])).toMatchObject([{ cell: "B3" }])
 })
 
 test("a new question goes into the next prepared row and keeps its number and status", () => {
@@ -554,20 +564,27 @@ test("a new question goes into the next prepared row and keeps its number and st
   expect(fill({ ...sections, A5: "2.1", A6: "2.2" })[0]).toEqual({ ...questions, D5: "Open", D6: "Open" })
   expect(fill({ ...sections, A5: "Tax", A6: "2.1", A7: "2.2", A8: "Total 4" })[0]).toEqual(later)
   expect(fill({ ...sections, B5: "Tax", A6: "2.1", A7: "2.2", B8: "HR", A9: "3.1", A10: "3.2" })[0]).toEqual(later)
-  // They don't skip a section, or go on to just above a total.
-  const fewer = (cell: string) =>
-    `Requests!${cell} has content below the last question. Add fewer questions at a time, or move or delete it in Excel first.`
+  // A section cannot be overwritten. Two available rows above a total can both be used.
+  const fewer = (cell: string) => `Requests!${cell} has content below the last question. In Excel, make room`
   expect(() => fill({ ...sections, A5: "1.3", A6: "Tax", A7: "2.1", A8: "2.2" })).toThrow(fewer("A6"))
-  expect(() => fill({ ...sections, A5: "Tax", A6: "2.1", C8: "Total" })).toThrow(fewer("C8"))
+  expect(fill({ ...sections, A5: "Tax", A6: "2.1", C8: "Total" })[0]).toMatchObject({ B6: question, B7: "Other" })
   // Fewer don't help if the first row has other content.
   expect(() => fill({ A5: 8, C5: "Corp", A6: 9, C6: "Corp" })).toThrow(
-    "Requests!C5 has content below the last question. Move or delete it",
+    "Requests!C5 has content below the last question. In Excel, make room",
   )
   // A hidden section stays as it is, and new questions go below it.
   const tax = { hidden: { A5: "2.1", A6: "2.2" }, hiddenRows: [[5, 6]] as const }
   expect(fill(sections, tax, "1.3")[0]).toMatchObject({ A7: "1.3", B7: question, A8: "1.4", B8: "Other" })
   const next = { cells: { ...sheet.cells, A3: 1.1, A4: 1.2 }, hidden: { A5: 1.3 }, hiddenRows: [[5, 5]] as const }
   expect(() => fill({ A3: 1.1, A4: 1.2 }, next)).toThrow("The last question number is 1.3 in hidden row 5, so")
+  // Prepared numbers in a previously unnumbered sheet can be used without changing the earlier rows.
+  expect(fill({ ...empty, B3: "Corporate", A3: "", A4: 1, A5: 2, B6: "Tax", A7: 3 })[0]).toEqual({
+    D4: "Open",
+    B4: question,
+    D5: "Open",
+    B5: "Other",
+  })
+  expect(fill({ A3: "", A4: "", A5: 2, A6: 2 })[1]).toContain("Number 2 is used in rows 5 and 6")
   // Anything else in the row is content.
   for (const [cells, cell] of [
     [{ A5: 8, C5: "See above." }, "C5"],
@@ -579,18 +596,11 @@ test("a new question goes into the next prepared row and keeps its number and st
     [{ A5: "Q3" }, "A5"],
     [{ A3: "Q1", A4: "Q2", A5: "Total 12" }, "A5"],
     [{ A3: "Q1", A4: "Q2", A5: 3 }, "A5"],
-    [{ A3: "", A4: "", A5: "Q3" }, "A5"],
     [{ ...empty, A4: "Total 2" }, "A4"],
-    [{ ...empty, A3: "", A8: "Version 1", A9: "Version 2" }, "A8"],
-    // Titles in the question column of a log without questions.
-    [{ ...empty, B3: "Corporate", A3: "", A4: 1, A5: 2, B6: "Tax", A7: 3 }, "A4"],
-    [{ ...empty, A3: "", A12: "Version 1.2" }, "A12"],
     [{ ...empty, A3: "Section 1", A4: "Q 1", A5: "Q 2" }, "A3"],
-    // A question has the number, or gets it now.
+    // A question already has the number.
     [{ A3: 11, A4: 12, A5: "12" }, "A5"],
     [{ A3: "Q1", A4: "Q2", A5: "q1" }, "A5"],
-    [{ A3: "", A4: "", A5: 2 }, "A5"],
-    [{ A3: "", A4: "", A5: 2, A6: 3, A7: 4 }, "A5"],
   ] as const)
     expect(() => fill(cells)).toThrow(`Requests!${cell} has content below the last question.`)
 })

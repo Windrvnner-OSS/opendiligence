@@ -79,7 +79,7 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
   return pending
 })
 
-// The saved column map gains the headings a save adds. Restore marks every field that names one as not in the sheet.
+// Older interrupted saves may have added headings. Restore unmaps the columns they added.
 const mapHeadings = Effect.fnUntraced(function* (
   kv: KV.Interface,
   scope: Diligence.Scope,

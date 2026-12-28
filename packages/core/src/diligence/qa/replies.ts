@@ -325,7 +325,7 @@ export function prepare(
   if (!sheet.editable) throw new Error(Workbook.locked)
   if (!working.columns.answer)
     throw new Error(
-      "This log has no Answer column, so it can't take replies. Inspect the log without the return, add the heading, save, then compare again.",
+      "This log has no Answer column, so it can't take replies. Ask the banker to check the existing columns in Project Settings.",
     )
   const checked = deals(working, { returned, sent })
   // A copy of another deal can have questions for the banker too, so its names are above the first one.

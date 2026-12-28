@@ -305,11 +305,11 @@ it.live("older multiple bindings wait for an explicit choice and preserve the ch
     const key = JSON.stringify(JSON.parse(saved!.key).slice(0, 3)).replace("qa.lastSave", "selection")
     const logs = [{ ...log, sheet: "Tax", revision: "other" }, log]
     yield* kv.set(key, { ...selection, logs })
-    for (const roles of [{}, {create: "Deal/New.xlsx"}])
+    for (const roles of [{}, { create: "Deal/New.xlsx" }])
       expect(yield* room.inspect(roles).pipe(Effect.flip)).toMatchObject({ message: Diligence.chooseLog })
     expect(yield* room.restore(restore!.id)).toBe("stale")
     expect((yield* room.selection).experimental?.qa).toEqual(logs)
-    expect(yield* room.inspect({candidate: log.file})).toMatchObject({sheets: [{sheet: log.sheet}]})
+    expect(yield* room.inspect({ candidate: log.file })).toMatchObject({ sheets: [{ sheet: log.sheet }] })
     yield* room.set({ file: log.file, sheet: log.sheet })
     expect((yield* room.selection).experimental?.qa).toEqual([log])
     expect((yield* room.inspect({})).working.rows[0][4]).toBe("First")

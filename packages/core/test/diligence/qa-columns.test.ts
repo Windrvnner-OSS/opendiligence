@@ -76,12 +76,16 @@ test.each([
     { ...columns, status: null },
     'The "Questions" heading is missing.',
   ],
-  [{ cells: { ...sheet.cells, ...lower } }, columns, "Rows 3 and 40 both contain the Q&A log headings. Remove one."],
+  [
+    { cells: { ...sheet.cells, ...lower } },
+    columns,
+    "Rows 3 and 40 both contain Q&A headings. Choose a sheet with one list of questions.",
+  ],
   [
     // The question row has the chosen heading as its Type, and more text than the heading row.
     { cells: { A3: "Request", B3: "Type", A4: "Supply the lease.", B4: "Request", C4: "Urgent" } },
     { ...columns, number: null, status: null, question: "Request", date: null, answer: null, reference: null },
-    "Rows 3 and 4 both contain the Q&A log headings. Remove one.",
+    "Rows 3 and 4 both contain Q&A headings. Choose a sheet with one list of questions.",
   ],
   [
     {},
@@ -242,7 +246,7 @@ test("merged group headings are read only with a map", () => {
   const log = Workbook.checkLog([grouped], sheet.name)
   expect(log).toMatchObject({ header: 3, columns: found, questions: [4], cover: [] })
   expect(Workbook.describe(grouped).reason).toBe(
-    "Rows 2 and 3 both look like heading rows. Remove one, or choose the row.",
+    "Rows 2 and 3 both look like heading rows. Choose the row with the column headings.",
   )
   // The sheet's own heading can be merged too.
   const own = { ...grouped, merged: [...grouped.merged, ["B3", "B3"] as [string, string]] }
@@ -270,7 +274,8 @@ test("a merged heading isn't added again to a log without a map", () => {
   const working = Workbook.log([{ ...sheet, merged: [["C1", "D1"]], cells }], sheet.name)
   expect(working.columns).toEqual({ number: "A", question: "B" })
   expect(Workbook.prepare({ working }, { append: [{ question: "When?" }] }, "2026-12-22").changes).toMatchObject([
-    { cell: "A2", value: 1 }, { cell: "B2", value: "When?" }
+    { cell: "A2", value: 1 },
+    { cell: "B2", value: "When?" },
   ])
 })
 
@@ -304,16 +309,16 @@ test.each([
   [{ cells: {} }, false, "This sheet has no headings. Choose another sheet."],
   [{ cells: { A1: 1, B1: 2 } }, false, "This sheet has no headings. Choose another sheet."],
   [{}, true, "No Question column was found. Choose the heading row and columns."],
-  [{ cells: headings }, true, "Rows 2 and 14 both look like heading rows. Remove one, or choose the row."],
+  [{ cells: headings }, true, "Rows 2 and 14 both look like heading rows. Choose a sheet with one list of questions."],
   [
     { cells: { ...headings, A14: "question ", B14: "Number" } },
     true,
-    "Rows 2 and 14 have the same headings. Remove one in Excel.",
+    "Rows 2 and 14 both look like heading rows. Choose a sheet with one list of questions.",
   ],
   [
     { cells: { ...headings, A14: "Number", B14: "Question", C14: "Answer" } },
     true,
-    "Rows 2 and 14 both look like heading rows. Remove one, or choose the row.",
+    "Rows 2 and 14 both look like heading rows. Choose a sheet with one list of questions.",
   ],
 ])("describes each sheet with one plain reason (%#)", (change, usable, reason) => {
   expect(Workbook.describe({ ...sheet, ...change })).toMatchObject({ name: "Requests", usable, reason })
