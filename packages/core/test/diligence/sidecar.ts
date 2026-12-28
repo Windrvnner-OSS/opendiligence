@@ -762,7 +762,7 @@ it.live(
           [3, "", "Alpha volume and price?", "", "30 tonnes, price schedule to follow.", "", "Open"],
         ],
       })
-      expect(initial.evidence).toContain("Orders/contract.txt")
+      expect(initial.evidence).toContain(path.join("Orders", "contract.txt"))
       expect(initial.evidence).toContain("Line 1: Alpha volume 30 tonnes")
       expect(initial.evidence).not.toMatch(/prior|denied|fees|price schedule/)
       yield* write("Orders/schedule.txt", "Alpha price schedule\nAlpha price USD 40 per tonne")
