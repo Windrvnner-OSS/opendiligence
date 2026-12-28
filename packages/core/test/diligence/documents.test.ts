@@ -2298,7 +2298,7 @@ calc("Calc: recalculates a circular model for each scenario from the unchanged i
   }),
 )
 
-calc("Calc: gives no figures for a result that does not match the saved one", () =>
+calc("Calc: reports saved differences without hiding scenario values", () =>
   Effect.gen(function* () {
     const result = yield* recalculate(
       [
@@ -2324,10 +2324,35 @@ calc("Calc: gives no figures for a result that does not match the saved one", ()
       cell: "Model!B2",
       saved: 9000,
       calculated: 3000,
-      problem: expect.stringContaining("does not match"),
+      note: expect.stringMatching(/does not match|differ/i),
     })
-    expect(result.scenarios[0].results).toBeUndefined()
-    expect(result.scenarios[0].problem).toContain("does not match")
+    expect(result.warnings.join(" ")).toMatch(/unverified/i)
+    expect(result.scenarios[0].results).toEqual({ "Model!B1": 20, "Model!B2": 30, "Model!B3": 20, "Model!C1": 20 })
+  }),
+)
+
+calc("Calc: returns an independent result alongside an unsupported formula and its dependent", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      [
+        inputs,
+        [
+          "Model",
+          row(
+            1,
+            formula("B1", "MacroIRR(Inputs!B1)", 0.2),
+            formula("C1", "B1*2", 0.4),
+            formula("D1", "Inputs!B1", 1000),
+          ),
+        ],
+      ],
+      [[["Inputs!B1", 10]]],
+      ["Model!B1:D1"],
+    )
+    const scenario = result.scenarios[0]
+    expect(scenario.results).toEqual({ "Model!B1": null, "Model!C1": null, "Model!D1": 10 })
+    expect(scenario.errors).toEqual({ "Model!B1": expect.any(String), "Model!C1": expect.any(String) })
+    expect(result.outputs[2]).not.toHaveProperty("problem")
   }),
 )
 
@@ -2830,11 +2855,14 @@ calc("Calc: solves a circular model again after a typed value replaces a formula
 calc("Calc: says so when a changed circular model does not settle", () =>
   Effect.gen(function* () {
     // At a rate of 300%, each round moves the debt further away.
-    const result = yield* recalculate(debtModel, [[["Inputs!B3", 3]], [["Inputs!B1", 1100]]], ["Model!B4"])
-    expect(result.scenarios[0]).toEqual({
+    const result = yield* recalculate(debtModel, [[["Inputs!B3", 3]], [["Inputs!B1", 1100]]], ["Model!B4", "Model!C1"])
+    expect(result.scenarios[0]).toMatchObject({
       changes: [{ cell: "Inputs!B3", from: 0.1, to: 3 }],
       problem: expect.stringMatching(/#NUM!|did not settle|code 503/),
+      results: { "Model!B4": null, "Model!C1": 20 },
+      errors: { "Model!B4": expect.any(String) },
     })
+    expect(result.scenarios[1].errors).toBeUndefined()
     expect(result.scenarios[1].results["Model!B4"]).toBeCloseTo(5600 / 9, 6)
   }),
 )

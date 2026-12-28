@@ -10,7 +10,7 @@ import unittest
 import zipfile
 
 
-def workbook(formula, *, link=False, iterate=True):
+def workbook(formula, *, link=False, iterate=True, extra=""):
     fixture = Path(__file__).resolve().parents[1] / "test/fixtures/xlsx/financial-model.xlsx"
     data = io.BytesIO()
     with zipfile.ZipFile(fixture) as original, zipfile.ZipFile(data, "w") as output:
@@ -20,7 +20,7 @@ def workbook(formula, *, link=False, iterate=True):
                 xml = xml.replace("</workbook>", '<calcPr iterate="1" iterateCount="100" iterateDelta="1e-10"/></workbook>')
             if name == "xl/worksheets/sheet1.xml":
                 xml = xml.replace("A1*2", formula).replace("2469.2", "4").replace("1234.6", "2")
-                xml = xml.replace("</sheetData>", '<row r="5"><c r="A5" t="inlineStr"><is><t>label</t></is></c>'
+                xml = xml.replace("</sheetData>", extra + '<row r="5"><c r="A5" t="inlineStr"><is><t>label</t></is></c>'
                                   '<c r="B5" t="b"><v>0</v></c></row></sheetData>')
             output.writestr(name, xml)
         if link:
@@ -66,6 +66,46 @@ class Worker(unittest.TestCase):
         self.assertEqual(updated["outputs"], [dict(cell="Forecast!A1", saved=2, calculated=2, value=5)])
         self.assertEqual(again["outputs"][0]["value"], 10)
         self.assertEqual([e["from"] for e in again["changes"]], [2, 3])
+
+    def test_edits_survive_an_error_and_replay_until_corrected(self):
+        book = workbook("A1*2", extra='<row r="6"><c r="A6"><f>1/(A1-3)</f><v>-1</v></c></row>')
+        edit = [["Forecast!A1", 3]]
+        refs = ["Forecast!A4", "Forecast!A6"]
+        changed, read, fixed = self.run_calc(book, refs, changes=edit, followups=[
+            (["Forecast!A4"], []), (refs, [["Forecast!A1", 4]])])
+        replay, = self.run_calc(book, refs, changes=edit, followups=[])
+        for response in (changed, read, replay):
+            self.assertEqual(response["outputs"][0]["value"], 6)
+            self.assertNotIn("problem", response["outputs"][0])
+            self.assertIn("Forecast!A6", str(response["warnings"]))
+        for response in (changed, replay):
+            self.assertIsNone(response["outputs"][1]["value"])
+            self.assertIn("Forecast!A6", response["outputs"][1]["problem"])
+        self.assertTrue(read["reused"])
+        self.assertFalse(replay["reused"])
+        self.assertEqual(fixed["warnings"], [])
+        self.assertEqual([item["value"] for item in fixed["outputs"]], [8, 1])
+
+    def test_live_mismatch_keeps_comparison_and_new_values(self):
+        book = workbook("A1*2", extra='<row r="6"><c r="A6"><f>A1*3</f><v>9</v></c></row>')
+        result, = self.run_calc(book, ["Forecast!A4", "Forecast!A6"], changes=[["Forecast!A1", 10]], followups=[])
+        self.assertEqual([item["value"] for item in result["outputs"]], [20, 30])
+        self.assertEqual(result["different"]["cells"], [{"cell": "Forecast!A6", "saved": 9, "calculated": 6}])
+        self.assertIn("unverified", str(result["warnings"]))
+        self.assertIn("differs", result["outputs"][1]["note"])
+
+    def test_cached_error_does_not_hide_other_results(self):
+        book = workbook("A1*2", extra='<row r="6"><c r="A6" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>')
+        refs = ["Forecast!A4", "Forecast!A6"]
+        result = self.run_calc(book, refs, scenarios=[[["Forecast!A1", 10]]])
+        self.assertIn("Forecast!A6", str(result["warnings"]))
+        self.assertIsNone(result["outputs"][1]["value"])
+        scenario = result["scenarios"][0]
+        self.assertEqual(scenario["results"], {"Forecast!A4": 20, "Forecast!A6": None})
+        self.assertIn("Forecast!A6", scenario["errors"])
+        live, = self.run_calc(book, refs, changes=[["Forecast!A1", 10]], followups=[])
+        self.assertEqual(live["outputs"][0]["value"], 20)
+        self.assertIsNone(live["outputs"][1]["value"])
 
     def test_live_error_discards_session(self):
         opened, failure = self.run_calc(workbook("A1*2"), followups=[

@@ -232,6 +232,9 @@ def inspect(path):
         return formulas, settings, warnings, booleans
 
 
+NO_SAVED = "No comparable baseline result."
+
+
 def baseline(doc, formulas, original):
     total = matching = 0
     different = dict(count=0, cells=[])
@@ -257,21 +260,33 @@ def baseline(doc, formulas, original):
                 key = address(sheet, x, y)
                 if kind == "b" and new in (0.0, 1.0):
                     new = bool(new)
-                unchecked = old is None or kind == "e" or new is None
-                original[key] = (old, new, unchecked)
-                if unchecked:
+                if old is None or kind == "e" or new is None:
+                    note = NO_SAVED
                     missing["count"] += 1
                     if len(missing["cells"]) < 20:
                         missing["cells"].append(key)
                 elif old == new or isinstance(old, float) and isinstance(new, float) and math.isclose(old, new, rel_tol=1e-6, abs_tol=1e-9):
+                    note = None
                     matching += 1
                 else:
+                    note = "The recalculated baseline differs from the saved result."
                     different["count"] += 1
                     if len(different["cells"]) < 20:
                         different["cells"].append(dict(cell=key, saved=old, calculated=new))
+                original[key] = (old, new, note)
             start = end
         saved.clear()  # Keep only the indexed values for later reads.
     return dict(formulas=total, matching=matching, different=different, notCalculated=missing)
+
+
+def error_at(ref, cell):
+    code = cell.Error
+    if code == 523:
+        return f"The iteration did not settle at {ref} (Calc error 523)."
+    if code == 522:
+        return f"Circular reference at {ref} (Calc error 522). Check the workbook's iteration settings."
+    if code:
+        return f"Calc reported an error at {ref} ({cell.String}, code {code})."
 
 
 def errors(doc):
@@ -281,11 +296,7 @@ def errors(doc):
             block = ranges[0]
             cell = sheet.getCellByPosition(block.StartColumn, block.StartRow)
             ref = address(sheet.Name, block.StartColumn, block.StartRow)
-            if cell.Error == 523:
-                return f"The iteration did not settle at {ref} (Calc error 523)."
-            if cell.Error == 522:
-                return f"Circular reference at {ref} (Calc error 522). Check the workbook's iteration settings."
-            return f"Calc reported an error at {ref} ({cell.String}, code {cell.Error})."
+            return error_at(ref, cell)
 
 
 def apply(doc, changes, settings, booleans, scenario):
@@ -317,23 +328,24 @@ def apply(doc, changes, settings, booleans, scenario):
     return edits
 
 
-def read(doc, references, original, booleans, problem):
+def read(doc, references, original, booleans):
     outputs = {}
     for ref in references:
         for key, cell in cells(doc, ref):
             if len(outputs) >= 200:
                 raise Refused("Ask for at most 200 output cells.")
-            current = value(doc, cell)
+            problem = error_at(key, cell)
+            current = None if problem else value(doc, cell)
             formula = cell.Type.value == "FORMULA" and key not in booleans
-            saved, calculated, unchecked = original.get(
-                key, (None, None, True) if formula else (current, current, False))
+            saved, calculated, note = original.get(
+                key, (None, None, NO_SAVED) if formula else (current, current, None))
             item = outputs[key] = dict(cell=key, saved=saved, calculated=calculated, value=current)
             if formula:
                 item["formula"] = cell.Formula
-            if unchecked:
-                item["note"] = "No comparable saved result."
+            if note:
+                item["note"] = note
             if problem:
-                item["problem"] = cell.String if cell.Error else problem
+                item["problem"] = problem
     return list(outputs.values())
 
 
@@ -345,28 +357,24 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans)
         original = {}
         report = baseline(doc, formulas, original)
         if report["notCalculated"]["count"]:
-            warnings.append("Some formula results cannot be checked against the file. Treat these results as unverified.")
-        problem = errors(doc)
-        if not problem and report["different"]["count"]:
-            problem = "The recalculated baseline does not match the workbook's saved results."
-        if problem:
-            warnings.append(problem + " Changed results are withheld.")
+            warnings.append("Some formula results could not be checked against the file and remain unverified.")
+        if report["different"]["count"]:
+            warnings.append("Some recalculated values differ from the saved baseline. Affected results are unverified.")
         result = dict(engine="LibreOffice Calc", sheets=list(formulas), iteration=iteration, **report,
-                      changes=[], scenarios=[], warnings=warnings, reused=False)
+                      changes=[], scenarios=[], reused=False)
         while True:
             if session and request["scenarios"]:
                 raise Refused("Run independent scenarios outside the working copy.")
             if request["changes"]:
-                if problem:
-                    raise Refused(problem + " No edits were applied.")
                 edits = apply(doc, request["changes"], settings, booleans, False)
-                issue = errors(doc)
-                if issue:
-                    raise Refused(issue + " No edits were retained.")
                 for edit in edits:
-                    original.setdefault(edit["cell"], (edit["from"], edit["from"], False))
+                    original.setdefault(edit["cell"], (edit["from"], edit["from"], None))
                 result["changes"].extend(edits)
-            result["outputs"] = read(doc, request["outputs"], original, booleans, problem)
+            # Refresh only after a calculation. A later edit may fix an error.
+            if request["changes"] or not result["reused"]:
+                issue = errors(doc)
+                result["warnings"] = warnings + [issue] if issue else warnings
+            result["outputs"] = read(doc, request["outputs"], original, booleans)
             if not session:
                 break
             respond(result)
@@ -378,18 +386,20 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans)
 
     scenarios = result["scenarios"]
     for changeset in request["scenarios"]:
-        if problem:
-            scenarios.append(dict(problem=problem))
-            continue
         with opened(desktop, path, settings) as doc:
             calculate(doc, settings)
             edits = apply(doc, changeset, settings, booleans, True)
-            issue = errors(doc)
-            if issue:
-                scenarios.append(dict(changes=edits, problem=issue))
-                continue
-            results = {item["cell"]: value(doc, next(cells(doc, item["cell"]))[1]) for item in result["outputs"]}
-            scenarios.append(dict(changes=edits, results=results))
+            scenario = dict(changes=edits, results={})
+            if issue := errors(doc):
+                scenario["problem"] = issue
+            for item in result["outputs"]:
+                key = item["cell"]
+                cell = next(cells(doc, key))[1]
+                problem = error_at(key, cell)
+                scenario["results"][key] = None if problem else value(doc, cell)
+                if problem:
+                    scenario.setdefault("errors", {})[key] = problem
+            scenarios.append(scenario)
     return result
 
 

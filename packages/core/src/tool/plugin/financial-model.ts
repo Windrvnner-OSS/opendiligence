@@ -172,7 +172,7 @@ export const Plugin = {
             "source is a selected relative .xlsx, .xlsm, .xltx or .xltm. Open or read with outputs like Sheet!A1 or Sheet!A1:C5 to see values and formulas. Omit outputs for a workbook overview.",
             "Use set with changes to recalculate typed assumptions. Use fractions for percentages and Excel serials for dates. Changes accumulate in this conversation. Read again without changes, reset to the original or close to discard changes.",
             "For independent comparisons pass scenarios instead of changes. Each starts from the unchanged source and leaves the working copy alone. Request at most 200 output cells.",
-            "Check the baseline and relevant model checks. Report assumptions, warnings, errors and unsupported calculations. Identify Calc as the engine.",
+            "Check the baseline and model checks. Investigate whether warnings, saved differences or errors affect the requested outputs before drawing conclusions. Disclose material issues and uncertainty. A returned number alone does not verify the result. Never treat a failed output as zero. Report assumptions and identify Calc as the engine.",
           ].join(" "),
           execute: (args, call) =>
             Effect.gen(function* () {
