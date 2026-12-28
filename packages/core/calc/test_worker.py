@@ -29,22 +29,49 @@ def workbook(formula, *, link=False, iterate=True):
 
 
 class Worker(unittest.TestCase):
-    def run_calc(self, book, outputs=(), changes=(), scenarios=()):
+    def run_calc(self, book, outputs=(), changes=(), scenarios=(), followups=None):
         runtime = Path(os.environ["OPENDILIGENCE_CALC_DIR"]).resolve()
         manifest = json.loads((runtime / "manifest.json").read_text("utf-8"))
         program = runtime / manifest["program"]
         args = [runtime / manifest["python"], "-I", "-S", "-B", runtime / "worker.py", ".xlsx"]
-        request = json.dumps(dict(changes=changes, scenarios=scenarios, outputs=outputs))
+        request = dict(changes=changes, scenarios=scenarios, outputs=outputs)
+        if followups is not None:
+            args.append("--session")
+            request["byteLength"] = len(book)
+        payload = json.dumps(request).encode() + b"\n" + book
+        for refs, edits in followups or ():
+            payload += json.dumps(dict(changes=edits, scenarios=[], outputs=refs)).encode() + b"\n"
         with tempfile.TemporaryDirectory() as root:
             env = dict(HOME=root, TMPDIR=root, TEMP=root, TMP=root)
             if sys.platform.startswith("linux"):
                 env["LD_LIBRARY_PATH"] = str(program)
             if os.name == "nt":
                 env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=root)
-            result = subprocess.run(args, cwd=root, env=env, input=request.encode() + b"\n" + book,
+            result = subprocess.run(args, cwd=root, env=env, input=payload,
                                     capture_output=True, check=True, timeout=60)
             self.assertFalse(list(Path(root).glob("calc-*")))
+            if followups is not None:
+                return [json.loads(line) for line in result.stdout.splitlines()]
             return json.loads(result.stdout)
+
+    def test_live_baseline_and_delta_edits(self):
+        opened, read, updated, again = self.run_calc(
+            workbook("A1*2"), changes=[["Forecast!A1", 3]],
+            followups=[(["Forecast!A4"], []), (["Forecast!A1"], [["Forecast!A1", 5]]),
+                       (["Forecast!A4"], [])])
+        self.assertFalse(opened["reused"])
+        self.assertTrue(all(item["reused"] for item in (read, updated, again)))
+        self.assertEqual(read["outputs"], [
+            dict(cell="Forecast!A4", saved=4, calculated=4, value=6, formula="=A1*2")])
+        self.assertEqual(updated["outputs"], [dict(cell="Forecast!A1", saved=2, calculated=2, value=5)])
+        self.assertEqual(again["outputs"][0]["value"], 10)
+        self.assertEqual([e["from"] for e in again["changes"]], [2, 3])
+
+    def test_live_error_discards_session(self):
+        opened, failure = self.run_calc(workbook("A1*2"), followups=[
+            ([], [["Forecast!A1", 10], ["Forecast!A4", 5]]), (["Forecast!A1"], [])])
+        self.assertFalse(opened["reused"])
+        self.assertIn("contains a formula", failure["refused"])
 
     def test_rejects_refresh_and_spills_before_loading(self):
         for book, message in [(workbook("A1*2", link=True), "External"),

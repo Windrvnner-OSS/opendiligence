@@ -4,7 +4,7 @@ case "${1:-}" in
   setup)
     sudo apt-get update
     sudo apt-get install -y --no-install-recommends clang cmake pkg-config nasm binutils zstd jq \
-      libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libdbus-1-dev \
+      libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb1 libatomic1 libxcb1-dev libdbus-1-dev \
       libudev-dev libssl-dev libasound2-dev desktop-file-utils xvfb xauth x11-utils acl gnome-keyring libsecret-1-0 \
       dbus-x11 zenity libnss3 libgbm1 libatk-bridge2.0-0t64 strace
     ;;

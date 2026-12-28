@@ -1767,12 +1767,18 @@ it.live("financial models use full-precision cells and label estimates and incom
       expect((yield* read({ action: "open" })).outputs[3].formula).toContain("A1")
       expect((yield* set("Forecast!A1", 2100)).outputs[3].value).toBe(4200)
       expect((yield* set("Forecast!A2", 0.25)).outputs[3].value).toBe(4200)
-      expect((yield* read({})).outputs[1].value).toBe(0.25)
+      const followup = yield* read({ outputs: ["Forecast!A2"] })
+      expect(followup.reused).toBe(true)
+      expect(followup.outputs[0].value).toBe(0.25)
       expect(
         (yield* read({ scenarios: [[{ cell: "Forecast!A2", value: 0.2 }]] })).scenarios[0].results["Forecast!A4"],
       ).toBe(2469.2)
       expect((yield* set("Forecast!A4", 1).pipe(Effect.result))._tag).toBe("Failure")
-      expect((yield* read({})).outputs[3].value).toBe(4200)
+      // The failed change disposed the live model. Replay only the two committed inputs.
+      const replay = yield* read({})
+      expect(replay.reused).toBe(false)
+      expect(replay.outputs[3].value).toBe(4200)
+      expect(replay.outputs[1].value).toBe(0.25)
       expect((yield* read({ action: "reset" })).outputs[3].value).toBe(2469.2)
       yield* set("Forecast!A1", 42)
       expect((yield* read({ action: "close" })).closed).toBe(true)
@@ -1781,8 +1787,31 @@ it.live("financial models use full-precision cells and label estimates and incom
       expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
       yield* Effect.promise(() => Bun.write(file, "different source"))
       expect((yield* read({}).pipe(Effect.flip)).message).toContain("source workbook has changed")
+      // Close does not need read access to a moved or revoked source.
+      const next = "Model/Replacement.xlsx"
+      yield* Effect.promise(() => fs.rename(file, path.join(location.directory, next)))
+      expect((yield* read({ action: "close" })).closed).toBe(true)
+      yield* Effect.promise(() => Bun.write(path.join(location.directory, next), bytes))
+      const replacement = yield* read({ source: next, changes: [{ cell: "Forecast!A1", value: 3 }] })
+      expect(replacement.outputs[3].value).toBe(6)
+      expect((yield* read({ action: "close", source }).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* read({ source: next })).outputs[3].value).toBe(6)
+      yield* Effect.promise(() => Bun.write(path.join(location.directory, "Other.pdf"), pdf))
+      yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: ["Other.pdf"] } })
+      yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
+      expect((yield* read({ source: next })).outputs[3].value).toBe(6)
+      yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+      const store = yield* KV.Service
+      expect(yield* store.get("calc.session." + lead.id)).toBeUndefined()
+      yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
+      const reopened = yield* read({ source: next })
+      expect(reopened.reused).toBe(false)
+      expect(reopened.outputs[3].value).toBe(2469.2)
+      yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["Other.pdf"] } })
+      expect((yield* read({ source: next }).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* read({ action: "close", source: next })).closed).toBe(true)
+      yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
       yield* Effect.promise(() => Bun.write(file, bytes))
-      yield* read({ action: "close" })
     }
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"

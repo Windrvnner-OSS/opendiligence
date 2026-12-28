@@ -43,7 +43,7 @@ def reply(body, last, tool_call, message_text):
         return tool_call(body, "financial_model", "forecast-read", {
             "source": FORECAST, "action": "read", "outputs": ["Forecast!A4"],
         })
-    if step == "forecast-read" and outputs[0]["value"] == 4000 and outputs[0]["saved"] == 2469.2:
+    if step == "forecast-read" and result.get("reused") and outputs[0]["value"] == 4000 and outputs[0]["saved"] == 2469.2:
         return {
             "conversation_id": call, "finish_reason": "COMPLETE",
             "messages": [{"role": "assistant", "content": ANSWER}],

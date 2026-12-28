@@ -96,7 +96,21 @@ export const update = Effect.fn("Scope.update")(function* (
   const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, logs, ...(web && { web }) }
   yield* kv.set(key, value)
-  if (removed) yield* kv.remove(identityKey(project.id, project.canonical))
+  if (removed) {
+    yield* kv.remove(identityKey(project.id, project.canonical))
+    // Removing an unrelated file must not silently reset a sensitivity. Replay still
+    // requires a fresh authorized read and the exact workbook digest.
+    const model = Schema.StructWithRest(Schema.Struct({ revision: Schema.String, source: Schema.String }), [
+      Schema.Record(Schema.String, Schema.Json),
+    ])
+    for (const entry of yield* KV.scanAll(kv, "calc.session.")) {
+      const record = Schema.decodeUnknownOption(model)(entry.value)
+      if (Option.isNone(record) || record.value.revision !== old?.revision) continue
+      const file = path.resolve(project.canonical, record.value.source)
+      if (includes({ ...input, root: project.canonical }, file)) yield* kv.set(entry.key, { ...record.value, revision })
+      else yield* kv.remove(entry.key)
+    }
+  }
   // Keep Restore across unrelated source changes. Only removing or
   // rebinding a log retires its private copy after commit.
   const retired = yield* Effect.forEach(

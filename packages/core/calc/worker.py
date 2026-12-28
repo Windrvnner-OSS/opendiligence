@@ -1,4 +1,4 @@
-"""One private Calc process per request. Only stdin contains user data."""
+"""One private Calc process per workbook. Only stdin contains user data."""
 import contextlib
 import json
 import math
@@ -27,7 +27,7 @@ def properties(**values):
 
 
 @contextlib.contextmanager
-def office(root):
+def office(root, session):
     # The caller verifies the runtime and owns the process group, including on cancellation.
     global uno
     base = Path(__file__).resolve().parent
@@ -60,7 +60,9 @@ def office(root):
         process = subprocess.Popen(command, env=env, cwd=root, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         watchdog = threading.Timer(270, process.kill)
-        watchdog.start()
+        # Core owns per-turn timeouts and closes stdin when a live workbook goes idle.
+        if not session:
+            watchdog.start()
         try:
             while process.poll() is None:
                 try:
@@ -230,7 +232,7 @@ def inspect(path):
         return formulas, settings, warnings, booleans
 
 
-def baseline(doc, formulas, outputs):
+def baseline(doc, formulas, original):
     total = matching = 0
     different = dict(count=0, cells=[])
     missing = dict(count=0, cells=[])
@@ -253,14 +255,14 @@ def baseline(doc, formulas, outputs):
                 total += 1
                 new = block[y - top][x - left]
                 key = address(sheet, x, y)
-                if key in outputs:
-                    outputs[key]["saved"] = old
-                if old is None or kind == "e" or new is None:
+                if kind == "b" and new in (0.0, 1.0):
+                    new = bool(new)
+                unchecked = old is None or kind == "e" or new is None
+                original[key] = (old, new, unchecked)
+                if unchecked:
                     missing["count"] += 1
                     if len(missing["cells"]) < 20:
                         missing["cells"].append(key)
-                    if key in outputs:
-                        outputs[key]["note"] = "No comparable saved result."
                 elif old == new or isinstance(old, float) and isinstance(new, float) and math.isclose(old, new, rel_tol=1e-6, abs_tol=1e-9):
                     matching += 1
                 else:
@@ -268,6 +270,7 @@ def baseline(doc, formulas, outputs):
                     if len(different["cells"]) < 20:
                         different["cells"].append(dict(cell=key, saved=old, calculated=new))
             start = end
+        saved.clear()  # Keep only the indexed values for later reads.
     return dict(formulas=total, matching=matching, different=different, notCalculated=missing)
 
 
@@ -314,25 +317,33 @@ def apply(doc, changes, settings, booleans, scenario):
     return edits
 
 
-def run(desktop, path, request, formulas, settings, warnings, booleans):
+def read(doc, references, original, booleans, problem):
+    outputs = {}
+    for ref in references:
+        for key, cell in cells(doc, ref):
+            if len(outputs) >= 200:
+                raise Refused("Ask for at most 200 output cells.")
+            current = value(doc, cell)
+            formula = cell.Type.value == "FORMULA" and key not in booleans
+            saved, calculated, unchecked = original.get(
+                key, (None, None, True) if formula else (current, current, False))
+            item = outputs[key] = dict(cell=key, saved=saved, calculated=calculated, value=current)
+            if formula:
+                item["formula"] = cell.Formula
+            if unchecked:
+                item["note"] = "No comparable saved result."
+            if problem:
+                item["problem"] = cell.String if cell.Error else problem
+    return list(outputs.values())
+
+
+def run(desktop, path, request, session, formulas, settings, warnings, booleans):
     with opened(desktop, path, settings) as doc:
         if list(doc.Sheets.ElementNames) != list(formulas):
             raise Refused("Calc and the workbook disagree on which sheets are present.")
         iteration = calculate(doc, settings)
-        outputs = {}
-        selected = {}
-        for ref in request["outputs"]:
-            for key, cell in cells(doc, ref):
-                if len(selected) >= 200:
-                    raise Refused("Ask for at most 200 output cells.")
-                selected[key] = cell
-                before = value(doc, cell)
-                item = outputs[key] = dict(cell=key, saved=before, calculated=before, value=before)
-                if cell.Type.value == "FORMULA" and key not in booleans:
-                    item["formula"] = cell.Formula
-                if cell.Error:
-                    item["problem"] = cell.String
-        report = baseline(doc, formulas, outputs)
+        original = {}
+        report = baseline(doc, formulas, original)
         if report["notCalculated"]["count"]:
             warnings.append("Some formula results cannot be checked against the file. Treat these results as unverified.")
         problem = errors(doc)
@@ -340,18 +351,32 @@ def run(desktop, path, request, formulas, settings, warnings, booleans):
             problem = "The recalculated baseline does not match the workbook's saved results."
         if problem:
             warnings.append(problem + " Changed results are withheld.")
-            for item in outputs.values():
-                item.setdefault("problem", problem)
+        result = dict(engine="LibreOffice Calc", sheets=list(formulas), iteration=iteration, **report,
+                      changes=[], scenarios=[], warnings=warnings, reused=False)
+        while True:
+            if session and request["scenarios"]:
+                raise Refused("Run independent scenarios outside the working copy.")
             if request["changes"]:
-                raise Refused(problem + " No edits were applied.")
-        changes = apply(doc, request["changes"], settings, booleans, False)
-        if changes:
-            issue = errors(doc)
-            if issue:
-                raise Refused(issue + " No edits were retained.")
-            for key, cell in selected.items():
-                outputs[key]["value"] = value(doc, cell)
-    scenarios = []
+                if problem:
+                    raise Refused(problem + " No edits were applied.")
+                edits = apply(doc, request["changes"], settings, booleans, False)
+                issue = errors(doc)
+                if issue:
+                    raise Refused(issue + " No edits were retained.")
+                for edit in edits:
+                    original.setdefault(edit["cell"], (edit["from"], edit["from"], False))
+                result["changes"].extend(edits)
+            result["outputs"] = read(doc, request["outputs"], original, booleans, problem)
+            if not session:
+                break
+            respond(result)
+            line = sys.stdin.buffer.readline()
+            if not line:
+                return
+            request = json.loads(line)
+            result["reused"] = True
+
+    scenarios = result["scenarios"]
     for changeset in request["scenarios"]:
         if problem:
             scenarios.append(dict(problem=problem))
@@ -363,31 +388,46 @@ def run(desktop, path, request, formulas, settings, warnings, booleans):
             if issue:
                 scenarios.append(dict(changes=edits, problem=issue))
                 continue
-            results = {key: value(doc, next(cells(doc, key))[1]) for key in outputs}
+            results = {item["cell"]: value(doc, next(cells(doc, item["cell"]))[1]) for item in result["outputs"]}
             scenarios.append(dict(changes=edits, results=results))
-    return dict(engine="LibreOffice Calc", sheets=list(formulas), iteration=iteration, **report,
-                outputs=list(outputs.values()), changes=changes, scenarios=scenarios, warnings=warnings)
+    return result
+
+
+def respond(result):
+    print(json.dumps(result, allow_nan=False, separators=(",", ":")), flush=True)
 
 
 def main():
     ext = sys.argv[1].lower().lstrip(".")
     if ext not in ("xlsx", "xlsm", "xltx", "xltm"):
         raise Refused("Choose an Excel workbook.")
+    session = sys.argv[2:] == ["--session"]
     request = json.loads(sys.stdin.buffer.readline())
     with tempfile.TemporaryDirectory(prefix="calc-") as folder:
         root = Path(folder).resolve()
         path = root / ("input." + ext)
         with path.open("wb") as output:
-            shutil.copyfileobj(sys.stdin.buffer, output)
+            if session:
+                remaining = request["byteLength"]
+                while remaining > 0:
+                    chunk = sys.stdin.buffer.read(min(remaining, 65536))
+                    if not chunk:
+                        raise Refused("The workbook transfer was incomplete.")
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            else:
+                shutil.copyfileobj(sys.stdin.buffer, output)
         source = inspect(path)
-        with office(root) as desktop:
-            return run(desktop, path, request, *source)
+        with office(root, session) as desktop:
+            result = run(desktop, path, request, session, *source)
+        if not session:
+            respond(result)
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main(), allow_nan=False))
+        main()
     except Refused as error:
-        print(json.dumps(dict(refused=str(error))))
+        respond(dict(refused=str(error)))
     except Exception:
-        print(json.dumps(dict(refused="Calc could not safely process this workbook. Check the file and component.")))
+        respond(dict(refused="Calc could not safely process this workbook. Check the file and component."))

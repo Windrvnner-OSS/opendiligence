@@ -4,9 +4,13 @@ import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { Project } from "@opencode/schema/project"
 import type { Tool } from "@opencode/schema/tool"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Stream } from "effect"
+import { Bus } from "../../bus.js"
+import { SessionEvent } from "../../session/event.js"
 import { Database } from "../../database/database.js"
+import { Calc } from "../../diligence/calc.js"
 import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
 import { KeyedMutex } from "../../effect/keyed-mutex.js"
@@ -95,6 +99,18 @@ export const Plugin = {
     const db = (yield* Database.Service).db
     const permission = yield* Permission.Service
     const kv = yield* KV.Service
+    const manager = yield* Calc.make
+    const bus = yield* Bus.Service
+    yield* bus.subscribe(Project.Event.Updated).pipe(
+      Stream.runForEach(({ data }) =>
+        data.selection ? manager.revoke(data.id, data.selection.revision) : Effect.void,
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* bus.subscribe(SessionEvent.Deleted).pipe(
+      Stream.runForEach(({ data }) => manager.close("calc.session." + data.sessionID)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     const start = Effect.fnUntraced(function* (action: string, source: string | undefined, call: Tool.Context) {
       const scope = yield* Diligence.check(db, call.sessionID)
       if (call.automation || call.codemode || (source !== undefined && !scope.files.length && !scope.folders.length))
@@ -166,17 +182,23 @@ export const Plugin = {
                     "Only .xlsx, .xlsm, .xltx and .xltm workbooks can be recalculated. Save it as .xlsx in Excel first.",
                 })
               const source = path.normalize(args.source)
-              const scope = yield* start(recalculate, source, call)
               const action = args.action ?? (args.changes ? "set" : "read")
               const batch = !!args.scenarios?.length
               if ((action === "set") !== !!args.changes || (batch && action !== "read"))
                 return yield* new ToolFailure({ message: "Use set with changes, or pass independent scenarios alone." })
               const key = "calc.session." + call.sessionID
+              // Closing discards the session's edits even after the source has moved or access was withdrawn.
+              const scope = yield* start(recalculate, action === "close" ? undefined : source, call)
               const saved = batch ? undefined : yield* kv.get(key)
               const state = Schema.is(State)(saved) ? saved : undefined
-              if (state && state.source !== source && (action === "set" || action === "reset" || action === "close"))
+              if (state && state.source !== source && action !== "read")
                 return yield* new ToolFailure({ message: "Close the current workbook before changing another one." })
-              const current = state?.source === source && action !== "reset" && action !== "close" ? state : undefined
+              if (action === "close") {
+                yield* manager.close(key)
+                yield* kv.remove(key)
+                return { content: JSON.stringify({ closed: true, notice: "Working copy discarded." }) }
+              }
+              const current = state?.source === source && action !== "reset" ? state : undefined
               if (current && scope.revision !== current.revision)
                 return yield* new ToolFailure({
                   message: "File access changed. Reset the working copy before continuing.",
@@ -192,7 +214,16 @@ export const Plugin = {
                   outputs: args.outputs ?? [],
                   changes: pairs(changes),
                   expected: current?.digest,
-                  close: action === "close",
+                  live: batch
+                    ? undefined
+                    : {
+                        manager,
+                        id: key,
+                        source,
+                        project: scope.projectId,
+                        revision: scope.revision,
+                        reset: action === "reset",
+                      },
                 }),
               )
               const result = yield* text(file.output).pipe(Effect.flatMap((page) => recalculated(page.content)))
@@ -200,22 +231,29 @@ export const Plugin = {
                 ...result,
                 digest: undefined,
                 source,
-                notice:
-                  action === "close"
-                    ? "Working copy discarded."
-                    : "Calculated locally by LibreOffice Calc. The original file was not changed.",
+                notice: "Calculated locally by LibreOffice Calc. The original file was not changed.",
               })
               if (Buffer.byteLength(content) > ToolOutput.MAX_BYTES)
                 return yield* new ToolFailure({
                   message: "The recalculation output was too large. Ask for fewer outputs or scenarios.",
                 })
-              // Keep only typed edits. Each invocation reopens the authorized original and replays them.
+              // Keep only typed edits. A cold worker replays them against the same authorized source.
               // Commit after the worker, read permissions and response size have all succeeded.
-              if (action === "set")
-                yield* kv.set(key, { source, revision: scope.revision, digest: result.digest, changes })
-              if (action === "reset" || action === "close") yield* kv.remove(key)
+              if (action === "set") {
+                yield* db.transaction(
+                  () =>
+                    Effect.gen(function* () {
+                      if ((yield* Diligence.check(db, call.sessionID)).revision !== scope.revision)
+                        return yield* new ToolFailure({ message: "File access changed. No assumptions were retained." })
+                      yield* kv.set(key, { source, revision: scope.revision, digest: result.digest, changes })
+                    }),
+                  { behavior: "immediate" },
+                )
+              }
+              if (action === "reset") yield* kv.remove(key)
               return { content }
             }).pipe(
+              Effect.onError(() => manager.close("calc.session." + call.sessionID)),
               modelLock.withLock(call.sessionID),
               Effect.mapError(toolFailure("Check the selected workbook and permissions before recalculating.")),
             ),
