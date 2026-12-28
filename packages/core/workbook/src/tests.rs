@@ -521,7 +521,7 @@ fn names_the_cell_it_cannot_write() {
             .into_bytes();
         let mut batch = batch();
         (batch.sheet, batch.header, batch.append) = ("Q&A".into(), 5, append);
-        batch.own = vec!["E5".into(), "K5".into()];
+        batch.own = vec!["E5".into(), "F5".into(), "K5".into(), "P5".into()];
         (batch.changes[0].cell, batch.changes[0].before) = (cell.into(), json!(""));
         if append > 0 {
             batch.changes.push(Change {
@@ -532,36 +532,35 @@ fn names_the_cell_it_cannot_write() {
         }
         edit(&rezip_parts(&parts).unwrap(), &mut batch, false)
     };
-    let heading = "P5 is outside the log's table or filter. Add this heading in Excel, \
-        inside the table or filter, then check the columns in Project Settings";
-    // O5 is merged into N5 and has no entry in the file.
-    for (filter, cell, append, reason) in [
-        ("E5:E7", "O5", 0, "O5 is hidden or merged"),
-        (
-            "E5:E7",
-            "E7",
-            0,
-            "E7 is a formula. Clear it in Excel if the app should fill in this cell",
-        ),
-        ("E5:E7", "P5", 0, heading),
-        // With a question in the same batch.
-        ("E5:E7", "P5", 1, heading),
-        // The filter starts above the headings.
-        ("E4:N7", "P5", 0, heading),
-        // A merged area below the new heading.
-        ("E5:R7", "Q5", 0, "Q7:R7 is merged"),
+    // Refuse new headings even beside an existing filter or in the same batch as a question.
+    for (filter, cell, append) in [
+        ("E5:E7", "O5", 0),
+        ("E5:E7", "P5", 1),
+        ("E4:N7", "P5", 0),
+        ("E5:R7", "Q5", 0),
+        ("S5:T7", "P5", 0),
+        ("E5:N7", "E5", 0),
+        ("E5:N7", "P8", 1), // Mapped, but no actual heading.
+        ("E5:N7", "M8", 1), // A heading exists, but is not mapped.
     ] {
         let error = write(filter, cell, append).unwrap_err();
-        assert_eq!(error.to_string(), format!("Refused: Q&A!{reason}"));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Refused: Q&A!{cell} is outside the log's existing columns or data rows. Check the columns in Project Settings"
+            )
+        );
     }
+    assert_eq!(
+        write("E5:E7", "E7", 0).unwrap_err().to_string(),
+        "Refused: Q&A!E7 is a formula. Clear it in Excel if the app should fill in this cell"
+    );
     // A new question may use columns beside the filter. Only a filter over the log takes it in.
     for (filter, after) in [("E5:E7", "E5:E8"), ("S5:T7", "S5:T7")] {
         let parts = unzip_parts(&write(filter, "F8", 1).unwrap()).unwrap();
         let after = format!("<autoFilter ref=\"{after}\"");
         assert!((parts.iter()).any(|(_, xml)| String::from_utf8_lossy(xml).contains(&after)));
     }
-    // This filter is beside the log.
-    write("S5:T7", "P5", 0).unwrap();
 }
 
 #[test]
@@ -585,18 +584,24 @@ fn ask(
     header: u32,
     rows: std::ops::RangeInclusive<u32>,
 ) -> Result<Vec<u8>> {
+    let columns = if header == 5 {
+        ["E", "K", "I"]
+    } else {
+        ["A", "C", "E"]
+    };
+    let [number, question, status] = columns;
     let cells = |row| {
         [
-            (format!("A{row}"), json!(row)),
-            (format!("C{row}"), json!("New & open")),
-            (format!("E{row}"), json!("Open")),
+            (format!("{number}{row}"), json!(row)),
+            (format!("{question}{row}"), json!("New & open")),
+            (format!("{status}{row}"), json!("Open")),
         ]
     };
     let mut batch = Batch {
         sheet: sheet.into(),
         header,
         append: rows.clone().count() as u32,
-        own: vec!["A1".into(), "C1".into(), "E1".into()],
+        own: columns.map(|col| format!("{col}{header}")).into(),
         asked: (header + 1..*rows.start()).collect(),
         changes: (rows.flat_map(cells))
             .map(|(cell, value)| Change {
@@ -621,58 +626,6 @@ fn new_questions_extend_tables_and_filters() {
         let file = ask(TABLES, sheet, header, once).unwrap();
         ask(&file, sheet, header, twice).unwrap()
     };
-    // The formula of the last question in a new row. Excel works out the result.
-    let fill = |cells: &mut BTreeMap<String, String>, from: &str, row: &str| {
-        let cell = &cells[from];
-        let cell = cell[..cell.find("<v>").unwrap()].replace(" t=\"str\"", "") + "</c>";
-        cells.insert(from[..1].to_owned() + row, cell.replace(&from[1..], row));
-    };
-
-    // A table with formula columns and a totals row.
-    let file = add("Q&A", 3, 7..=7, 8..=9);
-    let mut expected = formulas(TABLES);
-    let cells = expected.get_mut("xl/worksheets/sheet1.xml").unwrap();
-    for col in ["C", "G", "J"] {
-        let total = cells.remove(&format!("{col}7")).unwrap();
-        let moved = total.replace(&format!("\"{col}7\""), &format!("\"{col}10\""));
-        cells.insert(format!("{col}10"), moved);
-    }
-    // I6 is empty.
-    for from in ["G6", "H6", "I5", "J6"] {
-        for row in ["7", "8", "9"] {
-            fill(cells, from, row);
-        }
-    }
-    assert_eq!(formulas(&file), expected);
-    let sheet = part(&file, "xl/worksheets/sheet1.xml");
-    assert!(
-        sheet.contains("<row r=\"7\"><c ")
-            && sheet.contains("<row r=\"10\" ht=\"30\" customHeight=\"1\"><c ")
-    );
-    let names = part(TABLES, "xl/workbook.xml").replace("$J$7", "$J$10");
-    assert_eq!(part(&file, "xl/workbook.xml"), names);
-    // A print area that ends elsewhere stays as it is.
-    let mut parts = unzip_parts(TABLES).unwrap();
-    let (_, xml) = (parts.iter_mut())
-        .find(|(part, _)| part == "xl/workbook.xml")
-        .unwrap();
-    let names = String::from_utf8_lossy(xml).replace("$J$7", "$J$60");
-    *xml = names.clone().into_bytes();
-    let longer = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 7..=7).unwrap();
-    assert_eq!(part(&longer, "xl/workbook.xml"), names);
-    let table = part(&file, "xl/tables/table1.xml");
-    assert_eq!(
-        table.replace("J10", "J7").replace("J9", "J6"),
-        part(TABLES, "xl/tables/table1.xml")
-    );
-    let book = Workbook::open(&file).unwrap();
-    let cell = |a1| book.model().sheets[0].cell(CellRef::parse_a1(a1).unwrap());
-    let total = cell("A10").unwrap();
-    assert_eq!(total.value, literal(&json!("Total")).unwrap());
-    // The new questions don't look like totals.
-    assert_ne!(cell("A9").unwrap().style, total.style);
-    assert!(cell("F7").is_none() && cell("F10").is_some());
-
     // A sorted filter, above formulas with a result that are filled down, and a cell with only a space. Row 6 has no
     // question.
     let file = add("Sorted & filtered", 1, 5..=5, 7..=8);
@@ -684,46 +637,37 @@ fn new_questions_extend_tables_and_filters() {
     let names = part(TABLES, "xl/workbook.xml").replace("$G$4", "$G$8");
     assert_eq!(part(&file, "xl/workbook.xml"), names);
 
-    // A table with two rows to spare, and an empty row below with a note beside it. Excel fills only column G by itself.
+    // Table formulas, including columns with a formula only in the table XML, stay as supplied.
     let file = add("Spare", 1, 5..=5, 8..=8);
-    let mut expected = formulas(TABLES);
-    fill(
-        expected.get_mut("xl/worksheets/sheet3.xml").unwrap(),
-        "G6",
-        "8",
-    );
-    assert_eq!(formulas(&file), expected);
+    assert_eq!(formulas(&file), formulas(TABLES));
     let table = part(TABLES, "xl/tables/table2.xml").replace("H6", "H8");
     assert_eq!(part(&file, "xl/tables/table2.xml"), table);
 
-    // An emptied table with one prepared formula, one that only the table has, and one for the wrong row.
-    let file = add("Empty", 1, 2..=2, 3..=4);
-    let mut expected = formulas(TABLES);
-    let cells = expected.get_mut("xl/worksheets/sheet5.xml").unwrap();
-    // G4 has a text.
-    fill(cells, "G2", "3");
-    for row in 2..=4 {
-        let formula = "Empty[[#This Row],[Status]]&amp;\" / \"&amp;Empty[[#This Row],[Answer]]";
-        cells.insert(
-            format!("H{row}"),
-            format!("<c r=\"H{row}\"><f>{formula}</f></c>"),
-        );
-    }
-    assert_eq!(formulas(&file), expected);
-    let table = part(TABLES, "xl/tables/table3.xml").replace("I2", "I4");
+    let file = add("Empty", 1, 2..=2, 3..=3);
+    assert_eq!(formulas(&file), formulas(TABLES));
+    let table = part(TABLES, "xl/tables/table3.xml").replace("I2", "I3");
     assert_eq!(
         part(&file, "xl/tables/table3.xml"),
         table.replace(" insertRow=\"1\"", "")
     );
-    // It stays as it is if the text in G4 is between, or if the log's headings are below it.
-    let table = part(TABLES, "xl/tables/table3.xml");
-    for (header, row) in [(1, 5), (3, 4)] {
-        let file = ask(TABLES, "Empty", header, row..=row).unwrap();
-        assert_eq!(part(&file, "xl/tables/table3.xml"), table);
-    }
+    // Do not pull the sender's note at G4 into the table.
+    let error = ask(TABLES, "Empty", 1, 3..=4).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Empty!G4 has content below the table")
+    );
+    let file = ask(TABLES, "Empty", 1, 5..=5).unwrap();
+    assert_eq!(
+        part(&file, "xl/tables/table3.xml"),
+        part(TABLES, "xl/tables/table3.xml")
+    );
 
     // An empty log with formulas already in place.
     let mut sheet = Sheet::new("Log");
+    for (col, name) in [(0, "Number"), (2, "Question"), (4, "Status")] {
+        sheet.set_calculated_value(CellRef::new(0, col), literal(&json!(name)).unwrap());
+    }
     for row in 1..=3 {
         let (formula, value) = (Some("1+1".into()), CellValue::Number { value: 2. });
         let cell = Cell {
@@ -825,259 +769,7 @@ fn new_questions_get_the_dropdowns_and_colour_rules_of_the_ones_above() {
 }
 
 #[test]
-fn new_headings_go_into_the_table_or_filter_beside_them() {
-    let part = |file: &[u8], name: &str| {
-        let parts = unzip_parts(file).unwrap();
-        let (_, xml) = parts.into_iter().find(|(part, _)| part == name).unwrap();
-        String::from_utf8(xml).unwrap()
-    };
-    let add = |file: &[u8], sheet: &str, header, append, own: &str, cells: &[(&str, &str)]| {
-        let change = |&(cell, value): &(&str, &str)| Change {
-            cell: cell.into(),
-            before: json!(""),
-            value: json!(value),
-        };
-        let mut batch = Batch {
-            sheet: sheet.into(),
-            header,
-            append,
-            asked: Vec::new(),
-            own: vec![own.into()],
-            changes: cells.iter().map(change).collect(),
-        };
-        edit(file, &mut batch, false)
-    };
-    // Two, together with a question that moves the totals row down.
-    let cells = [
-        ("K3", "Priority"),
-        ("L3", "Q&A"),
-        ("C7", "New?"),
-        ("L7", "High"),
-    ];
-    let file = add(TABLES, "Q&A", 3, 1, "A3", &cells).unwrap();
-    let table = part(TABLES, "xl/tables/table1.xml")
-        .replace("A3:J7", "A3:L8")
-        .replace("A3:J6", "A3:L7")
-        .replace("count=\"10\"", "count=\"12\"")
-        .replace(
-            "</tableColumns>",
-            r#"<tableColumn id="11" name="Priority"/><tableColumn id="12" name="Q&amp;A"/></tableColumns>"#,
-        );
-    assert_eq!(part(&file, "xl/tables/table1.xml"), table);
-    // Some apps write each tag with a prefix.
-    let prefixed = |xml: &str| {
-        (xml.replace("</", "\n").replace('<', "<x:"))
-            .replace('\n', "</x:")
-            .replace("<x:?", "<?")
-            .replacen("xmlns=", "xmlns:x=", 1)
-    };
-    let mut parts = unzip_parts(TABLES).unwrap();
-    for (_, xml) in (parts.iter_mut()).filter(|(part, _)| part == "xl/tables/table1.xml") {
-        *xml = prefixed(std::str::from_utf8(xml).unwrap()).into_bytes();
-    }
-    let file = add(&rezip_parts(&parts).unwrap(), "Q&A", 3, 1, "A3", &cells).unwrap();
-    assert_eq!(part(&file, "xl/tables/table1.xml"), prefixed(&table));
-    let file = add(
-        TABLES,
-        "Sorted & filtered",
-        1,
-        0,
-        "A1",
-        &[("H1", "Priority")],
-    )
-    .unwrap();
-    let sheet = part(&file, "xl/worksheets/sheet2.xml");
-    assert!(sheet.contains(r#"<autoFilter ref="A1:H4"><sortState ref="A1:G4">"#));
-    let names = part(TABLES, "xl/workbook.xml").replace("$G$4", "$H$4");
-    assert_eq!(part(&file, "xl/workbook.xml"), names);
-}
-
-#[test]
-fn addresses_follow_the_totals_row() {
-    let mut parts = BTreeMap::from_iter(unzip_parts(TABLES).unwrap());
-    let mut change = |part: &str, from: &str, to: &str| {
-        let xml = String::from_utf8(parts[part].clone()).unwrap();
-        assert!(xml.contains(from), "{part}: {from}");
-        parts.insert(part.into(), xml.replace(from, to).into_bytes());
-    };
-    let (log, cover) = ("xl/worksheets/sheet1.xml", "xl/worksheets/sheet4.xml");
-    change(
-        log,
-        "SUBTOTAL(103,Requests[Question])",
-        "SUBTOTAL(103,C$4:C$6)&amp;A7",
-    );
-    let table = "xl/tables/table1.xml";
-    change(
-        table,
-        "totalsRowFunction=\"count\"/>",
-        "totalsRowFunction=\"custom\"><totalsRowFormula>SUBTOTAL(103,C$4:C$6)&amp;A7</totalsRowFormula></tableColumn>",
-    );
-    // Only the addresses change, also in a formula with parts that the app can't read.
-    let mixed = "IF('Q&amp;A'!$C$7,Requests[[#Totals],[Question]],)&amp;SUM(ROWS('Q&amp;A'!C4:C7),'Q&amp;A'!C6)";
-    change(cover, "Requests[[#Totals],[Question]]", mixed);
-    // Two cells share a formula, and a table keeps the one of its column.
-    change(
-        cover,
-        "<f>COUNTIF('Q&amp;A'!E:E,\"Open\")</f><v>2</v></c>",
-        r#"<f t="shared" ref="A1:B1" si="0">'Q&amp;A'!C7</f><v>2</v></c><c r="B1"><f t="shared" si="0"/><v>0</v></c>"#,
-    );
-    // Above the log, only one of the two reads the total. In the totals row, neither changes.
-    let shared = |cells: &str, formula: &str| {
-        let [first, last] = [0, 1].map(|i| cells.split(':').nth(i).unwrap());
-        [
-            format!(
-                r#"<c r="{first}"><f t="shared" ref="{cells}" si="1">{formula}</f><v>0</v></c>"#
-            ),
-            format!(r#"<c r="{last}"><f t="shared" si="1"/><v>0</v></c>"#),
-        ]
-    };
-    let [first, last] = shared("M1:M2", "C6");
-    let rows = format!("{first}</row><row r=\"2\">{last}</row><row r=\"3\">");
-    change(log, "</row><row r=\"3\">", &rows);
-    let cells = shared("H7:I7", "COUNTA(Cover!B:B)").concat();
-    let cells = cells.replace("si=\"1\"", "si=\"2\"") + "<c r=\"J7\"";
-    change(log, "<c r=\"J7\"", &cells);
-    let (other, spare) = ("xl/worksheets/sheet3.xml", "xl/tables/table2.xml");
-    let days = "IF(B2=\"\",\"\",TODAY()-B2)";
-    change(other, days, "'Q&amp;A'!$C$7");
-    change(spare, days, "'Q&amp;A'!$C$7");
-    let file = rezip_parts(&Vec::from_iter(parts)).unwrap();
-    let saved = ask(&file, "Q&A", 3, 7..=8).unwrap();
-    let formulas = package::take_out(&saved).unwrap().1;
-    for (part, cell, formula) in [
-        (log, "C9", "<f>SUBTOTAL(103,C$4:C$8)&amp;A9</f>"),
-        (log, "M1", "<f>C6</f>"),
-        (log, "M2", "<f>C9</f>"),
-        (log, "H9", "<f>COUNTA(Cover!B:B)</f>"),
-        (log, "I9", "<f>COUNTA(Cover!C:C)</f>"),
-        (cover, "A1", "<f>'Q&amp;A'!C9</f>"),
-        (cover, "B1", "<f>'Q&amp;A'!D9</f>"),
-        (other, "G2", "<f>'Q&amp;A'!$C$9</f>"),
-        (
-            cover,
-            "A2",
-            &*mixed.replace("$7", "$9").replace(":C7", ":C9"),
-        ),
-    ] {
-        assert!(
-            formulas[part][cell].contains(formula),
-            "{}",
-            formulas[part][cell]
-        );
-    }
-    let parts = BTreeMap::from_iter(unzip_parts(&saved).unwrap());
-    let [table, spare] = [table, spare].map(|part| String::from_utf8_lossy(&parts[part]));
-    assert!(table.contains("<totalsRowFormula>SUBTOTAL(103,C$4:C$8)&amp;A9</"));
-    assert!(spare.contains("<calculatedColumnFormula>'Q&amp;A'!$C$9</"));
-}
-
-#[test]
-fn a_formula_with_the_totals_of_two_tables_is_refused() {
-    let error = ask(PAIR, "Q&A", 1, 4..=5).unwrap_err().to_string();
-    assert!(
-        error.starts_with("Refused: Summary!A1 uses an address in Q&A!D1:E4"),
-        "{error}"
-    );
-}
-
-#[test]
-fn changes_only_the_addresses_it_is_sure_about() {
-    // The log has a table with its totals in row 9, and Status beside it.
-    let mut batch = batch();
-    batch.own = ["A4", "B4", "D4"].map(Into::into).into();
-    let table = CellRange::parse_a1("A4:C9").unwrap();
-    let moved = |own, formula: &str| {
-        let owner = if own { "Log" } else { "Summary" };
-        package::moved(formula, own, owner, &batch, ("Log", table), 3)
-    };
-    let changes = [
-        (true, "COUNTA(B5:B8)/A9", "COUNTA(B5:B11)/A12"),
-        (true, "COUNTIF(B$5:B$8,H5)", "COUNTIF(B$5:B$11,H5)"),
-        (false, "Log!B9&Log!B8", "Log!B12&Log!B8"),
-        (
-            false,
-            "SUM('log'!A9:C9,[1]Log!B9)",
-            "SUM('log'!A12:C12,[1]Log!B9)",
-        ),
-        (false, "COUNTA(Log!B5:B9)", "COUNTA(Log!B5:B12)"),
-        (
-            false,
-            "Rate*INDEX(Log!A9:C9,2)",
-            "Rate*INDEX(Log!A12:C12,2)",
-        ),
-        (false, "[1]!Rate*Log!B9", "[1]!Rate*Log!B12"),
-        (
-            true,
-            "SUMPRODUCT((C5:C8=\"Open\")*B5:B8)",
-            "SUMPRODUCT((C5:C11=\"Open\")*B5:B11)",
-        ),
-        // BetterOffice can't read the heading "#" by itself.
-        (true, "SUM(C5:C8)/MAX(Log['#])", "SUM(C5:C11)/MAX(Log['#])"),
-    ];
-    for (own, formula, next) in changes {
-        assert_eq!(moved(own, formula), Some(Some(next.into())), "{formula}");
-    }
-    let same = [
-        (true, "SUBTOTAL(103,Requests[Question])/H5"),
-        (true, "SUM(H5:H8)+COUNTA(B:B)"),
-        (true, "Summary!B9"),
-        (false, "COUNTA(Log!B5:B8)"),
-        (false, "B9+INDEX(Log!B5:B8,2)"),
-        (false, "SUM([Amount])"),
-        (true, "ROW()-ROW(B4)-1"),
-        (true, "SUM(OFFSET(C$4,1,0,ROWS(Log),1))"),
-        (false, "\"Log: \"&COUNTA(Log['#])"),
-        (false, "Closed?&\"Log\""),
-    ];
-    for (own, formula) in same {
-        assert_eq!(moved(own, formula), Some(None), "{formula}");
-    }
-    let unsure = [
-        (true, "B8"),
-        (true, "COUNTA(B5:B7)"),
-        (true, "COUNTIF(D5:D8,\"Open\")"),
-        (true, "COUNTIFS(B5:B8,\"*\",H5:H8,\"Open\")"),
-        (true, "SUM(OFFSET(B9,-4,0,4,1))"),
-        (false, "OFFSET(Log!B4,5,0)"),
-        (false, "OFFSET(Log!B9,A1,0)"),
-        (false, "INDEX(Log!B5:B9,5)"),
-        (false, "index(Log!B5:B9,5)"),
-        (false, "HLOOKUP(\"Amount\",Log!A4:C9,6,FALSE)"),
-        (false, "_xlfn.CHOOSEROWS(Log!B5:B9,5)"),
-        (false, "_xlfn.TAKE(Log!B5:B9,5)"),
-        (false, "_xlfn.DROP(Log!B5:B9,4)"),
-        (false, "COUNTA(Log!B5:Log!B9)"),
-        (false, "SUM(First:Log!B9)"),
-        (false, "ROWS(Log!B9:B9)"),
-        (false, "SUM(Log!A9:D9)"),
-        (false, "COUNTIFS(Log!B5:B9,\"*\",Log!D5:D9,\"Open\")"),
-        (false, "COUNTIF(Log!C5:C9,\"Open\")/COUNTA(Log!B5:B8)"),
-        (false, "[Amount]/Log!B9"),
-        (false, "SUM(Log!B9:B200)"),
-        (true, "SUMPRODUCT(C5:C8,Summary!B5:B8)"),
-        (false, "SUMPRODUCT(Log!C5:C9,B5:B9)"),
-        // The other half can be as long, but its size isn't visible.
-        (false, "SUMPRODUCT(Log!C5:C9,Weights)"),
-        (false, "SUMPRODUCT(Log!C5:C9,Product)"),
-        (false, "SUMPRODUCT(Log!C5:C9,Summary!Weights)"),
-        (false, "SUMPRODUCT(Log!C5:C9,TRANSPOSE(B1:F1))"),
-        (false, "SUMPRODUCT(Log!C5:C9,{1;2;3;4;5})"),
-        (true, "SUMPRODUCT(C5:C8,Fees[Weight])"),
-        (true, "COUNTA(B5:B8)-Closed?"),
-        (false, "Closed?+Log!B9"),
-    ];
-    for (own, formula) in unsure {
-        assert_eq!(moved(own, formula), None, "{formula}");
-    }
-    batch.sheet = "Bob's".into();
-    let moved = |formula| package::moved(formula, false, "Summary", &batch, ("Log", table), 3);
-    assert_eq!(moved("'Bob''s'!B9"), Some(Some("'Bob''s'!B12".into())));
-    assert_eq!(moved("Closed?+'Bob''s'!B9"), None);
-}
-
-// The numbers are a table's formula column. Status and the dates are beside the table and formatted cell by cell.
-#[test]
-fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
+fn new_questions_inherit_date_formats_without_copying_formulas() {
     let part = |file: &[u8], name: &str| {
         let (_, xml) = (unzip_parts(file).unwrap().into_iter())
             .find(|(part, _)| part == name)
@@ -1089,7 +781,9 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
             sheet: "Requests".into(),
             header: 1,
             append,
-            own: vec!["A1".into()],
+            own: ["A1", "B1", "D1", "E1", "G1", "H1"]
+                .map(String::from)
+                .into(),
             asked: Vec::new(),
             changes: (cells.into_iter())
                 .map(|(cell, value)| Change {
@@ -1101,25 +795,26 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
         };
         edit(file, &mut batch, false).unwrap()
     };
-    let row = |row, last| {
+    let row = |row| {
         [
-            (format!("A{row}"), json!({"formulaRow":last})),
             (format!("B{row}"), json!("New")),
-            (format!("D{row}"), json!({"formulaRow":last})),
             (format!("E{row}"), json!({"days":20809})),
         ]
     };
-    let file = add(CONTINUED, 1, row(5, 4).into());
-    let file = add(&file, 4, [6, 7, 8, 9].map(|new| row(new, 5)).concat());
+    let file = add(CONTINUED, 1, row(5).into());
+    let file = add(&file, 4, [6, 7, 8, 9].map(row).concat());
+    assert_eq!(
+        package::take_out(&file).unwrap().1,
+        package::take_out(CONTINUED).unwrap().1
+    );
 
     let source = part(CONTINUED, "xl/worksheets/sheet1.xml");
     let empty = source.find("<row r=\"6\"").unwrap();
     let mut sheet = source[..empty].replace("A1:F7", "A1:F9");
     for (row, style) in [(5, 1), (6, 6), (7, 5), (8, 5), (9, 5)] {
         sheet += &format!(
-            "<row r=\"{row}\"><c r=\"A{row}\"><f>ROW()-ROW(Log[[#Headers],[Number]])</f></c>\
+            "<row r=\"{row}\">\
              <c r=\"B{row}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">New</t></is></c>\
-             <c r=\"D{row}\"><f>IF(C{row}=\"\",\"Open\",\"Closed\")</f></c>\
              <c r=\"E{row}\" s=\"{style}\"><v>46378</v></c></row>"
         );
     }
@@ -1149,7 +844,7 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
             "<c r=\"E4\" s=\"3\" t=\"n\"><v>46371</v></c>",
             "<c r=\"E4\" s=\"2\"/>",
         )
-        .replacen("</row>", "<c r=\"G1\" s=\"1\"/></row>", 1)
+        .replacen("</row>", r#"<c r="G1" s="1" t="inlineStr"><is><t>Sent</t></is></c><c r="H1" t="inlineStr"><is><t>Due</t></is></c></row>"#, 1)
         .replace(
             "</row><row r=\"6\">",
             "<c r=\"H4\" s=\"5\"/></row><row r=\"6\">",
@@ -1159,9 +854,9 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
             "<c r=\"H6\" s=\"1\"/></row><row r=\"7\">",
         )
         .into_bytes();
-    let [_, question, status, date] = row(5, 4);
+    let [question, date] = row(5);
     let days = date.1.clone();
-    let cells = vec![("A5".into(), json!(9)), question, status, date];
+    let cells = vec![("A5".into(), json!(9)), question, date];
     let file = add(&rezip_parts(&parts).unwrap(), 1, cells);
     let sheet = part(&file, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains("<c r=\"A5\"><v>9</v></c>") && !sheet.contains("<c r=\"D5\""));
@@ -1256,64 +951,79 @@ fn saves_the_files_of_other_apps() {
 }
 
 #[test]
-fn names_what_stops_new_questions() {
-    let below = "has content below the last question. Unhide it if it is hidden, then move or delete it in Excel";
-    let moves = "uses an address in Q&A!A3:J7, a table whose totals row has to move down. \
-        Use the names of the table's columns instead, or turn off its totals row in Excel, under Table Design";
-    let (end, sheet) = ("</row></sheetData>", "sheet1");
-    for (part, from, to, refusal) in [
-        // Below the totals row, even if it is filled down, and beside it.
+fn rejects_growth_through_totals_but_uses_blank_rows_above_them() {
+    for (file, header, total, range) in [(TABLES, 3, 7, "A3:J7"), (PAIR, 1, 4, "A1:C4")] {
+        for rows in [total..=total, total + 1..=total + 2] {
+            let error = ask(file, "Q&A", header, rows).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Refused: Q&A!{range} has a totals row at row {total}. Insert blank rows above it in Excel"
+                )
+            );
+        }
+    }
+
+    // A sender leaves one prepared row with formulas above the totals.
+    let mut parts = unzip_parts(TABLES).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    let mut sheet = String::from_utf8(xml.clone()).unwrap();
+    let from = sheet.find("<c r=\"A6\"").unwrap();
+    let to = sheet.find("<c r=\"F6\"").unwrap();
+    sheet.replace_range(from..to, "");
+    *xml = sheet.into_bytes();
+    let source = rezip_parts(&parts).unwrap();
+    assert!(ask(&source, "Q&A", 3, 6..=7).is_err());
+    let saved = ask(&source, "Q&A", 3, 6..=6).unwrap();
+    assert_eq!(
+        package::take_out(&source).unwrap().1,
+        package::take_out(&saved).unwrap().1
+    );
+    let files = [source, saved].map(|file| BTreeMap::from_iter(unzip_parts(&file).unwrap()));
+    for name in [
+        "xl/tables/table1.xml",
+        "xl/workbook.xml",
+        "xl/calcChain.xml",
+    ] {
+        assert_eq!(files[0].get(name), files[1].get(name));
+    }
+    let rows = files.map(|parts| {
+        let sheet = std::str::from_utf8(&parts["xl/worksheets/sheet1.xml"]).unwrap();
+        sheet[sheet.find("<row r=\"7\"").unwrap()..].to_string()
+    });
+    assert_eq!(rows[0], rows[1]);
+}
+
+#[test]
+fn refuses_to_extend_a_table_through_merges_or_links() {
+    for (metadata, address) in [
         (
-            sheet,
-            end,
-            r#"</row><row r="9" hidden="1"><c r="G9"><f>1+1</f><v>2</v></c></row></sheetData>"#,
-            format!("Q&A!G9 {below}"),
+            r#"<mergeCells count="1"><mergeCell ref="D7:E7"/></mergeCells>"#,
+            "D7:E7",
         ),
         (
-            sheet,
-            end,
-            r#"</row><row r="8"><c r="B8"><v>4</v></c></row></sheetData>"#,
-            format!("Q&A!B8 {below}"),
-        ),
-        (
-            sheet,
-            end,
-            r#"<c r="L7"><v>2</v></c></row></sheetData>"#,
-            format!("Q&A!L7 {below}"),
-        ),
-        (
-            sheet,
-            "</sheetData>",
-            r#"</sheetData><mergeCells count="1"><mergeCell ref="A7:B7"/></mergeCells>"#,
-            "Q&A!A7:B7 is hidden, merged or linked".into(),
-        ),
-        // Formulas that would miss the new rows, or read a question instead of a total.
-        (sheet, "Requests[Question]", "C6", format!("Q&A!C7 {moves}")),
-        (
-            sheet,
-            "<f>ROW()-3</f><v>3</v>",
-            "<f>C7</f><v>3</v>",
-            format!("Q&A!K6 {moves}"),
-        ),
-        (
-            "sheet4",
-            "Requests[[#Totals],[Question]]",
-            "SUM('Q&amp;A'!C7:K7)",
-            format!("Cover!A2 {moves}"),
+            r#"<hyperlinks><hyperlink ref="D7" location="A1"/></hyperlinks>"#,
+            "D7",
         ),
     ] {
         let mut parts = unzip_parts(TABLES).unwrap();
-        let name = format!("xl/worksheets/{part}.xml");
-        let (_, xml) = parts.iter_mut().find(|(part, _)| *part == name).unwrap();
-        let text = std::str::from_utf8(xml).unwrap();
-        assert!(text.contains(from));
-        *xml = text.replace(from, to).into_bytes();
-        let file = rezip_parts(&parts).unwrap();
-        // The first question can also go into a prepared row below the totals row.
-        for rows in [7..=7, 8..=8] {
-            let error = ask(&file, "Q&A", 3, rows).unwrap_err();
-            assert_eq!(error.to_string(), format!("Refused: {refusal}"));
-        }
+        let (_, xml) = parts
+            .iter_mut()
+            .find(|(name, _)| name == "xl/worksheets/sheet3.xml")
+            .unwrap();
+        *xml = String::from_utf8_lossy(xml)
+            .replace("</sheetData>", &format!("</sheetData>{metadata}"))
+            .into_bytes();
+        let error = ask(&rezip_parts(&parts).unwrap(), "Spare", 1, 7..=7).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Refused: Spare!{address} contains a merge, link or table. Make room above it in Excel"
+            )
+        );
     }
 }
 
@@ -1336,7 +1046,7 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        own: vec!["E5".into()],
+        own: ["E5", "F5", "G5", "K5", "L5"].map(String::from).into(),
         asked: Vec::new(),
         changes: [
             ("F8", json!({"days":days})),
@@ -1403,7 +1113,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        own: vec!["E5".into()],
+        own: ["E5", "F5", "G5", "K5", "L5"].map(String::from).into(),
         asked: Vec::new(),
         changes: [
             ("E3", "Project []", json!("Project Alder")),
@@ -1464,6 +1174,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
 #[test]
 fn numbers_many_questions_in_one_save() {
     let mut sheet = Sheet::new("Log");
+    sheet.set_calculated_value(CellRef::new(0, 0), literal(&json!("Number")).unwrap());
     for row in 1..=2000 {
         sheet.set_calculated_value(CellRef::new(row, 1), literal(&json!("Question")).unwrap());
     }
@@ -1473,6 +1184,7 @@ fn numbers_many_questions_in_one_save() {
     });
     let number = |rows: Vec<u32>| {
         let mut batch = batch();
+        batch.own = vec!["A1".into()];
         batch.changes = (rows.into_iter())
             .map(|row| Change {
                 cell: format!("A{}", row + 1),
@@ -1531,8 +1243,8 @@ fn saves_a_log_with_byte_order_marks() {
     for (_, xml) in parts.iter_mut().filter(|(part, _)| part.ends_with(".xml")) {
         xml.splice(..0, "\u{feff}".bytes());
     }
-    let marked = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 8..=9).unwrap();
-    let plain = ask(LOG, "Q&A", 3, 8..=9).unwrap();
+    let marked = ask(&rezip_parts(&parts).unwrap(), "Q&A", 5, 8..=9).unwrap();
+    let plain = ask(LOG, "Q&A", 5, 8..=9).unwrap();
     assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&plain).unwrap());
 }
 
