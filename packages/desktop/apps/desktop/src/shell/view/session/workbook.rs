@@ -1,4 +1,4 @@
-//! Native recovery for the most recent completed save of each workbook in this chat.
+//! Native recovery for the most recent completed save of the active workbook in this chat.
 //! Only tool metadata can offer the action. Assistant prose never creates a button.
 use std::collections::VecDeque;
 
@@ -187,18 +187,17 @@ pub(crate) fn workbook_restore_bytes(app: &App) -> usize {
 }
 
 pub(super) fn version(app: &App, session: &str) -> u64 {
-    let saves = stamps::last_saves(app, session);
-    if saves.is_empty() {
-        return 0;
-    }
-    let slots = &app.kernel.slots;
-    let changes = slots
-        .try_untracked(&RESULTS)
-        .map_or(0, |_| slots.version(&RESULTS));
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    (saves, changes).hash(&mut hasher);
-    hasher.finish().max(1)
+    stamps::with_saved_workbook(app, session, |file, saves| {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let slots = &app.kernel.slots;
+        let changes = slots
+            .try_untracked(&RESULTS)
+            .map_or(0, |_| slots.version(&RESULTS));
+        let mut hasher = DefaultHasher::new();
+        (file, saves, changes).hash(&mut hasher);
+        hasher.finish().max(1)
+    })
+    .unwrap_or_default()
 }
 
 pub(super) fn actions(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El> {
@@ -218,13 +217,18 @@ pub(super) fn actions(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<E
         return Vec::new();
     };
     let end = t.next_turn_boundary_from(start).unwrap_or(usize::MAX);
-    stamps::last_saves(app, session)
-        .into_iter()
-        .filter(|(mi, _)| (start..end).contains(mi))
-        .filter_map(|at| stamps::saved_at(&t.messages, at))
-        .filter(|(id, _)| session.len() <= MAX_ID_BYTES && id.len() <= MAX_ID_BYTES)
-        .map(|(id, file)| action(app, p, session, id, file))
-        .collect()
+    stamps::with_saved_workbook(app, session, |active, saves| {
+        saves
+            .iter()
+            .filter(|(mi, _)| (start..end).contains(mi))
+            .filter_map(|&at| stamps::saved_at(&t.messages, at))
+            .find(|(_, file)| file == active)
+    })
+    .flatten()
+    .filter(|(id, _)| session.len() <= MAX_ID_BYTES && id.len() <= MAX_ID_BYTES)
+    .into_iter()
+    .map(|(id, file)| action(app, p, session, id, file))
+    .collect()
 }
 
 fn action(app: &App, p: &Pal, session: &str, id: String, file: String) -> El {

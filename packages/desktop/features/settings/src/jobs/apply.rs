@@ -92,15 +92,17 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
             st.apply_loaded(plugins, skills, sources, lsps);
         }
-        SettingsReply::ProjectLocationChecked { dir, missing, entries } => {
+        SettingsReply::ProjectLocationChecked { dir, missing, issues, entries } => {
             let st = &host.settings_pages().project;
             if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
                 return;
             }
-            host.settings_pages_mut().project.access.step(access::Event::Loaded(entries));
+            tx.instant();
+            let st = &mut host.settings_pages_mut().project;
+            st.workbook_issues = issues;
+            st.access.step(access::Event::Loaded(entries));
             if let Some(missing) = missing {
-                tx.instant();
-                host.settings_pages_mut().project.missing = missing;
+                st.missing = missing;
             }
         }
         SettingsReply::AllowedSynced { dir, result } => allowed::synced(host, &dir, result, tx),

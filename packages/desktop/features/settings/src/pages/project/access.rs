@@ -90,7 +90,7 @@ pub enum Access {
     #[default]
     Loading,
     Ready(Vec<Entry>),
-    ConfirmRemoval { items: Vec<Entry>, index: usize },
+    ConfirmRemoval { items: Vec<Entry>, index: usize, before: Arc<ProjectSelection> },
     Saving(Vec<Entry>),
     Unavailable,
 }
@@ -127,7 +127,10 @@ impl Access {
             }
             Event::Toggle { index, selection } => (index, selection, false),
             Event::ConfirmRemoval(selection) => {
-                let Self::ConfirmRemoval { items, index } = self else { return Effect::None };
+                let Self::ConfirmRemoval { items, index, before } = self else { return Effect::None };
+                if *before != selection || workbook::blocked(&selection, &items[*index].name, items[*index].folder) {
+                    return Effect::None;
+                }
                 let index = *index;
                 *self = Self::Ready(std::mem::take(items));
                 (index, selection, true)
@@ -158,17 +161,15 @@ impl Access {
 
         let Self::Ready(items) = self else { return Effect::None };
         let Some(item) = items.get(index) else { return Effect::None };
+        let names = if item.folder { &selection.folders } else { &selection.files };
+        if !removing && names.contains(&item.name) {
+            *self = Self::ConfirmRemoval { items: std::mem::take(items), index, before: selection };
+            return Effect::None;
+        }
         let selected = Arc::make_mut(&mut selection);
         let names = if item.folder { &mut selected.folders } else { &mut selected.files };
-        if names.contains(&item.name) {
-            if !removing {
-                *self = Self::ConfirmRemoval { items: std::mem::take(items), index };
-                return Effect::None;
-            }
+        if removing {
             names.retain(|name| name != &item.name);
-        } else if removing {
-            // The grant may already have disappeared while confirmation was open.
-            return Effect::None;
         } else {
             names.push(item.name.clone());
         }
@@ -201,7 +202,10 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     let state = &settings.access;
     let items = match state {
         Access::Loading => return body.child(text("Loading…").font(COPY).color(p.muted)),
-        Access::Unavailable => return body.child(text("Could not load file access.").font(COPY).color(p.danger)),
+        Access::Unavailable => {
+            return body.child(text("Could not load file access.").font(COPY).color(p.danger))
+                .children(project_meta(&project.id).selection.map(|selection| workbook::view(s, p, &selection)));
+        }
         Access::Ready(items) | Access::ConfirmRemoval { items, .. } | Access::Saving(items) => items,
     };
     let Some(selection) = project_meta(&project.id).selection else {
@@ -254,15 +258,21 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
                 })),
         );
     }
-    if let Access::ConfirmRemoval { items, index } = state {
+    if let Access::ConfirmRemoval { items, index, before } = state {
         if s.can_write() && let Some(item) = items.get(*index) {
             let cancel = button("Cancel", ButtonVariant::Ghost)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, false, tx))
                 .build(&kit(p));
             let confirm = button("Remove access", ButtonVariant::Danger)
+                .disabled(*before != selection || workbook::blocked(&selection, &item.name, item.folder))
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
                 .build(&kit(p));
-            let message = format!("Chats go on, but can no longer open {}. Text they have already read stays in the chat.", item.name);
+            let message = if *before != selection {
+                "File access changed. Cancel and review the current settings.".to_owned()
+            } else {
+                let warning = workbook::warning(&selection, &item.name, item.folder);
+                format!("Chats go on, but can no longer open {}. Text they have already read stays in the chat.{warning}", item.name)
+            };
             body = body.child(text(message).font(COPY).color(p.muted).wrap())
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }
