@@ -2593,8 +2593,22 @@ const misreadAt = (index: number) => `B${index + 30}`
 
 calc("Calc: calculates scenarios of formulas that the engine reads differently from Excel", () =>
   Effect.gen(function* () {
+    // Single-cell array formulas evaluate each element of a range passed to a scalar operation.
+    // Leave ordinary range arguments and B135–B136's implicit intersection in scalar mode.
+    // https://learn.microsoft.com/en-us/office/vba/excel/concepts/cells-and-ranges/range-formula-vs-formula2
+    // https://support.microsoft.com/en-us/excel/guidelines-and-examples-of-array-formulas
+    // Array inputs are range arithmetic (88), IF tests (98–103), VLOOKUP keys (107, 110),
+    // multiplication and ROUND (123, 124), and concatenation or TRIM before lookup (127, 128, 130).
+    const arrays = new Set([88, 98, 99, 100, 101, 102, 103, 107, 110, 123, 124, 127, 128, 130])
+    const rows = misread.map(([text, saved], i) => {
+      const cell = misreadAt(i)
+      // Store future function names as in MS-XLSX §2.2.2 and XlsxWriter's future function list (XMATCH).
+      const encoded = text.replace(/(?<![.\w])(XLOOKUP|XMATCH|SORTBY|IFNA)\(/g, "_xlfn.$1(")
+      const xml = value(cell, encoded, saved!)
+      return row(i + 30, arrays.has(i + 30) ? xml.replace("<f>", `<f t="array" ref="${cell}">`) : xml)
+    })
     const result = yield* recalculate(
-      [["Data", tables + misread.map(([text, saved], i) => row(i + 30, value(misreadAt(i), text, saved!))).join("")]],
+      [["Data", tables + rows.join("")]],
       [[["Data!B20", 25]], [["Data!B20", 5]], [["Data!C20", "c*"]], [["Data!C20", "?a*"]]],
       misread.map((_, i) => `Data!${misreadAt(i)}`),
       definitions,
@@ -2867,18 +2881,35 @@ office("looks up a list of places in tables as large as those of a model", () =>
   }),
 )
 
-calc("Calc: refuses what it cannot do and says why", () =>
+calc("Calc: returns newly populated cells in sparse ranges and keeps text literal", () =>
   Effect.gen(function* () {
-    const refused = (change: readonly [string, string | number | boolean], output = "Model!B1", sheets = debtModel) =>
-      recalculate(sheets, [[change]], [output]).pipe(
+    const result = yield* recalculate(
+      debtModel,
+      [[["Inputs!B9", 1]], [["Inputs!B1", "=2*3"]]],
+      ["Inputs!B1:B9", "Model!Z1:Z9", "Inputs!C9"],
+    )
+    expect(result.outputs.map((item: { cell: string }) => item.cell)).toEqual([
+      "Inputs!B1",
+      "Inputs!B2",
+      "Inputs!B3",
+      "Inputs!B4",
+      "Inputs!C9",
+    ])
+    const unchanged = { "Inputs!B2": 0.4, "Inputs!B3": 0.1, "Inputs!B4": 2, "Inputs!C9": "" }
+    expect(result.scenarios[0].results).toEqual({ ...unchanged, "Inputs!B1": 1000, "Inputs!B9": 1 })
+    expect(result.scenarios[1].results).toEqual({ ...unchanged, "Inputs!B1": "=2*3" })
+  }),
+)
+
+calc("Calc: rejects invalid cell addresses", () =>
+  Effect.gen(function* () {
+    const refused = (cell: string) =>
+      recalculate(debtModel, [[[cell, 1]]], ["Model!B1"]).pipe(
         Effect.flip,
         Effect.map((error) => String(error.message)),
       )
-    expect(yield* refused(["Inputs!B9", 1])).toContain("Inputs!B9 is empty")
-    expect(yield* refused(["Input!B1", 1])).toContain('No sheet "Input"')
-    expect(yield* refused(["B1", 1])).toContain("Sheet!A1")
-    expect(yield* refused(["Inputs!B1", "=2*3"])).toContain("Inputs!B1 holds a number")
-    expect(yield* refused(["Inputs!B1", 1], "Model!Z1:Z9")).toContain("Model!Z1:Z9 is empty")
+    expect(yield* refused("Input!B1")).toContain('No sheet "Input"')
+    expect(yield* refused("B1")).toContain("Sheet!A1")
   }),
 )
 

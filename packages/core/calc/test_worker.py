@@ -156,9 +156,11 @@ class Worker(unittest.TestCase):
         book = workbook("A1*2", extra=extra)
         outputs = ["Forecast!C6:G6", "Forecast!C7:C8"]
         shrink = [["Forecast!B6", 30]]
-        base, changed, restored = self.run_calc(book, outputs, followups=[
-            (outputs, shrink), (outputs, [["Forecast!B6", 10]])])
-        for response, expected in [(base, 90), (changed, 40), (restored, 90)]:
+        base, changed, restored, grown = self.run_calc(book, outputs, followups=[
+            (outputs, shrink), (outputs, [["Forecast!B6", 10]]), (outputs + ["Forecast!C9"], [["Forecast!B6", 0]])])
+        # Four rows now qualify. Calc can still constrain the spill to the three saved cells.
+        self.assertIn("omit values", str(grown["warnings"]))
+        for response, expected in [(base, 90), (changed, 40), (restored, 90), (grown, 100)]:
             cells = {item["cell"]: item for item in response["outputs"]}
             self.assertEqual(cells["Forecast!G6"]["value"], expected)
             self.assertEqual(cells["Forecast!F6"]["value"], 20)
@@ -173,6 +175,13 @@ class Worker(unittest.TestCase):
         scenario = self.run_calc(book, outputs, scenarios=[shrink])["scenarios"][0]
         self.assertEqual(scenario["results"]["Forecast!G6"], 40)
         self.assertCountEqual(scenario["unverified"], ["Forecast!" + key for key in ("C6", "C7", "C8", "D6", "E6")])
+
+    def test_empty_range_can_be_populated_by_one_scenario(self):
+        result = self.run_calc(workbook("A1*2"), ["Forecast!Z1:Z1048576"],
+                               scenarios=[[["Forecast!Z1000000", 7]], [["Forecast!A1", 5]]])
+        self.assertEqual(result["outputs"], [])
+        self.assertEqual(result["scenarios"][0]["results"], {"Forecast!Z1000000": 7})
+        self.assertEqual(result["scenarios"][1]["results"], {})
 
     def test_iteration_and_isolated_scenarios(self):
         # A4 = 2 + A4/A1. At 0.5 the iteration diverges, at 3 it converges to 3.

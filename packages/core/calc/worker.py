@@ -151,14 +151,10 @@ def cells(doc, reference, edit=False):
         return
     # Ask Calc for populated areas before expanding potentially whole-sheet references.
     selection = sheet.getCellRangeByPosition(x, y, end_x, end_y)
-    found = False
     for block in selection.queryContentCells(1 | 2 | 4 | 16).getRangeAddresses():
         for row in range(block.StartRow, block.EndRow + 1):
             for col in range(block.StartColumn, block.EndColumn + 1):
-                found = True
                 yield address(name, col, row), sheet.getCellByPosition(col, row)
-    if not found:
-        raise Refused(f"{reference} is empty in this workbook.")
 
 
 def value(doc, cell):
@@ -190,8 +186,7 @@ def inspect(path):
         if any(n.startswith(("xl/externallinks/", "xl/querytables/", "xl/macrosheets/")) for n in names):
             raise Refused("External data or Excel macro sheets prevent a reliable recalculation.")
         warnings = []
-        if "xl/vbaproject.bin" in names:
-            warnings.append("Macros were disabled. Results that depend on them cannot be verified.")
+        vba = "xl/vbaproject.bin" in names
         if "xl/connections.xml" in names:
             connections = ET.fromstring(package.read("xl/connections.xml"))
             for connection in connections:
@@ -264,7 +259,7 @@ def inspect(path):
         for note, ranges in risks.items():
             if ranges and note not in warnings:
                 warnings.append(note)
-        return formulas, settings, warnings, booleans, risks
+        return formulas, settings, warnings, booleans, risks, vba
 
 
 NO_SAVED = "No comparable baseline result."
@@ -393,7 +388,7 @@ def unverified(doc, risks):
     return affected
 
 
-def read(doc, references, original, booleans, risks):
+def read(doc, references, original, booleans, risks, ran):
     outputs = {}
     affected = unverified(doc, risks) if references else []
     for ref in references:
@@ -402,7 +397,7 @@ def read(doc, references, original, booleans, risks):
             current = None if problem else value(doc, cell)
             formula = cell.Type.value == "FORMULA" and key not in booleans
             saved, calculated, note = original.get(
-                key, (None, None, NO_SAVED) if formula else (current, current, None))
+                key, (None, None, NO_SAVED) if formula or ran else (current, current, None))
             if note == EMPTY_TABLE and current == "":
                 problem, current = EMPTY_TABLE, None
             item = outputs[key] = dict(cell=key, saved=saved, calculated=calculated, value=current)
@@ -418,7 +413,40 @@ def read(doc, references, original, booleans, risks):
     return list(outputs.values())
 
 
-def run(desktop, path, request, session, formulas, settings, warnings, booleans, risks):
+def modules(doc):
+    # Imported module names only. Neither inspect VBA source nor browse application libraries.
+    try:
+        libraries = doc.BasicLibraries
+        project = libraries.ProjectName
+        if project.isidentifier() and libraries.hasByName(project) and not libraries.isLibraryLink(project):
+            libraries.loadLibrary(project)
+            return list(libraries.getByName(project).ElementNames)
+    except Exception:
+        pass  # An unavailable VBA project must not prevent ordinary modelling.
+    return []
+
+
+def invoke(doc, name, settings):
+    # NEVER_EXECUTE prevents autoruns but does not prevent explicit calls. Core sends a
+    # routine only for the exact approved bytes. Build the document-local URI here.
+    module, _, procedure = name.partition(".")
+    if not module.isidentifier() or not procedure.isidentifier() or module not in modules(doc):
+        return dict(name=name, status="unavailable")
+    project = doc.BasicLibraries.ProjectName
+    try:
+        script = doc.getScriptProvider().getScript(
+            f"vnd.sun.star.script:{project}.{module}.{procedure}?language=Basic&location=document")
+        value = script.invoke((), (), ())[0]
+        result = dict(name=name, status="returned")
+        if isinstance(value, (bool, int, str)) or isinstance(value, float) and math.isfinite(value):
+            result["returnValue"] = value
+    except Exception:
+        result = dict(name=name, status="failed")
+    calculate(doc, settings)
+    return result
+
+
+def run(desktop, path, request, session, formulas, settings, warnings, booleans, risks, vba):
     progress(request, "Opening workbook")
     with opened(desktop, path, settings) as doc:
         if list(doc.Sheets.ElementNames) != list(formulas):
@@ -434,6 +462,8 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans,
             warnings.append("Some recalculated values differ from the saved baseline. Affected results are unverified.")
         result = dict(engine="LibreOffice Calc", sheets=list(formulas), iteration=iteration, **report,
                       changes=[], scenarios=[], reused=False)
+        if vba:
+            result["macroModules"] = modules(doc)
         effective = {}
         while True:
             if session and request["scenarios"]:
@@ -444,11 +474,28 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans,
                     original.setdefault(edit["cell"], (edit["from"], edit["from"], None))
                     effective.setdefault(edit["cell"], edit)["to"] = edit["to"]
                 result["changes"] = list(effective.values())
+                if "macro" in result:
+                    result["macro"] = dict(name=result["macro"]["name"], status="stale")
+            routine = request.get("macro") if vba else None
+            if routine and not request["scenarios"]:
+                progress(request, f"Running {routine}")
+                result["macro"] = invoke(doc, routine, settings)
             # Refresh only after a calculation. A later edit may fix an error.
-            if request["changes"] or not result["reused"]:
+            if request["changes"] or routine or not result["reused"]:
                 issue = errors(doc)
-                result["warnings"] = warnings + [issue] if issue else warnings
-            result["outputs"] = read(doc, request["outputs"], original, booleans, risks)
+                result["warnings"] = warnings + ([issue] if issue else [])
+                if vba:
+                    macro = result.get("macro")
+                    if routine and request["scenarios"]:
+                        note = "Only scenarios request a macro. Check each status before relying on results."
+                    elif not macro:
+                        note = "Macros were disabled. A solver must run again after reopening to restore its results."
+                    elif macro["status"] == "stale":
+                        note = "Assumptions changed since the last macro call. Run the required routine again."
+                    else:
+                        note = f"Macro {macro['name']} {macro['status']}."
+                    result["warnings"].insert(0, note + " Macro-dependent values may be stale and are unverified.")
+            result["outputs"] = read(doc, request["outputs"], original, booleans, risks, "macro" in result)
             if not session:
                 break
             respond(result)
@@ -461,24 +508,29 @@ def run(desktop, path, request, session, formulas, settings, warnings, booleans,
     scenarios = result["scenarios"]
     for index, changeset in enumerate(request["scenarios"], 1):
         progress(request, f"Calculating scenario {index} of {len(request['scenarios'])}")
-        with opened(desktop, path, settings) as doc:
+        # A routine may save its document. Reopening that file would carry the
+        # previous scenario's edits into the next one.
+        with contextlib.ExitStack() as case:
+            source = path
+            if routine:
+                folder = case.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
+                source = shutil.copyfile(path, Path(folder) / path.name)
+            doc = case.enter_context(opened(desktop, source, settings))
             calculate(doc, settings)
             edits = apply(doc, changeset, settings, booleans)
             scenario = dict(changes=edits, results={})
+            if routine:
+                scenario["macro"] = invoke(doc, routine, settings)
             if issue := errors(doc):
                 scenario["problem"] = issue
-            for item in result["outputs"]:
+            # A scenario can populate cells that were blank in the original range.
+            for item in read(doc, request["outputs"], original, booleans, risks, bool(routine)):
                 key = item["cell"]
-                cell = next(cells(doc, key))[1]
-                problem = error_at(key, cell)
-                current = None if problem else value(doc, cell)
-                if item.get("problem") == EMPTY_TABLE and current == "":
-                    problem, current = EMPTY_TABLE, None
-                scenario["results"][key] = current
+                scenario["results"][key] = item["value"]
                 if "unverified" in item:
                     scenario.setdefault("unverified", []).append(key)
-                if problem:
-                    scenario.setdefault("errors", {})[key] = problem
+                if "problem" in item:
+                    scenario.setdefault("errors", {})[key] = item["problem"]
             scenarios.append(scenario)
     return result
 

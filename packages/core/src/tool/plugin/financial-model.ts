@@ -7,14 +7,17 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { comparablePathKey } from "@opencode/util/path"
 import { Project } from "@opencode/schema/project"
 import type { Tool } from "@opencode/schema/tool"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Option, Schema, Stream } from "effect"
+import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { SessionEvent } from "../../session/event.js"
+import { SessionStore } from "../../session/store.js"
 import { Database } from "../../database/database.js"
 import { Calc } from "../../diligence/calc.js"
 import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
 import { KeyedMutex } from "../../effect/keyed-mutex.js"
+import { Form } from "../../form.js"
 import { KV } from "../../kv.js"
 import { Permission } from "../../permission.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -36,6 +39,7 @@ const RecalculateInput = Schema.Struct({
   source: Schema.NonEmptyString,
   action: Schema.optional(Schema.Literals(["open", "read", "set", "reset", "close"])),
   outputs: Schema.optional(Schema.Array(Cell)),
+  macro: Schema.optional(Schema.String.check(Schema.isPattern(/^[\p{L}_][\p{L}\p{N}_]*\.[\p{L}_][\p{L}\p{N}_]*$/u))),
   continuation: Schema.optional(Schema.NonEmptyString),
   changes: Schema.optional(Changes),
   scenarios: Schema.optional(Schema.Array(Changes)),
@@ -45,6 +49,12 @@ const State = Schema.Struct({
   revision: Schema.String,
   digest: Schema.String,
   changes: Schema.Array(Change),
+})
+const Consent = Schema.Struct({
+  source: Schema.String,
+  revision: Schema.String,
+  digest: Schema.String,
+  allow: Schema.Boolean,
 })
 const modelLock = KeyedMutex.makeUnsafe<string>()
 const pairs = (changes: readonly (typeof Change.Type)[]) => changes.map((c) => [c.cell, c.value] as const)
@@ -115,6 +125,8 @@ export const Plugin = {
     if (!Diligence.desktop) return
     const db = (yield* Database.Service).db
     const permission = yield* Permission.Service
+    const forms = yield* Form.Service
+    const sessions = Option.getOrThrow(yield* Effect.serviceOption(SessionStore.Service))
     const kv = yield* KV.Service
     const manager = yield* Calc.make
     const results = new Map<string, { owner: string; digest: string; content: string }>()
@@ -136,6 +148,59 @@ export const Plugin = {
         return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling a file." })
       yield* permission.assert({ action, resources: [source ?? "inline"], ...Permission.invocation(call) })
       return scope
+    })
+    // An ordinary permission can be auto-accepted. This decision can only come from
+    // the answer to this host-created form, never from a tool argument or chat text.
+    const consent = Effect.fnUntraced(function* (
+      call: Tool.Context,
+      scope: Diligence.Scope,
+      key: string,
+      source: string,
+      routine: string,
+      digest: string,
+    ) {
+      const session = yield* sessions.get(call.sessionID)
+      if (!session || session.parentID || call.agent !== Agent.defaultID || (yield* Permission.Unattended))
+        return "Only the lead in an attended conversation can request workbook macros."
+      yield* permission.assertNotDenied({
+        ...Permission.invocation(call),
+        action: "workbook_macro",
+        resources: [source],
+      })
+      const declined = "Workbook macros were declined for this conversation."
+      const saved = yield* kv.get(key)
+      if (Schema.is(Consent)(saved) && saved.digest === digest && saved.revision === scope.revision)
+        return saved.allow ? undefined : declined
+      const reply = yield* forms.ask({
+        sessionID: call.sessionID,
+        title: "Allow workbook macros?",
+        metadata: { kind: "workbook-macros", tool: { messageID: call.messageID, id: call.id } },
+        fields: [
+          {
+            key: "macros",
+            type: "string",
+            required: true,
+            custom: false,
+            description: `Macros run code on your computer. A private copy does not sandbox the code. Only allow a workbook you trust. Run ${routine} in ${JSON.stringify(source)}? Your choice applies to macros in this version of the workbook for this conversation.`,
+            options: [
+              { value: "deny", label: "Keep disabled" },
+              { value: "allow", label: "Allow workbook macros" },
+            ],
+          },
+        ],
+      })
+      if (reply.status !== "answered") return "Workbook macros were not approved."
+      const allow = reply.answer.macros === "allow"
+      yield* db.transaction(
+        () =>
+          Effect.gen(function* () {
+            if ((yield* Diligence.check(db, call.sessionID)).revision !== scope.revision)
+              return yield* new ToolFailure({ message: "File access changed. No macro decision was retained." })
+            yield* kv.set(key, { source, revision: scope.revision, digest, allow })
+          }),
+        { behavior: "immediate" },
+      )
+      return allow ? undefined : declined
     })
     yield* ctx.tool
       .transform((editor) => {
@@ -187,10 +252,11 @@ export const Plugin = {
           options: { codemode: false },
           input: RecalculateInput,
           description: [
-            "Work on private copies of selected Excel models with local LibreOffice Calc. The original is never modified.",
+            "Work on private copies of selected Excel models with local LibreOffice Calc.",
             "source is a selected relative .xlsx, .xlsm, .xltx or .xltm. Open or read with outputs like Sheet!A1 or Sheet!A1:C5 to see values and formulas. Omit outputs for a workbook overview.",
             "Use set with changes to recalculate typed assumptions. Use fractions for percentages and Excel serials for dates. Changes persist separately for each workbook in this conversation. Literal text stays text. Disclose replaced formulas. For multi-cell arrays supply the entire array. Reset or close discards only this workbook’s changes.",
             "For independent comparisons pass scenarios instead of changes. Each starts from the unchanged source and leaves the working copy alone. If the response contains a fragment, pass only source and the next token as continuation until complete. Join the fragments in order to read one JSON result.",
+            "Macros are off by default. Only when needed, Analyze can request one embedded no-argument macro as Module.Procedure after edits or once per scenario. The app asks the user to trust this workbook version. Never infer approval. Check macroModules and ask the user for an unknown entry point. Disclose skipped or failed calls. Independently check results even when a routine returns.",
             "Check the baseline and model checks. Independently verify outputs marked unverified, including spill-dependent totals. Investigate warnings, saved differences and errors before drawing conclusions. Disclose material issues and uncertainty. A returned number alone does not verify the result. Never treat a failed output as zero. Report assumptions and identify Calc as the engine.",
           ].join(" "),
           execute: (args, call) =>
@@ -210,6 +276,31 @@ export const Plugin = {
               const session = "calc.session." + call.sessionID
               const identity = comparablePathKey(path.resolve(scope.root, source))
               const key = session + ":" + identity
+              // Same selection and conversation cleanup as edits. Closing or resetting
+              // edits must never let a caller retry a decision the user declined.
+              const consentKey = session + ":macros:" + identity
+              const calculate = Effect.fnUntraced(function* (request: Calc.Request) {
+                const file = yield* call.tool.call("read", { path: source }).pipe(
+                  Effect.provideService(Documents.Recalculation, {
+                    ...request,
+                    checkSource: Effect.fnUntraced(function* (digest: string) {
+                      const saved = yield* kv.get(consentKey)
+                      const choice = Schema.is(Consent)(saved) ? saved : undefined
+                      if (choice && choice.digest !== digest) yield* kv.remove(consentKey)
+                      if (
+                        request.macro &&
+                        (!choice?.allow ||
+                          choice.digest !== digest ||
+                          choice.revision !== (yield* Diligence.check(db, call.sessionID)).revision)
+                      )
+                        return yield* new ToolFailure({
+                          message: "Workbook access or content changed. The macro did not run.",
+                        })
+                    }),
+                  }),
+                )
+                return yield* text(file.output).pipe(Effect.flatMap((response) => recalculated(response.content)))
+              })
               const owner = JSON.stringify([key, scope.revision])
               if (args.continuation) {
                 const [id, cursor] = args.continuation.split(":")
@@ -225,23 +316,21 @@ export const Plugin = {
                   return yield* new ToolFailure({
                     message: "This calculation page is unavailable. Read the workbook again.",
                   })
-                if (action !== "read" || batch || args.outputs)
+                if (action !== "read" || batch || args.outputs || args.macro)
                   return yield* new ToolFailure({ message: "Pass only source and continuation to read the next page." })
                 // The normal nested read still authorizes the source and checks its digest.
-                const file = yield* call.tool.call("read", { path: source }).pipe(
-                  Effect.provideService(Documents.Recalculation, {
-                    scenarios: [],
-                    outputs: [],
-                    changes: [],
-                    expected: snapshot.digest,
-                    verifyOnly: true,
-                  }),
-                )
-                yield* text(file.output).pipe(Effect.flatMap((response) => recalculated(response.content)))
+                yield* calculate({
+                  scenarios: [],
+                  outputs: [],
+                  changes: [],
+                  expected: snapshot.digest,
+                  verifyOnly: true,
+                })
                 yield* Documents.keep(id)
                 return { content: page(snapshot.content, id, offset) }
               }
               if (action === "close") {
+                if (args.macro) return yield* new ToolFailure({ message: "Closing a workbook cannot run a macro." })
                 yield* manager.close(session, identity)
                 yield* kv.remove(key)
                 return { content: JSON.stringify({ closed: true, notice: "Working copy discarded." }) }
@@ -252,33 +341,53 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: "File access changed. Reset the working copy before continuing.",
                 })
-              const file = yield* call.tool.call("read", { path: source }).pipe(
-                Effect.provideService(Documents.Recalculation, {
-                  scenarios: args.scenarios?.map(pairs) ?? [],
-                  outputs: args.outputs ?? [],
-                  changes: pairs(args.changes ?? []),
-                  progress: call.progress,
-                  expected: current?.digest,
-                  live: batch
-                    ? undefined
-                    : {
-                        manager,
-                        id: session,
-                        replay: pairs(current?.changes ?? []),
-                        source: identity,
-                        project: scope.projectId,
-                        revision: scope.revision,
-                        reset: action === "reset",
-                      },
-                }),
-              )
-              const result = yield* text(file.output).pipe(Effect.flatMap((page) => recalculated(page.content)))
+              const request: Calc.Request = {
+                scenarios: args.scenarios?.map(pairs) ?? [],
+                outputs: args.outputs ?? [],
+                changes: pairs(args.changes ?? []),
+                progress: call.progress,
+                expected: current?.digest,
+                live: batch
+                  ? undefined
+                  : {
+                      manager,
+                      id: session,
+                      replay: pairs(current?.changes ?? []),
+                      source: identity,
+                      project: scope.projectId,
+                      revision: scope.revision,
+                      reset: action === "reset",
+                    },
+              }
+              // Discover the imported project with autoruns disabled. Re-read through
+              // normal file authorization after any wait, pinned to exactly those bytes.
+              const probe = args.macro
+                ? yield* calculate({ ...request, outputs: [], changes: [], scenarios: [] })
+                : undefined
+              const skipped =
+                args.macro && probe
+                  ? Array.isArray(probe.macroModules) && probe.macroModules.includes(args.macro.split(".")[0]!)
+                    ? yield* consent(call, scope, consentKey, source, args.macro, probe.digest)
+                    : "Calc could not find the requested VBA module in this workbook."
+                  : undefined
+              const result = yield* calculate({
+                ...request,
+                expected: probe?.digest ?? request.expected,
+                macro: skipped ? undefined : args.macro,
+              })
+              const { warnings, ...details } = result
+              const notes = Array.isArray(warnings) ? [...warnings] : []
+              if (skipped) notes.unshift(`${args.macro} did not run. ${skipped}`)
+              const metadata =
+                result.macroModules || skipped
+                  ? { warning: { summary: "Macro-dependent values unverified", details: notes } }
+                  : undefined
               const content = JSON.stringify({
-                warnings: result.warnings,
-                ...result,
+                warnings: notes,
+                ...details,
                 digest: undefined,
                 source,
-                notice: "Calculated locally by LibreOffice Calc. The original file was not changed.",
+                notice: "Calculated locally by LibreOffice Calc on a private copy.",
               })
               // Keep only typed edits. A cold worker replays them against the same authorized source.
               // Commit after the worker and read permissions have both succeeded.
@@ -295,7 +404,7 @@ export const Plugin = {
                 )
               }
               if (action === "reset") yield* kv.remove(key)
-              if (Buffer.byteLength(content) <= ToolOutput.MAX_BYTES) return { content }
+              if (Buffer.byteLength(content) <= ToolOutput.MAX_BYTES) return { content, metadata }
               const id = crypto.randomUUID()
               results.set(id, { owner, digest: result.digest, content })
               yield* Documents.keep(id, {
@@ -304,7 +413,7 @@ export const Plugin = {
                   results.delete(id)
                 }),
               })
-              return { content: page(content, id) }
+              return { content: page(content, id), metadata }
             }).pipe(
               Effect.onError(() => manager.close("calc.session." + call.sessionID)),
               modelLock.withLock(call.sessionID),

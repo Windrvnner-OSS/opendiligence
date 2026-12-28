@@ -23,6 +23,7 @@ import { Provider } from "@opencode/schema/provider"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { AbsolutePath } from "@opencode/core/schema"
 import { PermissionSaved } from "@opencode/core/permission/saved"
+import { Form } from "@opencode/core/form"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
@@ -121,6 +122,7 @@ const it = testEffect(
       FSUtil.node,
       Global.node,
       Permission.node,
+      Form.node,
       PermissionSaved.node,
       Project.node,
       Session.node,
@@ -1646,6 +1648,116 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     yield* Effect.promise(release)
     expect((yield* select([], ["another.pdf"])).experimental?.notice).toBeUndefined()
     expect(stored()).toEqual([])
+  }),
+)
+
+it.live("only a human can enable embedded routines for this workbook version and conversation", () =>
+  Effect.gen(function* () {
+    const runtime = process.env.OPENDILIGENCE_CALC_DIR
+    if (!runtime) return
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const forms = yield* Form.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const source = "Loan.xlsm"
+    const file = path.join(location.directory, source)
+    // Only the test's own short solver. No downloaded macro workbook enters this test.
+    const tmp = (yield* tmpdirScoped()).path
+    const bytes = yield* Effect.promise(async () => {
+      const manifest = await Bun.file(path.join(runtime, "manifest.json")).json()
+      const fixture = path.join(import.meta.dir, "../fixtures/xlsx/loan.py")
+      const proc = Bun.spawn([path.join(runtime, manifest.python), "-I", "-S", "-B", fixture, runtime], {
+        cwd: tmp,
+        env: {
+          HOME: tmp,
+          TMPDIR: tmp,
+          TEMP: tmp,
+          TMP: tmp,
+          USERPROFILE: tmp,
+          SystemRoot: process.env.SystemRoot,
+          LD_LIBRARY_PATH: path.join(runtime, manifest.program),
+        },
+        stderr: "inherit",
+      })
+      expect(await proc.exited).toBe(0)
+      const book = await Bun.file(path.join(tmp, source)).bytes()
+      await Bun.write(file, book)
+      return book
+    })
+    const select = (files: string[]) => projects.update({ projectID: project.id, selection: { files, folders: [] } })
+    yield* select([source])
+    const chat = Effect.gen(function* () {
+      const lead = yield* sessions.create({ location })
+      const selected = yield* context.select(lead.id)
+      const run = (args = {}) =>
+        selected.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: lead.id,
+            call: {
+              type: "tool-call",
+              id: "calc",
+              name: "financial_model",
+              input: { source, outputs: ["Loan!B4", "Loan!D16"], ...args },
+            },
+          })
+          .pipe(
+            Effect.map((result) => {
+              const item = result.content[0]
+              if (item?.type !== "text") throw new Error("Expected Calc results")
+              expect(result.metadata?.warning).toMatchObject({ summary: "Macro-dependent values unverified" })
+              return JSON.parse(item.text)
+            }),
+          )
+      const solve = run({ macro: "Finance.SizeLoan", allowMacros: true })
+      const decide = Effect.fnUntraced(function* (macros: "allow" | "deny") {
+        const fiber = yield* solve.pipe(Effect.forkScoped)
+        const [form] = yield* forms.list({ sessionID: lead.id }).pipe(
+          Effect.filterOrFail((list) => list.length > 0 || !!fiber.pollUnsafe()),
+          Effect.retry(Schedule.spaced("10 millis")),
+        )
+        expect(form?.metadata?.kind).toBe("workbook-macros")
+        expect(form!.fields[0].description).toContain("run code on your computer")
+        expect(form!.fields[0].description).toContain(source)
+        expect(yield* forms.reply({ id: form!.id, answer: { macros: "always" } }).pipe(Effect.flip)).toBeInstanceOf(
+          Form.InvalidAnswerError,
+        )
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        yield* forms.reply({ id: form!.id, answer: { macros } })
+        return yield* Fiber.join(fiber)
+      })
+      return { run, solve, decide }
+    })
+    const lead = yield* chat
+    expect((yield* lead.run()).outputs[0].value).toBe(350)
+    const solved = yield* lead.decide("allow")
+    // Independent closed form for debt amortized over the five cash flows, including the tax shield.
+    const expected = [110, 120, 130, 140, 150].reduce(
+      (total, cash, i) => total + cash / 1.3 / (1.075 - (0.25 * 0.075) / 1.3) ** (i + 1),
+      0,
+    )
+    expect(solved.outputs[0].value).toBeCloseTo(expected, 6)
+    expect(solved.outputs[1].value).toBeCloseTo(0, 6)
+    expect(solved.warnings.join(" ")).toContain("unverified")
+    expect((yield* lead.run()).outputs[0].value).toBeCloseTo(expected, 6)
+    expect((yield* lead.run({ macro: "Finance.Missing" })).macro.status).toBe("failed")
+    const other = yield* chat
+    expect((yield* other.decide("deny")).outputs[0].value).toBe(350)
+    expect((yield* other.solve).warnings.join(" ")).toContain("declined")
+    expect((yield* lead.run()).outputs[0].value).toBe(350)
+    expect((yield* lead.solve).outputs[0].value).toBeCloseTo(expected, 6)
+    yield* select([])
+    yield* select([source])
+    expect((yield* lead.decide("deny")).outputs[0].value).toBe(350)
+    expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
+    // Only the ZIP comment changes. The same path and identical VBA still require a new choice.
+    const updated = Buffer.concat([bytes, Buffer.from("B")])
+    updated.writeUInt16LE(1, updated.length - 3)
+    yield* Effect.promise(() => Bun.write(file, updated))
+    expect((yield* lead.decide("allow")).outputs[0].value).toBeCloseTo(expected, 6)
   }),
 )
 

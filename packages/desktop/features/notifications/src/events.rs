@@ -90,7 +90,7 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
 }
 
 /// A request's kind, title and asking session (Desktop's `handleRequest`): a permission, or a
-/// form that is a question, an MCP server's elicitation or a web search provider's permission.
+/// form that is a question, an MCP server's elicitation or a request for permission.
 fn request(ty: &str, data: &Value, sid: &str) -> Option<(Kind, &'static str, String)> {
     let form = if data["form"].is_object() { &data["form"] } else { data };
     let session = form["sessionID"].as_str().or(data["sessionID"].as_str()).unwrap_or(sid).to_owned();
@@ -105,7 +105,7 @@ fn form_kind_notice(kind: &str) -> Option<(Kind, &'static str)> {
     match kind {
         "question" => Some((Kind::Question, Kind::Question.title())),
         "mcp-elicitation" => Some((Kind::Question, opencode_i18n::t!("notification.elicitation.title"))),
-        "websearch.provider" => Some((Kind::Permission, Kind::Permission.title())),
+        "websearch.provider" | "workbook-macros" => Some((Kind::Permission, Kind::Permission.title())),
         _ => None,
     }
 }

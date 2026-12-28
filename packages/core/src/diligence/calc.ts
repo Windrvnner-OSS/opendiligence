@@ -57,6 +57,8 @@ export type Request = {
   readonly outputs: ReadonlyArray<string>
   readonly changes: ReadonlyArray<Change>
   readonly expected?: string
+  readonly macro?: string
+  readonly checkSource?: (digest: string) => Effect.Effect<void, ToolFailure>
   readonly verifyOnly?: boolean
   readonly progress?: Tool.Context["progress"]
   readonly live?: {
@@ -113,6 +115,7 @@ const launch = Effect.fnUntraced(function* (proc: AppProcess.Interface, ext: str
       outputs: request.outputs,
       changes,
       scenarios: request.scenarios,
+      macro: request.macro,
       byteLength: bytes?.length,
       progress: !!request.progress,
     }
@@ -252,7 +255,8 @@ export const run = Effect.fn("Calc.run")(function* (
   request: Request,
 ) {
   const digest = Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
-  if (request.expected && request.expected !== digest)
+  if (request.checkSource) yield* request.checkSource(digest)
+  if ((request.expected || request.macro) && request.expected !== digest)
     return yield* new ToolFailure({
       message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
     })
