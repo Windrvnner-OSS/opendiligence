@@ -113,16 +113,14 @@ const layer = Layer.effect(
         const places = yield* Effect.forEach(targets, (target) =>
           typeof target === "string" ? access.locate(target) : Effect.succeed(target),
         )
-        return yield* [
-          ...new Set(
-            places.map((target) =>
-              FileAccess.key({
-                absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)),
-                environment: target.environment,
-              }),
+        const keys = yield* Effect.forEach(places, (target) =>
+          Effect.promise(() => FSUtil.resolveAsync(target.absolute)).pipe(
+            Effect.map((file) =>
+              FileAccess.key({ absolute: AbsolutePath.make(file), environment: target.environment }),
             ),
           ),
-        ]
+        )
+        return yield* [...new Set(keys)]
           .sort()
           .reduceRight((result, file) => transactionLocks.withLock(file)(result), effect)
       })

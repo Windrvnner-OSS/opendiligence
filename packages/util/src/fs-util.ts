@@ -1,5 +1,6 @@
 import path, { dirname, join, type PlatformPath } from "path"
 import { realpathSync } from "fs"
+import { realpath } from "fs/promises"
 import { lookup } from "mime-types"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
@@ -245,6 +246,15 @@ export namespace FSUtil {
       if (["ENOENT", "ENOTDIR", "EPERM", "EACCES"].includes(e?.code)) return normalizePath(resolved)
       throw e
     }
+  }
+
+  /** `resolve` without holding up the process, for paths that can be on a network drive that hangs. */
+  export async function resolveAsync(p: string): Promise<string> {
+    const resolved = path.resolve(windowsPath(p))
+    return realpath(resolved).catch((e: any) => {
+      if (["ENOENT", "ENOTDIR", "EPERM", "EACCES"].includes(e?.code)) return resolved
+      throw e
+    })
   }
 
   export function windowsPath(p: string): string {
