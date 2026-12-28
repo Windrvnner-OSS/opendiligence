@@ -14,7 +14,7 @@ Returns: `Project[]`
 Update the project canonical directory, display metadata, and workspace commands.
 
 Body:
-- `selection?: { folders: string[]; files: string[]; experimental?: { qa?: { file, sheet, create, columns }[]; web?: boolean } }` — omit qa to keep the current setting, send [] to clear or one entry to choose the active log.
+- `selection?: { folders: string[]; files: string[]; experimental?: { qa?: { file, sheet, create, columns }[]; web?: boolean } }`
 - `canonical?: string`
 - `name?: string`
 - `icon?: Project.Icon`
