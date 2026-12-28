@@ -22,7 +22,8 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from package_metadata import ARCHIVE_CHECK, PACKAGE_VERSION, package_name, service_version
+import calc
+from package_metadata import ARCHIVE_CHECK, CALC_CHECK, PACKAGE_VERSION, package_name, service_version
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -184,6 +185,12 @@ def install(package, system, work, metadata):
         check_arch(package, system)
         root = work / "installed"
         run("Windows silent setup", package, "--silent", "--dir", root, timeout=300)
+        # Exercise replacement under the same install root. The manifest
+        # rejects extra files, including anything left by a prior runtime.
+        obsolete = root / "engines/calc/program/obsolete-test-file"
+        obsolete.write_bytes(b"old version")
+        run("Windows replacement setup", package, "--silent", "--dir", root, timeout=300)
+        require(not obsolete.exists(), "Windows replacement retained obsolete Calc files")
         check_arch(root / "opencode-desktop.dll", system)
         return root / "opencode-desktop.exe", root, "x64 setup executed with --silent --dir"
 
@@ -273,6 +280,13 @@ def verify_binaries(desktop, resources, metadata):
             "Installed Office renderer does not match the service's SHA-256 pin")
     require(run("service's Calc pin", cli, "--calc-sha256") == digest(engines / "calc" / "manifest.json"),
             "Installed Calc manifest does not match the service's SHA-256 pin")
+    runtime = (engines / "calc").resolve()
+    manifest = json.loads((runtime / "manifest.json").read_text(encoding="utf-8"))
+    require(calc.manifest(runtime, digest) == manifest, "Installed Calc files or links differ from the manifest")
+    check_arch(runtime / manifest["python"], system)
+    check_arch(runtime / manifest["program"] / ("soffice" if system == "darwin" else "soffice.bin"), system)
+    with tempfile.TemporaryDirectory() as temp:
+        calc.preflight(runtime, manifest, REPO / "packages/core/calc/worker.py", Path(temp))
     workbook = office_dir / f"opencode-workbook{extension}"
     check_arch(workbook, system)
     require(run("service's workbook pin", cli, "--workbook-sha256") == digest(workbook),
@@ -599,10 +613,12 @@ def main():
             verify_icon(package, desktop, resources, work, status)
             if sys.platform == "darwin":
                 for bundle in (resources / "engines/office/OpenCode Office Engine.app",
+                               resources / "engines/calc/LibreOffice.app",
                                resources / "engines/browser/OpenCode Browser Engine.app", resources.parent.parent):
                     run(f"installed {bundle.name} signature", "/usr/bin/codesign", "--verify", "--deep", "--strict", bundle)
-                status["checks"].append("Extracted app, Office and browser bundles passed deep strict signature verification")
+                status["checks"].append("Extracted app, Office, Calc and browser bundles passed deep strict signature verification")
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
+            status["checks"].append(CALC_CHECK)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
             if sys.platform == "darwin":
                 check = invoke("backend integrity check", "/usr/bin/codesign", "--verify", cli)

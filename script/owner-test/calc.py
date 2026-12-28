@@ -45,10 +45,17 @@ def windows(archive, work, dest):
     subprocess.run(["msiexec.exe", "/a", archive, "/qn", f"TARGETDIR={image}"], check=True)
     binary, = image.rglob("program/soffice.bin")
     # Ignore the administrative MSI itself and files intended for Windows system directories.
-    for name in ("program", "share", "presets", "LICENSE", "LICENSE.html", "NOTICE", "CREDITS.fodt"):
+    for name in ("program", "share", "presets", "license.txt", "LICENSE.html", "NOTICE", "CREDITS.fodt"):
         src = binary.parent.parent / name
         if src.exists():
             shutil.move(src, dest / name)
+    # Keep the locale/format registry, filters and English UI. Omit optional
+    # dictionaries, Wiki Publisher, NLP Solver and other UI translations to
+    # fit the Windows installer's 2 GiB, 32,768-header limit.
+    shutil.rmtree(dest / "share/extensions")
+    for locale in (dest / "program/resource").iterdir():
+        if locale.is_dir() and locale.name.split("_")[0] != "en":
+            shutil.rmtree(locale)
     # Windows Installer maps both ARM64 and x64 VC libraries to System64. Use
     # the unique x64 cabinet IDs, not a machine-wide runtime or a possibly
     # overwritten DLL from the administrative image. The runner includes 7-Zip.
