@@ -13,6 +13,7 @@ import { Environment } from "../environment/index.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
+import { Calc } from "./calc.js"
 import { DealSearch } from "./search.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 import { PageReader } from "./page-reader.js"
@@ -55,22 +56,14 @@ export const WorkbookNumbers = Context.Reference<"display" | "full">("@opencode/
 export const WholeText = Context.Reference<boolean>("@opencode/Documents/WholeText", { defaultValue: () => false })
 const wholeLimit = 16 * 1024 * 1024
 
-// Changed inputs for the recalculation tool's nested read, as `[scenarios, outputs]`: the `[cell, value]` pairs of each
-// scenario, and the cells or ranges to report. The read then returns the engine's answer instead of the text.
-export const Recalculation = Context.Reference<
-  | readonly [
-      scenarios: ReadonlyArray<ReadonlyArray<readonly [cell: string, value: string | number | boolean]>>,
-      outputs: ReadonlyArray<string>,
-    ]
-  | undefined
->("@opencode/Documents/Recalculation", { defaultValue: () => undefined })
+// The normal read tool owns selection and file access. Only the workbook tool requests a calculation.
+export const Recalculation = Context.Reference<Calc.Request | undefined>("@opencode/Documents/Recalculation", {
+  defaultValue: () => undefined,
+})
 
 const Row = Schema.Tuple([Schema.String, Schema.String])
 const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String), Schema.Boolean])),
-)
-const decodeRefusal = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ refused: Schema.optional(Schema.String) })),
 )
 type Row = typeof Row.Type
 type Numbers = "display" | "full"
@@ -108,7 +101,7 @@ const engines = Semaphore.makeUnsafe(4)
 const office = Effect.fn("Documents.office")(function* (
   proc: AppProcess.Interface,
   // An older engine rejects a new command instead of silently supplying something else. No filenames or shell commands.
-  mode: "--extract" | "--extract-values" | "--recalculate",
+  mode: "--extract" | "--extract-values",
   ext: string,
   bytes: Uint8Array,
 ) {
@@ -117,8 +110,7 @@ const office = Effect.fn("Documents.office")(function* (
   const result = yield* proc
     .run(ChildProcess.make(bin, [mode, ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
       stdin: bytes,
-      // Each scenario calculates the workbook again.
-      timeout: mode === "--recalculate" ? "5 minutes" : "80 seconds",
+      timeout: "80 seconds",
       maxOutputBytes: 16 * 1024 * 1024,
       maxErrorBytes: 0,
     })
@@ -126,10 +118,7 @@ const office = Effect.fn("Documents.office")(function* (
       Effect.mapError(
         () =>
           new ToolFailure({
-            message:
-              mode === "--recalculate"
-                ? "The recalculation did not start or took over 5 minutes. Retry with fewer scenarios."
-                : "Office extraction failed to start or timed out. Retry or update Rune.",
+            message: "Office extraction failed to start or timed out. Retry or update Rune.",
           }),
       ),
     )
@@ -138,11 +127,7 @@ const office = Effect.fn("Documents.office")(function* (
   if (result.stdoutTruncated) return yield* new ToolFailure({ message: "Office output exceeded the 16 MiB limit." })
   if (result.exitCode) {
     // Password-protected OOXML files are commonly wrapped in an older Office container.
-    if (
-      mode !== "--recalculate" &&
-      ext !== ".xls" &&
-      Buffer.from(bytes.subarray(0, 8)).toString("hex") === "d0cf11e0a1b11ae1"
-    )
+    if (ext !== ".xls" && Buffer.from(bytes.subarray(0, 8)).toString("hex") === "d0cf11e0a1b11ae1")
       return yield* new ToolFailure({
         message: "This file may be password protected or saved in an older Office format.",
       })
@@ -465,11 +450,7 @@ const recalculated = Effect.fnUntraced(function* (
   if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
   return yield* Effect.gen(function* () {
     const bytes = yield* contents(files, absolute, size)
-    const input = Buffer.concat([Buffer.from(`${JSON.stringify(request)}\n`), bytes])
-    const answer = yield* office(proc, "--recalculate", path.extname(absolute).toLowerCase(), input)
-    const { refused } = yield* decodeRefusal(answer)
-    if (refused) return yield* new ToolFailure({ message: refused })
-    return answer
+    return yield* Calc.run(proc, path.extname(absolute).toLowerCase(), bytes, request)
   }).pipe(engines.withPermit)
 })
 

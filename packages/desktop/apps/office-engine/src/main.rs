@@ -36,7 +36,7 @@ fn main() {
             self_check(args.next());
             return;
         }
-        Some(mode @ ("--extract" | "--extract-values" | "--recalculate")) => {
+        Some(mode @ ("--extract" | "--extract-values")) => {
             use office_preview::extract::Numbers;
             use std::io::Read;
             let numbers = if mode == "--extract-values" { Numbers::FullPrecision } else { Numbers::Display };
@@ -50,12 +50,6 @@ fn main() {
             let out = &mut io::stdout().lock();
             // Binary workbooks come through calamine in this binary only, so the desktop app does not carry it.
             let written = match (binary::Format::of(&extension), Kind::of(&extension)) {
-                // One line with the request, then the workbook.
-                (None, Some(Kind::Spreadsheet)) if mode == "--recalculate" => {
-                    let (request, workbook) = bytes.split_at(bytes.iter().position(|byte| *byte == b'\n').map_or(0, |end| end + 1));
-                    office_preview::recalculate::write(workbook, request, now, out)
-                }
-                _ if mode == "--recalculate" => Err(anyhow::anyhow!("unsupported extension")),
                 (Some(format), _) => binary::write(format, &bytes, numbers, out),
                 (None, Some(kind)) => office_preview::extract::write(kind, &bytes, now, numbers, out),
                 (None, None) => Err(anyhow::anyhow!("unsupported extension")),

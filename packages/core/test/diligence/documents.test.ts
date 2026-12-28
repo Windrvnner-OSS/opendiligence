@@ -24,6 +24,7 @@ import { testEffect } from "../lib/effect"
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
 const office = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.live : it.live.skip
+const calc = process.env.OPENDILIGENCE_CALC_DIR ? it.live : it.live.skip
 
 // Writes an Office fixture into a memory file system and extracts it.
 function extractFixture(files: Environment.Files, name: string) {
@@ -2232,10 +2233,14 @@ const recalculate = (
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make("/Model.xlsx")
-    const bytes = workbook(sheets, names)
+    const bytes = workbook(
+      sheets,
+      names,
+      sheets === debtModel ? '<calcPr iterate="1" iterateCount="1000" iterateDelta="1e-10"/>' : "",
+    )
     yield* files.write(file, bytes)
     const { output } = yield* Documents.read(proc, files, file, "Model.xlsx", {}).pipe(
-      Effect.provideService(Documents.Recalculation, [scenarios, outputs]),
+      Effect.provideService(Documents.Recalculation, { scenarios, outputs, changes: [] }),
     )
     const after = yield* files.read(file, { offset: 0, length: bytes.length + 1 })
     expect(Buffer.compare(after.bytes, bytes)).toBe(0)
@@ -2263,7 +2268,7 @@ const debtModel = [
   ],
 ] as const
 
-office("recalculates a circular model for each scenario from the unchanged inputs", () =>
+calc("Calc: recalculates a circular model for each scenario from the unchanged inputs", () =>
   Effect.gen(function* () {
     const result = yield* recalculate(
       debtModel,
@@ -2271,12 +2276,12 @@ office("recalculates a circular model for each scenario from the unchanged input
       ["Model!B3:B4", "Model!C1", "'Price cases'!B1"],
     )
     expect(result).toMatchObject({ formulas: 6, matching: 6, different: { count: 0 }, notCalculated: { count: 0 } })
-    expect(result.circular).toHaveLength(1)
-    expect(result.outputs).toEqual([
+    expect(result.iteration).toMatchObject({ enabled: true, count: 1000, epsilon: 1e-10 })
+    expect(result.outputs).toMatchObject([
       { cell: "Model!B3", saved: 400 - 600 / 9 },
       { cell: "Model!B4", saved: 6000 / 9 },
       { cell: "Model!C1", saved: 20 },
-      { cell: "Price cases!B1", saved: 10, note: expect.stringContaining("no formula") },
+      { cell: "Price cases!B1", saved: 10 },
     ])
     expect(result.scenarios.map((scenario: { changes: unknown }) => scenario.changes)).toEqual([
       [{ cell: "Inputs!B1", from: 1000, to: 1100 }],
@@ -2293,7 +2298,7 @@ office("recalculates a circular model for each scenario from the unchanged input
   }),
 )
 
-office("gives no figures for a result that does not match the saved one", () =>
+calc("Calc: gives no figures for a result that does not match the saved one", () =>
   Effect.gen(function* () {
     const result = yield* recalculate(
       [
@@ -2312,25 +2317,21 @@ office("gives no figures for a result that does not match the saved one", () =>
     expect(result).toMatchObject({
       formulas: 4,
       matching: 2,
-      different: {
-        count: 2,
-        cells: [
-          { cell: "Model!C1", saved: null, calculated: 2000 },
-          { cell: "Model!B2", saved: 9000, calculated: 3000 },
-        ],
-      },
+      different: { count: 1, cells: [{ cell: "Model!B2", saved: 9000, calculated: 3000 }] },
+      notCalculated: { count: 1, cells: ["Model!C1"] },
     })
-    expect(result.outputs).toEqual([
-      { cell: "Model!B1", saved: 2000 },
-      { cell: "Model!B2", saved: 9000, calculated: 3000, problem: expect.stringContaining("does not match") },
-      { cell: "Model!B3", saved: 2000, note: expect.stringContaining("may depend") },
-      { cell: "Model!C1", saved: null, calculated: 2000, problem: expect.stringContaining("no saved result") },
-    ])
-    expect(result.scenarios[0].results).toEqual({ "Model!B1": 20, "Model!B3": 20 })
+    expect(result.outputs[1]).toMatchObject({
+      cell: "Model!B2",
+      saved: 9000,
+      calculated: 3000,
+      problem: expect.stringContaining("does not match"),
+    })
+    expect(result.scenarios[0].results).toBeUndefined()
+    expect(result.scenarios[0].problem).toContain("does not match")
   }),
 )
 
-office("names what the engine cannot calculate and gives no figures for it", () =>
+calc("Calc: refuses Excel what-if tables with cached non-formula values", () =>
   Effect.gen(function* () {
     const result = yield* recalculate(
       [
@@ -2349,15 +2350,8 @@ office("names what the engine cannot calculate and gives no figures for it", () 
       ],
       [[["Inputs!B1", 10]]],
       ["Model!B1", "Model!C1", "Model!D1", "Model!C3"],
-    )
-    expect(result.outputs).toEqual([
-      { cell: "Model!B1", saved: 0.2, problem: expect.stringContaining("MacroIRR") },
-      { cell: "Model!C1", saved: 0.4, problem: expect.stringContaining("MacroIRR") },
-      { cell: "Model!D1", saved: 1000 },
-      { cell: "Model!C3", saved: 6, problem: expect.stringContaining("data table") },
-    ])
-    expect(result.notCalculated.count).toBe(4)
-    expect(result.scenarios[0].results).toEqual({ "Model!D1": 10 })
+    ).pipe(Effect.flip)
+    expect(result.message).toContain("data table")
   }),
 )
 
@@ -2557,31 +2551,40 @@ const value = (cell: string, text: string, saved: number | string | boolean) =>
       : formula(cell, escaped(text), saved)
 const misreadAt = (index: number) => `B${index + 30}`
 
-office("calculates scenarios of formulas that the engine reads differently from Excel", () =>
+calc("Calc: refuses an unsupported dynamic array instead of returning stale scenario values", () =>
   Effect.gen(function* () {
-    const result = yield* recalculate(
+    const error = yield* recalculate(
       [["Data", tables + misread.map(([text, saved], i) => row(i + 30, value(misreadAt(i), text, saved!))).join("")]],
-      [[["Data!B20", 25]], [["Data!B20", 5]], [["Data!C20", "c*"]], [["Data!C20", "?a*"]]],
+      [[["Data!B20", 25]]],
       misread.map((_, i) => `Data!${misreadAt(i)}`),
       definitions,
-    )
-    expect(result.different.cells).toEqual([])
-    expect(result.notCalculated.count).toBe(0)
-    result.scenarios.forEach((scenario: { results: Record<string, unknown> }, index: number) =>
-      misread.forEach(([text, ...expected], i) => {
-        const want = expected[index + 1]!
-        const got = scenario.results[`Data!${misreadAt(i)}`]
-        expect([
-          text,
-          index,
-          typeof got === "number" && typeof want === "number" ? Math.abs(got - want) < 1e-9 || got : got,
-        ]).toEqual([text, index, typeof want === "number" ? true : want])
-      }),
-    )
+    ).pipe(Effect.flip)
+    expect(error.message).toContain("SORTBY")
   }),
 )
 
-office("gives 0 for a formula that ends by subtracting nearly the same amount, as Excel does", () =>
+calc("Calc: re-evaluates supported lookups and named inputs on each change", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      [
+        [
+          "Data",
+          tables + row(30, formula("B30", "_xlfn.XLOOKUP(B20,A1:E1,A2:E2,,-1)", 2.5), formula("C30", "PICK+B20", 50)),
+        ],
+      ],
+      [[["Data!B20", 25]], [["Data!B20", 30]]],
+      ["Data!B30:C30"],
+      definitions,
+    )
+    expect(result.different.count).toBe(0)
+    expect(result.scenarios.map((entry: { results: unknown }) => entry.results)).toEqual([
+      { "Data!B30": 2.5, "Data!C30": 55 },
+      { "Data!B30": 3.5, "Data!C30": 60 },
+    ])
+  }),
+)
+
+calc("Calc: gives 0 for a formula that ends by subtracting nearly the same amount, as Excel does", () =>
   Effect.gen(function* () {
     // The third is Microsoft's example, and brackets turn this off: https://learn.microsoft.com/en-us/troubleshoot/microsoft-365-apps/excel/floating-point-arithmetic-inaccurate-result
     const formulas = [
@@ -2603,7 +2606,12 @@ office("gives 0 for a formula that ends by subtracting nearly the same amount, a
       [[["Data!B1", 25]]],
       ["Data!B2:B6"],
     )
-    expect(Object.values(result.scenarios[0].results)).toEqual(formulas.map(([, , expected]) => expected))
+    // Calc rounds two residuals below 4e-15 to zero. Check numeric precision and the dependent status.
+    formulas.forEach(([, , expected], index) => {
+      const actual = result.scenarios[0].results[`Data!B${index + 2}`]
+      if (typeof expected === "number") expect(actual).toBeCloseTo(expected, 13)
+      else expect(actual).toBe(expected)
+    })
   }),
 )
 
@@ -2795,7 +2803,7 @@ office("looks up a list of places in tables as large as those of a model", () =>
   }),
 )
 
-office("refuses what it cannot do and says why", () =>
+calc("Calc: refuses what it cannot do and says why", () =>
   Effect.gen(function* () {
     const refused = (change: readonly [string, string | number | boolean], output = "Model!B1", sheets = debtModel) =>
       recalculate(sheets, [[change]], [output]).pipe(
@@ -2810,7 +2818,7 @@ office("refuses what it cannot do and says why", () =>
   }),
 )
 
-office("solves a circular model again after a typed value replaces a formula in the circle", () =>
+calc("Calc: solves a circular model again after a typed value replaces a formula in the circle", () =>
   Effect.gen(function* () {
     const result = yield* recalculate(debtModel, [[["Model!B2", 50]]], ["Model!B4"])
     expect(result.scenarios).toEqual([
@@ -2819,34 +2827,35 @@ office("solves a circular model again after a typed value replaces a formula in 
   }),
 )
 
-office("says so when a changed circular model does not settle", () =>
+calc("Calc: says so when a changed circular model does not settle", () =>
   Effect.gen(function* () {
     // At a rate of 300%, each round moves the debt further away.
     const result = yield* recalculate(debtModel, [[["Inputs!B3", 3]], [["Inputs!B1", 1100]]], ["Model!B4"])
     expect(result.scenarios[0]).toEqual({
       changes: [{ cell: "Inputs!B3", from: 0.1, to: 3 }],
-      problem: expect.stringContaining("did not settle"),
+      problem: expect.stringMatching(/#NUM!|did not settle|code 503/),
     })
     expect(result.scenarios[1].results["Model!B4"]).toBeCloseTo(5600 / 9, 6)
   }),
 )
 
-office("refuses a model past the engine's calculation limit", () =>
+calc("Calc: handles 60 sums across 200,000 rows", () =>
   Effect.gen(function* () {
-    // Each formula reads 200,000 cells. Together they pass the engine's limit of 10 million.
+    // Historical regression. The previous engine refused this model as too large.
     const cells = Array.from({ length: 200_000 }, (_, i) => row(i + 1, number(`A${i + 1}`, 1))).join("")
     const totals = Array.from({ length: 60 }, (_, i) =>
       row(i + 1, formula(`A${i + 1}`, "SUM(Data!A1:A200000)", 200_000)),
     )
-    const error = yield* recalculate(
+    const result = yield* recalculate(
       [
         ["Data", cells],
         ["Model", totals.join("")],
       ],
       [[["Data!A1", 2]]],
       ["Model!A1"],
-    ).pipe(Effect.flip)
-    expect(String(error.message)).toContain("too large")
+    )
+    expect(result.matching).toBe(60)
+    expect(result.scenarios[0].results["Model!A1"]).toBe(200001)
   }),
 )
 

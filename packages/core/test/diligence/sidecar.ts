@@ -1685,9 +1685,7 @@ it.live("financial models use full-precision cells and label estimates and incom
       result: true,
     })
     // The user is told as on a read, not only the assistant.
-    expect(
-      (yield* invoke("calculator", { source: "Model/partial.pdf", code: "return 1" })).metadata?.warning,
-    ).toEqual({
+    expect((yield* invoke("calculator", { source: "Model/partial.pdf", code: "return 1" })).metadata?.warning).toEqual({
       summary: "Some content not read",
       details: [expect.stringContaining("No readable text on pages 1–10, 12")],
     })
@@ -1728,34 +1726,64 @@ it.live("financial models use full-precision cells and label estimates and incom
         ],
       },
     })
-    const recalculated = yield* invoke("financial_model", {
-      source,
-      outputs: ["Forecast!A4"],
-      scenarios: [[{ cell: "Forecast!A1", value: 2000 }]],
-    })
-    const answer = recalculated.content[0]
-    expect(JSON.parse(answer?.type === "text" ? answer.text : "")).toMatchObject({
-      source,
-      notice: "Recalculated by the app in memory, not by Excel. The file was not changed.",
-      formulas: 1,
-      matching: 1,
-      outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
-      scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
-    })
-    // A helper recalculates the same model.
-    const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
-    const delegated = yield* (yield* context.select(helper.id)).tools.execute({
-      ...toolIdentity,
-      sessionID: helper.id,
-      agent: Agent.ID.make("general"),
-      call: {
-        type: "tool-call",
-        id: "recalculate",
-        name: "financial_model",
-        input: { source, outputs: ["Forecast!A4"], scenarios: [[{ cell: "Forecast!A1", value: 2000 }]] },
-      },
-    })
-    expect(delegated.content).toEqual(recalculated.content)
+    if (process.env.OPENDILIGENCE_CALC_DIR) {
+      const recalculated = yield* invoke("financial_model", {
+        source,
+        outputs: ["Forecast!A4"],
+        scenarios: [[{ cell: "Forecast!A1", value: 2000 }]],
+      })
+      const answer = recalculated.content[0]
+      expect(JSON.parse(answer?.type === "text" ? answer.text : "")).toMatchObject({
+        source,
+        engine: "LibreOffice Calc",
+        formulas: 1,
+        matching: 1,
+        outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
+        scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
+      })
+      // A helper recalculates the same model.
+      const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+      const delegated = yield* (yield* context.select(helper.id)).tools.execute({
+        ...toolIdentity,
+        sessionID: helper.id,
+        agent: Agent.ID.make("general"),
+        call: {
+          type: "tool-call",
+          id: "recalculate",
+          name: "financial_model",
+          input: { source, outputs: ["Forecast!A4"], scenarios: [[{ cell: "Forecast!A1", value: 2000 }]] },
+        },
+      })
+      expect(delegated.content).toEqual(recalculated.content)
+      const read = (input: object) =>
+        invoke("financial_model", { source, outputs: ["Forecast!A1:A4"], ...input }).pipe(
+          Effect.map((result) => {
+            const item = result.content[0]
+            if (item?.type !== "text") throw new Error("Expected Calc results")
+            return JSON.parse(item.text)
+          }),
+        )
+      const set = (cell: string, value: number) => read({ action: "set", changes: [{ cell, value }] })
+      expect((yield* read({ action: "open" })).outputs[3].formula).toContain("A1")
+      expect((yield* set("Forecast!A1", 2100)).outputs[3].value).toBe(4200)
+      expect((yield* set("Forecast!A2", 0.25)).outputs[3].value).toBe(4200)
+      expect((yield* read({})).outputs[1].value).toBe(0.25)
+      expect(
+        (yield* read({ scenarios: [[{ cell: "Forecast!A2", value: 0.2 }]] })).scenarios[0].results["Forecast!A4"],
+      ).toBe(2469.2)
+      expect((yield* set("Forecast!A4", 1).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* read({})).outputs[3].value).toBe(4200)
+      expect((yield* read({ action: "reset" })).outputs[3].value).toBe(2469.2)
+      yield* set("Forecast!A1", 42)
+      expect((yield* read({ action: "close" })).closed).toBe(true)
+      expect((yield* read({})).outputs[3].value).toBe(2469.2)
+      yield* set("Forecast!A1", 42)
+      expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
+      yield* Effect.promise(() => Bun.write(file, "different source"))
+      expect((yield* read({}).pipe(Effect.flip)).message).toContain("source workbook has changed")
+      yield* Effect.promise(() => Bun.write(file, bytes))
+      yield* read({ action: "close" })
+    }
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"
     yield* Effect.promise(async () =>

@@ -1,5 +1,6 @@
 export * as FinancialModelTool from "./financial-model.js"
 
+import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -8,6 +9,8 @@ import { Effect, Schema } from "effect"
 import { Database } from "../../database/database.js"
 import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
+import { KeyedMutex } from "../../effect/keyed-mutex.js"
+import { KV } from "../../kv.js"
 import { Permission } from "../../permission.js"
 import { ToolOutput } from "../../tool-output.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
@@ -21,13 +24,22 @@ const Input = Schema.Struct({
 const recalculate = "financial_model"
 const Cell = Schema.NonEmptyString.check(Schema.isMaxLength(300))
 const Change = Schema.Struct({ cell: Cell, value: Schema.Union([Schema.Finite, Schema.String, Schema.Boolean]) })
+const Changes = Schema.Array(Change).check(Schema.isMinLength(1), Schema.isMaxLength(20))
 const RecalculateInput = Schema.Struct({
   source: Schema.NonEmptyString,
-  outputs: Schema.Array(Cell).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
-  scenarios: Schema.Array(Schema.Array(Change).check(Schema.isMinLength(1), Schema.isMaxLength(20))).check(
-    Schema.isMaxLength(50),
-  ),
+  action: Schema.optional(Schema.Literals(["open", "read", "set", "reset", "close"])),
+  outputs: Schema.optional(Schema.Array(Cell).check(Schema.isMaxLength(50))),
+  changes: Schema.optional(Changes),
+  scenarios: Schema.optional(Schema.Array(Changes).check(Schema.isMaxLength(50))),
 })
+const State = Schema.Struct({
+  source: Schema.String,
+  revision: Schema.String,
+  digest: Schema.String,
+  changes: Schema.Array(Change),
+})
+const modelLock = KeyedMutex.makeUnsafe<string>()
+const pairs = (changes: readonly (typeof Change.Type)[]) => changes.map((c) => [c.cell, c.value] as const)
 const text = Schema.decodeUnknownEffect(ReadToolFileSystem.TextContent)
 const json = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
 const incomplete = () =>
@@ -59,7 +71,7 @@ const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, sou
   }
 })
 
-const Recalculated = Schema.StructWithRest(Schema.Struct({ circular: Schema.Array(Schema.String) }), [
+const Recalculated = Schema.StructWithRest(Schema.Struct({ digest: Schema.String }), [
   Schema.Record(Schema.String, Schema.Json),
 ])
 const recalculated = Schema.decodeUnknownEffect(Schema.fromJsonString(Recalculated))
@@ -82,11 +94,13 @@ export const Plugin = {
     if (!Diligence.desktop) return
     const db = (yield* Database.Service).db
     const permission = yield* Permission.Service
+    const kv = yield* KV.Service
     const start = Effect.fnUntraced(function* (action: string, source: string | undefined, call: Tool.Context) {
       const scope = yield* Diligence.check(db, call.sessionID)
       if (call.automation || call.codemode || (source !== undefined && !scope.files.length && !scope.folders.length))
         return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling a file." })
       yield* permission.assert({ action, resources: [source ?? "inline"], ...Permission.invocation(call) })
+      return scope
     })
     yield* ctx.tool
       .transform((editor) => {
@@ -138,11 +152,11 @@ export const Plugin = {
           options: { codemode: false },
           input: RecalculateInput,
           description: [
-            "Change inputs of a selected Excel model and recalculate the whole workbook in memory, with its own formulas. Use it for sensitivities and what-if questions on a model instead of rebuilding its logic in calculator. The file is never changed.",
-            "source is a selected relative .xlsx, .xlsm, .xltx or .xltm file. Each scenario lists the cells it changes as Sheet!A1 and starts again from the unchanged model. outputs are the cells or ranges to report, up to 200 filled cells.",
-            "Read the model first to find the input and output cells. Give numbers in the cell's own units, percentages as fractions (5% is 0.05) and dates as Excel serial numbers. Put all scenarios in one call. Without scenarios it only checks the model.",
-            "The unchanged model is recalculated first and compared with the results Excel saved. An output with a problem has no scenario results: say why, and never estimate them. Report how many formulas matched if any did not, and any note. A null result could not be calculated.",
-            "In every answer, state each changed input with its old and new value, and that the figures are the app's recalculation, not Excel's.",
+            "Work on a private copy of one selected Excel model with local LibreOffice Calc. The original is never modified.",
+            "source is a selected relative .xlsx, .xlsm, .xltx or .xltm. Open or read with outputs like Sheet!A1 or Sheet!A1:C5 to see values and formulas. Omit outputs for a workbook overview.",
+            "Use set with changes to recalculate typed assumptions. Use fractions for percentages and Excel serials for dates. Changes accumulate in this conversation. Read again without changes, reset to the original or close to discard changes.",
+            "For independent comparisons pass scenarios instead of changes. Each starts from the unchanged source and leaves the working copy alone. Request at most 200 output cells.",
+            "Check the baseline and relevant model checks. Report assumptions, warnings, errors and unsupported calculations. Identify Calc as the engine.",
           ].join(" "),
           execute: (args, call) =>
             Effect.gen(function* () {
@@ -151,33 +165,60 @@ export const Plugin = {
                   message:
                     "Only .xlsx, .xlsm, .xltx and .xltm workbooks can be recalculated. Save it as .xlsx in Excel first.",
                 })
-              yield* start(recalculate, args.source, call)
-              const file = yield* call.tool
-                .call("read", { path: args.source })
-                .pipe(
-                  Effect.provideService(Documents.Recalculation, [
-                    args.scenarios.map((changes) => changes.map((change) => [change.cell, change.value] as const)),
-                    args.outputs,
-                  ]),
-                )
+              const source = path.normalize(args.source)
+              const scope = yield* start(recalculate, source, call)
+              const action = args.action ?? (args.changes ? "set" : "read")
+              const batch = !!args.scenarios?.length
+              if ((action === "set") !== !!args.changes || (batch && action !== "read"))
+                return yield* new ToolFailure({ message: "Use set with changes, or pass independent scenarios alone." })
+              const key = "calc.session." + call.sessionID
+              const saved = batch ? undefined : yield* kv.get(key)
+              const state = Schema.is(State)(saved) ? saved : undefined
+              if (state && state.source !== source && (action === "set" || action === "reset" || action === "close"))
+                return yield* new ToolFailure({ message: "Close the current workbook before changing another one." })
+              const current = state?.source === source && action !== "reset" && action !== "close" ? state : undefined
+              if (current && scope.revision !== current.revision)
+                return yield* new ToolFailure({
+                  message: "File access changed. Reset the working copy before continuing.",
+                })
+              const changes = [...(current?.changes ?? []), ...(args.changes ?? [])]
+              if (changes.length > 200)
+                return yield* new ToolFailure({
+                  message: "Reset the working copy before applying more than 200 changes.",
+                })
+              const file = yield* call.tool.call("read", { path: source }).pipe(
+                Effect.provideService(Documents.Recalculation, {
+                  scenarios: args.scenarios?.map(pairs) ?? [],
+                  outputs: args.outputs ?? [],
+                  changes: pairs(changes),
+                  expected: current?.digest,
+                  close: action === "close",
+                }),
+              )
               const result = yield* text(file.output).pipe(Effect.flatMap((page) => recalculated(page.content)))
-              const notice = [
-                "Recalculated by the app in memory, not by Excel. The file was not changed.",
-                /m$/i.test(args.source) && "Macros were not run, so cells they fill keep their saved values.",
-                result.circular.length &&
-                  "Circular references were solved by repeating the calculation from the saved values. If more than one answer is possible, Excel can settle on another.",
-              ]
               const content = JSON.stringify({
-                source: args.source,
-                notice: notice.filter(Boolean).join(" "),
                 ...result,
+                digest: undefined,
+                source,
+                notice:
+                  action === "close"
+                    ? "Working copy discarded."
+                    : "Calculated locally by LibreOffice Calc. The original file was not changed.",
               })
               if (Buffer.byteLength(content) > ToolOutput.MAX_BYTES)
                 return yield* new ToolFailure({
                   message: "The recalculation output was too large. Ask for fewer outputs or scenarios.",
                 })
+              // Keep only typed edits. Each invocation reopens the authorized original and replays them.
+              // Commit after the worker, read permissions and response size have all succeeded.
+              if (action === "set")
+                yield* kv.set(key, { source, revision: scope.revision, digest: result.digest, changes })
+              if (action === "reset" || action === "close") yield* kv.remove(key)
               return { content }
-            }).pipe(Effect.mapError(toolFailure("Check the selected workbook and permissions before recalculating."))),
+            }).pipe(
+              modelLock.withLock(call.sessionID),
+              Effect.mapError(toolFailure("Check the selected workbook and permissions before recalculating.")),
+            ),
         })
       })
       .pipe(Effect.orDie)
