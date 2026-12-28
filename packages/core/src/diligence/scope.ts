@@ -101,6 +101,7 @@ export const update = Effect.fn("Scope.update")(function* (
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
   const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, logs, ...(web && { web }) }
+  if (!existing.length && logs.length) yield* retireCreations(kv, project.id, project.canonical)
   yield* kv.set(key, value)
   if (removed) {
     yield* kv.remove(identityKey(project.id, project.canonical))
@@ -315,12 +316,23 @@ export function searchTargets(
   })
 }
 
+// A creation interrupted after writing the file may still be waiting to bind it.
+// A newer choice supersedes that intent, even if the banker later clears the choice.
+const retireCreations = Effect.fnUntraced(function* (kv: KV.Interface, projectId: string, root: string) {
+  const prefix = JSON.stringify(["qa.lastSave", projectId, root]).slice(0, -1) + ","
+  for (const { key, value } of yield* KV.scanAll(kv, prefix)) {
+    if (Schema.is(Schema.Struct({ before: Schema.Literal("missing") }))(value) && !("binding" in value))
+      yield* kv.remove(key)
+  }
+})
+
 // Save a log from the chat only over the settings its approval was based on.
 export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, scope: Scope, log: Log) {
   const key = selectionKey(scope.projectId, scope.root)
   const value = storedSelection(yield* kv.get(key))
   if (!value || value.logs.length > 1 || !isDeepStrictEqual(value.logs, scope.logs)) return yield* Effect.interrupt
   const saved = revised(value.logs, log)
+  if (!value.logs.length) yield* retireCreations(kv, scope.projectId, scope.root)
   yield* kv.set(key, {
     ...value,
     folders: [...value.folders],

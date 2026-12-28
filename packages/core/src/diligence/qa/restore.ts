@@ -141,7 +141,7 @@ const pendingFor = Effect.fnUntraced(function* (
   const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope, file))))
   if (scope.logs.length > 1 || saved?.session !== session) return
   // A log created in the chat has no revision until it is saved.
-  if (saved.binding === undefined || logOf(scope, saved)) return saved
+  if (saved.binding === undefined ? !scope.logs.length : logOf(scope, saved)) return saved
 })
 
 // Reads the destination, so run it outside any database transaction: a slow

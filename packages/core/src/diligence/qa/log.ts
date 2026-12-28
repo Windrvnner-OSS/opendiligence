@@ -224,13 +224,17 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
   // Only spaces look blank in Excel.
   const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
+  // Plain ranges can have a totals row too. A total label with a formula beside it is a footer.
+  const total = (row: number) =>
+    /^(?:grand )?totals?\s*:?$/i.test(get("question", row).trim()) &&
+    sheet.formulas.some((group) => group.some((cell) => split(cell).row === row))
   // The cells with content in one of the log's columns. A separate table isn't part of the log.
   const filled = (key: Field, header: number) => {
     const others = separate(sheet, columns.question!, header)
     return Object.entries(sheet.cells)
       .map(([cell, value]) => ({ cell, ...split(cell), value }))
       .filter(({ col, row }) => col === columns[key] && row > header)
-      .filter(({ row }) => !others.some(({ rows: [top, bottom] }) => top <= row && row <= bottom))
+      .filter(({ row }) => !total(row) && !others.some(({ rows: [top, bottom] }) => top <= row && row <= bottom))
       .filter(({ cell, value }) => (value === null ? unreadable(sheet, cell) : `${value}`.trim()))
       .sort((a, b) => a.row - b.row)
   }

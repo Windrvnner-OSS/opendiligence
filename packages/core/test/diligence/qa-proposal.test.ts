@@ -617,3 +617,32 @@ test("passes on only the helper's refusals that are meant for the banker", () =>
   expect(WorkbookEngine.reason(`Error: Refused: ${refusal}\n`)).toBe(refusal)
   expect(WorkbookEngine.reason("Error: Changed target\n")).toBeUndefined()
 })
+
+test("a plain totals row is a boundary even when the label is in the Question column", () => {
+  const append = (row: number) => {
+    const cells = {
+      A1: "ID",
+      B1: "Question",
+      C1: "Amount",
+      A2: 1,
+      B2: "Lease?",
+      C2: 100,
+      A3: 2,
+      B3: "Rent?",
+      C3: 200,
+      ["B" + row]: "Total",
+      ["C" + row]: 300,
+    }
+    const working = Workbook.log([{ ...sheet, cells, formulas: [["C" + row]], reads: [["C2", "C3", ["C" + row]]] }])
+    expect(working.questions).toEqual([2, 3])
+    return prepare({ working }, { append: [{ question }] })
+  }
+  expect(() => append(4)).toThrow("make room above row 4")
+  expect(append(5)).toMatchObject({
+    changes: [
+      { cell: "A4", value: 3 },
+      { cell: "B4", value: question },
+    ],
+    notes: ["Formulas that will miss new questions: C5"],
+  })
+})

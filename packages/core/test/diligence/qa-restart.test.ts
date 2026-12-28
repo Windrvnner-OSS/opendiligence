@@ -232,3 +232,27 @@ it.live("a failed project notification cannot turn a committed save into a faile
     expect(attempted).toBe(true)
   }),
 )
+
+it.live("recovering a log created in chat cannot replace or outlive a newer choice", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const kv = yield* KV.Service
+    const { project, scope, pins, staged } = yield* begin(null)
+    yield* Effect.promise(() => WorkbookFiles.commit(scope, pins, staged))
+    const other = { file: "room/Other.xlsx", sheet: "Questions", create: false }
+    const select = (qa: (typeof other)[]) =>
+      projects.update({
+        projectID: project.id,
+        selection: { files: [], folders: ["room"], experimental: { qa } },
+      })
+    const selection = projects.list().pipe(Effect.map((list) => list.find((p) => p.id === project.id)?.selection))
+    const chosen = (yield* select([other])).selection
+    yield* WorkbookRestore.recover
+    expect(yield* selection).toEqual(chosen)
+    expect(yield* kv.get(WorkbookFiles.backupKey(scope, file))).toBeUndefined()
+    yield* select([])
+    yield* WorkbookRestore.recover
+    expect((yield* selection)?.experimental?.qa).toBeUndefined()
+    expect(fs.readFileSync(path.join(project.canonical, file), "utf8")).toBe("approved")
+  }),
+)
