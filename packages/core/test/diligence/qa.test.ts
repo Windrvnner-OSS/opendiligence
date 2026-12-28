@@ -244,6 +244,7 @@ if (Diligence.desktop) {
         ],
         [{ ...log, sheet: "Requests\nStatus", columns }, unnamed],
         [log, "No Question column was found. Choose the heading row and columns."],
+        [{ ...log, sheet: "Twice" }, "Rows 1 and 3 have the same headings. Remove one in Excel."],
         [{ ...log, columns: { ...columns, question: null } }, "Choose the Question column."],
         [{ ...log, columns: { ...columns, answer: "Reply" } }, missing],
         [
@@ -558,33 +559,19 @@ if (Diligence.desktop) {
       expect((yield* selection)?.experimental?.qa).toMatchObject([create.saved])
       expect(prompts.splice(0)).toEqual([create.prompt])
 
-      // An approved heading joins the saved columns, even if the banker had marked it "Not in this sheet".
-      const added = { ...columns, raised: "Date of Question" }
-      const addHeading = Effect.fnUntraced(function* (call: Effect.Success<typeof open>) {
+      waiting = Effect.void
+      const addAnswer = Effect.fnUntraced(function* (call: Effect.Success<typeof open>) {
         const { inspection } = yield* call("qa_inspect", {})
-        const { proposal } = yield* call("qa_propose", { inspection, headings: ["raised"] })
+        const { proposal } = yield* call("qa_propose", { inspection, edits: [{cell:"C2", value:"Uploaded."}] })
         return yield* call("qa_write", { proposal })
       })
-      const undo =
-        "Restore previous version below this reply can undo only the latest save to this workbook. Later workbook edits are protected."
-      for (const [approving, recovery, saved] of [
-        [Effect.void, undo, added],
-        [refuse, `${undo} The app won't use the new columns until it restarts. Tell the banker.`, columns],
-      ] as const) {
-        yield* save(choose.saved, both)
-        waiting = approving
-        expect(yield* addHeading(yield* open)).toMatchObject({ recovery })
-        expect(prompts.splice(0)).toEqual([
-          ["qa_write", true, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
-        ])
-        expect((yield* selection)?.experimental?.qa?.[0]?.columns).toEqual(saved)
-      }
-      yield* restart
-      expect((yield* selection)?.experimental?.qa?.[0]?.columns).toEqual(added)
-      waiting = Effect.void
+      for (const [name, input] of [["qa_select", ledger], ["qa_inspect", {create:"Room/Other.xlsx"}]] as const)
+        expect(yield* blocked(name, input).pipe(Effect.flip)).toMatchObject({message: expect.stringContaining("already set")})
 
       // The date follows the banker's computer, here half an hour before midnight.
-      yield* save(choose.saved, both)
+      const dated = { ...sheet, cells: {...headings, E1:"Response Date"} }
+      yield* Effect.promise(() => Bun.write(path.join(room.path, log.file), JSON.stringify([dated])))
+      yield* save({...log, columns: {...columns, date:"Response Date"}}, both)
       const answering = yield* open
       const { inspection } = yield* answering("qa_inspect", {})
       const now = new Date(2026, 11, 21, 23, 30).getTime()
@@ -593,10 +580,10 @@ if (Diligence.desktop) {
         currentTimeMillis: Effect.succeed(now),
       })
       const edits = [{ cell: "C2", value: "Uploaded." }]
-      const proposed = yield* answering("qa_propose", { inspection, headings: ["date"], edits }).pipe(
+      const proposed = yield* answering("qa_propose", { inspection, edits }).pipe(
         Effect.provideService(Clock.Clock, clock),
       )
-      expect(proposed.changes).toMatchObject([{ value: "Response Date" }, edits[0], { value: { date: "2026-12-21" } }])
+      expect(proposed.changes).toMatchObject([edits[0], { value: { date: "2026-12-21" } }])
 
       // The chosen file is read again after the approval, without holding the database, and checked once more in the end.
       const ledgerFile = path.join(room.path, log.file)
@@ -638,7 +625,7 @@ if (Diligence.desktop) {
       const createLog = (call: Effect.Success<typeof open>) => setUp(call, create.saved.file)
       for (const [step, qa, act, saved] of [
         ["link", null, createLog, create.saved],
-        ["rename", choose.saved, addHeading, { ...log, columns: added }],
+        ["rename", choose.saved, addAnswer, choose.saved],
       ] as const) {
         yield* save(qa, both)
         const real = fs[step]

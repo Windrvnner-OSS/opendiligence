@@ -42,7 +42,8 @@ const Saved = Schema.Struct({
   before: Schema.optionalKey(Schema.String),
   previous: Schema.optionalKey(Schema.Json),
   created: Schema.optionalKey(Schema.Boolean),
-  headings: Workbook.Proposal.fields.headings,
+  // Saves from older versions may have added columns that Restore must unmap.
+  headings: Schema.optional(Schema.Array(Schema.Literals(Workbook.fields))),
 })
 const decode = Schema.decodeUnknownOption(Saved)
 const decodeKey = Schema.decodeUnknownSync(
@@ -62,7 +63,6 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
   call: { sessionID: Session.ID; messageID: string; id: string },
   staged: WorkbookFiles.Prepared,
   log?: Diligence.SavedLog,
-  headings?: typeof Saved.Type.headings,
 ) {
   const key = WorkbookFiles.backupKey(scope, staged.file)
   const previous = yield* kv.get(key)
@@ -74,7 +74,6 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
     callID: call.id,
     ...(log && { binding: log.revision }),
     ...(previous !== undefined && { previous }),
-    ...(headings && { headings }),
   }
   yield* kv.set(key, pending)
   return pending
@@ -140,7 +139,7 @@ const pendingFor = Effect.fnUntraced(function* (
   file: string,
 ) {
   const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope, file))))
-  if (saved?.session !== session) return
+  if (scope.logs.length > 1 || saved?.session !== session) return
   // A log created in the chat has no revision until it is saved.
   if (saved.binding === undefined || logOf(scope, saved)) return saved
 })
@@ -387,10 +386,10 @@ export const make = Effect.gen(function* () {
       if (!row || row.archived || row.parent) return
       const scope = yield* Diligence.scopeFor(db, session)
       if (!scope || Installation.active()?.state !== "locked") return
-      const found = yield* Effect.forEach(scope.logs, ({ file }) => kv.get(WorkbookFiles.backupKey(scope, file)))
-      const saved = found.flatMap((value) => Option.toArray(decode(value))).find((saved) => saved.id === id)
-      const log = saved && logOf(scope, saved)
-      if (saved?.session !== session || !log || log.create) return
+      const [log] = scope.logs
+      if (!log || log.create || scope.logs.length > 1) return
+      const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope, log.file))))
+      if (saved?.id !== id || saved.session !== session || saved.binding !== log.revision) return
       return { scope, saved }
     })
     const initial = yield* current()

@@ -30,7 +30,9 @@ Only Analyze can request an embedded workbook routine through financial_model wh
 
 ## Set up the Q&A log
 
-A project can have several Q&A logs, such as one for each counterparty or workstream. A sheet can also have several lists of questions, each below its own headings. Use the one that the banker means, and ask if it is unclear. When the banker asks for a log that isn't set, look for it with glob and inspect likely workbooks with qa_inspect candidate. If you find it, match its headings to the columns and propose it with qa_select. If several could be the log, ask which one. If there is none, or the banker declines, offer to create one. Confirm the folder and the project name if they are unclear, then use qa_inspect with create, qa_propose with project and any first questions, and qa_write.
+Each project has one active Q&A log. The banker can change or remove it in Project Settings. If older settings contain several logs, ask the banker to choose one there. Compare or import replies from selected buyer and sent copies without changing the active log. Work with one question list per sheet and the existing columns. Add questions only where there is room or the log can grow vertically without moving content. Never add columns, move totals or rewrite formulas. Explain any obstacle and where to make room.
+
+When the banker asks for a log and none is set, look for it with glob and inspect likely workbooks with qa_inspect candidate. If you find it, match its headings to the columns and propose it with qa_select. If several could be the log, ask which one. If there is none, or the banker declines, offer to create one. Confirm the folder and the project name if they are unclear, then use qa_inspect with create, qa_propose with project and any first questions, and qa_write.
 
 ## Draft for the counterparty
 

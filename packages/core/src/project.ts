@@ -408,28 +408,22 @@ const layer = Layer.effect(
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
         const old = project.selection?.experimental?.qa ?? []
-        const pins = yield* Effect.forEach(
-          logs.filter((log) => log.columns || !old.some((saved) => isDeepStrictEqual({ ...saved, ...log }, saved))),
-          Effect.fnUntraced(function* (log) {
-            if (log.create && log.columns)
-              return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
-            if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
-            if (log.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
-            // Also checks the access this save asks for. The transaction below only checks that the file is unchanged, so
-            // a slow share never holds the database lock.
-            const entry = yield* selectedWorkbook(project, log.file, log.create, input.selection)
-            if (!log.create) {
-              const sheets = yield* workbookCatalog(proc, entry.bytes)
-              yield* Effect.try({
-                try: () => Workbook.checkLog(sheets, log.sheet, log.columns),
-                catch: (error) =>
-                  new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
-              })
-            }
-            return entry.pin
-          }),
-        )
-        return { project, pins }
+        const log = logs[0]!
+        if (!log.columns && old.some((saved) => isDeepStrictEqual({ ...saved, ...log }, saved))) return {project}
+        if (log.create && log.columns)
+          return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
+        if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
+        if (log.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
+        // Check access and read the file before taking the database lock.
+        const entry = yield* selectedWorkbook(project, log.file, log.create, input.selection)
+        if (!log.create) {
+          const sheets = yield* workbookCatalog(proc, entry.bytes)
+          yield* Effect.try({
+            try: () => Workbook.checkLog(sheets, log.sheet, log.columns),
+            catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
+          })
+        }
+        return { project, pin: entry.pin }
       })
       const checked = yield* validateBinding
       const persist = Effect.gen(function* () {
@@ -437,7 +431,7 @@ const layer = Layer.effect(
           const saved = (yield* list()).find((project) => project.id === input.projectID)
           if (!saved || saved.canonical !== checked.project.canonical)
             return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
-          // This save replaces the logs and the file access. Refuse it if either changed, unless it asks for the same.
+          // This save replaces the log and the file access. Refuse it if either changed, unless it asks for the same.
           const now = saved.selection
           const asked = [
             new Set(input.selection?.folders),
@@ -452,8 +446,8 @@ const layer = Layer.effect(
             return yield* new WorkbookError({
               message: "The selected files or the Q&A log changed. Choose the workbook again.",
             })
-          if (checked.pins.length && Installation.active()?.state !== "locked") return yield* workbookUnavailable
-          for (const pin of checked.pins) yield* sameWorkbook(saved, pin)
+          if (checked.pin && Installation.active()?.state !== "locked") return yield* workbookUnavailable
+          if (checked.pin) yield* sameWorkbook(saved, checked.pin)
         }
         const row = yield* db
           .update(ProjectTable)
@@ -476,7 +470,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         if (!row) return yield* new NotFoundError({ projectID: input.projectID })
         // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
-        return yield* Diligence.update(kv, fromRow(row), input.selection)
+        return yield* Diligence.update(kv, fromRow(row), input.selection).pipe(Effect.mapError((message) => new WorkbookError({ message })))
       })
       const { project, retired } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))

@@ -218,11 +218,10 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
       return yield* call("qa_write", { proposal })
     }),
     write,
-    // Sets the project's logs, which differ from the first one in this way.
-    set: (...logs: Partial<typeof qa & { columns: Columns }>[]) =>
+    set: (log: Partial<typeof qa & { columns: Columns }>) =>
       projects.update({
         projectID: project.id,
-        selection: { files, folders, experimental: { qa: logs.map((log) => ({ ...qa, ...log })) } },
+        selection: { files, folders, experimental: { qa: [{ ...qa, ...log }] } },
       }),
     read: (path: string) =>
       other.tools
@@ -295,62 +294,27 @@ it.live("an open chat can list and read the Archive that a save creates beside a
   }),
 )
 
-it.live("each log of a project is read, saved and restored on its own", () =>
+it.live("older multiple bindings wait for an explicit choice and preserve the chosen log’s Restore", () =>
   Effect.gen(function* () {
-    const [sheet] = JSON.parse(requests)
-    const room = yield* dealWith(JSON.stringify([sheet, { ...sheet, name: "Tax" }]))
-    const second = path.join(room.folder, "Stone Peak.xlsx")
-    fs.writeFileSync(second, requests)
-    const logs = [
-      { file: "Deal/Log.xlsx", sheet: "Requests" },
-      { file: "Deal/Log.xlsx", sheet: "Tax" },
-      { file: "Deal/Stone Peak.xlsx", sheet: "Requests" },
-    ]
-    yield* room.set(...logs)
-    expect(yield* room.inspect({})).toEqual({ logs })
-    expect(yield* room.inspect({ file: logs[0]!.file })).toEqual({ logs: logs.slice(0, 2) })
-    const answers = () =>
-      [room.workbook, second].flatMap((file) =>
-        JSON.parse(fs.readFileSync(file, "utf8")).map((sheet: { cells: object }) => "C2" in sheet.cells),
-      )
-    const saves = yield* Effect.forEach(logs, (log) => room.propose({ edits: [{ cell: "C2", value: "First" }] }, log))
-    expect(saves.map(({ prompt }) => [prompt[0], prompt[1]!.split(" · ")[1]])).toEqual(
-      logs.map(({ file, sheet }) => [file, sheet]),
-    )
-    expect(answers()).toEqual([true, true, true])
-    // Restore puts back a workbook as it was before its latest save.
-    const results = yield* Effect.forEach(saves, (saved) => room.restore(saved.restore!.id))
-    expect(results).toEqual(["stale", "restored", "restored"])
-    expect(answers()).toEqual([true, false, false])
-    // Without its record, the last save of a log that is removed can't be restored.
-    const { restore } = yield* room.propose({ edits: [{ cell: "C2", value: "First" }] }, logs[2])
-    yield* room.set(logs[0]!, logs[1]!)
+    const kv = yield* KV.Service
+    const room = yield* deal
+    const { restore } = yield* room.save("C2", "First")
+    const { experimental, ...selection } = yield* room.selection
+    const log = experimental!.qa![0]!
+    const [saved] = yield* KV.scanAll(kv, '["qa.lastSave",')
+    const key = JSON.stringify(JSON.parse(saved!.key).slice(0, 3)).replace("qa.lastSave", "selection")
+    const logs = [{ ...log, sheet: "Tax", revision: "other" }, log]
+    yield* kv.set(key, { ...selection, logs })
+    for (const roles of [{}, {create: "Deal/New.xlsx"}])
+      expect(yield* room.inspect(roles).pipe(Effect.flip)).toMatchObject({ message: Diligence.chooseLog })
     expect(yield* room.restore(restore!.id)).toBe("stale")
-    expect(yield* room.inspect(logs[2]!).pipe(Effect.flip)).toMatchObject({
-      message: expect.stringContaining("This isn't one of the project's Q&A logs."),
-    })
-  }),
-)
-
-it.live("each list of questions in a sheet is read and saved on its own", () =>
-  Effect.gen(function* () {
-    const [sheet] = JSON.parse(requests)
-    const lower = Object.entries(sheet.cells).map(([cell, value]) => [
-      cell.replace(/\d+/, (row) => `${+row + 20}`),
-      value,
-    ])
-    const cells = { ...sheet.cells, ...Object.fromEntries(lower), A20: "Tax" }
-    const room = yield* dealWith(JSON.stringify([{ ...sheet, cells }]))
-    expect(yield* room.inspect({}).pipe(Effect.flip)).toMatchObject({
-      message: expect.stringContaining("headings in row 1 and “Tax” with headings in row 21"),
-    })
-    expect(yield* room.inspect({ list: 21 })).toMatchObject({
-      working: { header: 21, title: "Tax", otherLists: [{ header: 1 }] },
-    })
-    const { prompt } = yield* room.propose({ edits: [{ cell: "C22", value: "First" }] }, { list: 21 })
-    expect(prompt.join("\n")).toContain("List: “Tax” with headings in row 21")
-    const saved = JSON.parse(fs.readFileSync(room.workbook, "utf8"))[0].cells
-    expect([saved.C2, saved.C22]).toEqual([undefined, "First"])
+    expect((yield* room.selection).experimental?.qa).toEqual(logs)
+    expect(yield* room.inspect({candidate: log.file})).toMatchObject({sheets: [{sheet: log.sheet}]})
+    yield* room.set({ file: log.file, sheet: log.sheet })
+    expect((yield* room.selection).experimental?.qa).toEqual([log])
+    expect((yield* room.inspect({})).working.rows[0][4]).toBe("First")
+    expect(yield* room.restore(restore!.id)).toBe("restored")
+    expect((yield* room.inspect({})).working.rows[0][4]).toBe("")
   }),
 )
 
@@ -596,22 +560,21 @@ const continued = () => {
   return dealWith(source("continued.xlsx", { cells, formulas }))
 }
 
-it.live("real log: new questions continue the formulas of the last one, also beside a table", () =>
+it.live("real log: new questions use values and leave earlier formulas alone", () =>
   Effect.gen(function* () {
     const room = yield* continued()
     const save = Effect.fnUntraced(function* (row: number, question: string) {
       const append = [{ question, raised: "2026-12-21" }]
       const { prompt } = yield* room.propose({ append })
       expect(prompt.slice(2)).toEqual([
-        `Requests!A${row}  "" → same formula as row ${row - 1}`,
-        `Requests!D${row}  "" → same formula as row ${row - 1}`,
+        `Requests!A${row}  "" → ${row - 1}`,
+        `Requests!D${row}  "" → "Open"`,
         `Requests!B${row}  "" → "${question}"`,
         `Requests!E${row}  "" → "2026-12-21"`,
       ])
     })
     yield* save(5, "Provide the 2025 tax return.")
-    // The stand-in component doesn't write formulas.
-    if (process.env.INSTALLED) yield* save(6, "Confirm the tax residence.")
+    yield* save(6, "Confirm the tax residence.")
   }),
 )
 

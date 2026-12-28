@@ -76,6 +76,7 @@ test.each([
     { ...columns, status: null },
     'The "Questions" heading is missing.',
   ],
+  [{ cells: { ...sheet.cells, ...lower } }, columns, "Rows 3 and 40 both contain the Q&A log headings. Remove one."],
   [
     // The question row has the chosen heading as its Type, and more text than the heading row.
     { cells: { A3: "Request", B3: "Type", A4: "Supply the lease.", B4: "Request", C4: "Urgent" } },
@@ -108,20 +109,14 @@ const shifted = Object.entries(lower).flatMap(([cell, value]) =>
   cell.endsWith("40") ? [[String.fromCharCode(cell.charCodeAt(0) + 1) + "40", value]] : [],
 )
 test.each<[string, Record<string, string | number>]>([
-  ["the same", lower],
   ["edited in the first", { ...lower, E3: "State" }],
   ["incomplete in the second", { ...lower, E40: "" }],
   ["complete, one column to the right", Object.fromEntries(shifted)],
   ["edited in the first, one column to the right", { ...Object.fromEntries(shifted), E3: "State" }],
   ["incomplete in the second, one column to the right", { ...Object.fromEntries(shifted), F40: "" }],
-])("a repeated heading row starts another list (%s)", (_, change) => {
+])("refuses a repeated heading row (%s)", (_, change) => {
   const cells = { ...sheet.cells, ...change }
-  const read = (list?: number) =>
-    Workbook.log([{ ...sheet, cells }], sheet.name, columns, undefined, undefined, undefined, list)
-  expect(read(3)).toMatchObject({ header: 3, questions: [4], others: [{ header: 40, title: "" }] })
-  expect(read(40)).toMatchObject({ header: 40, others: [{ header: 3 }] })
-  expect(() => read()).toThrow("headings in row 3 and headings in row 40. Name one by its heading row.")
-  expect(() => read(4)).toThrow("Name one by its heading row.")
+  expect(() => Workbook.log([{ ...sheet, cells }], sheet.name, columns)).toThrow("Rows 3 and 40 both contain")
 })
 
 test("a question whose Type repeats a heading is not a heading row", () => {
@@ -274,9 +269,9 @@ test("a merged heading isn't added again to a log without a map", () => {
   const cells = { A1: "Number", B1: "Question", C1: "Status", D1: null }
   const working = Workbook.log([{ ...sheet, merged: [["C1", "D1"]], cells }], sheet.name)
   expect(working.columns).toEqual({ number: "A", question: "B" })
-  expect(() => Workbook.prepare({ working }, { headings: ["status"] }, "2026-12-22")).toThrow(
-    "Requests!C1 is already the Status heading.",
-  )
+  expect(Workbook.prepare({ working }, { append: [{ question: "When?" }] }, "2026-12-22").changes).toMatchObject([
+    { cell: "A2", value: 1 }, { cell: "B2", value: "When?" }
+  ])
 })
 
 test.each([
@@ -309,16 +304,16 @@ test.each([
   [{ cells: {} }, false, "This sheet has no headings. Choose another sheet."],
   [{ cells: { A1: 1, B1: 2 } }, false, "This sheet has no headings. Choose another sheet."],
   [{}, true, "No Question column was found. Choose the heading row and columns."],
-  [{ cells: headings }, true, "Rows 2 and 14 both look like heading rows. Each starts a list of questions."],
+  [{ cells: headings }, true, "Rows 2 and 14 both look like heading rows. Remove one, or choose the row."],
   [
     { cells: { ...headings, A14: "question ", B14: "Number" } },
     true,
-    "Rows 2 and 14 both look like heading rows. Each starts a list of questions.",
+    "Rows 2 and 14 have the same headings. Remove one in Excel.",
   ],
   [
     { cells: { ...headings, A14: "Number", B14: "Question", C14: "Answer" } },
     true,
-    "Rows 2 and 14 both look like heading rows. Each starts a list of questions.",
+    "Rows 2 and 14 both look like heading rows. Remove one, or choose the row.",
   ],
 ])("describes each sheet with one plain reason (%#)", (change, usable, reason) => {
   expect(Workbook.describe({ ...sheet, ...change })).toMatchObject({ name: "Requests", usable, reason })
@@ -355,4 +350,12 @@ test("recognizes known headings and leaves the rest to the banker", () => {
   expect(two.reason).toStartWith("Rows 3 and 50 both")
   expect(two.second).toBe(50)
   expect(two.rows.slice(19).map(({ row }) => row)).toEqual([20, 50])
+})
+
+test("a legacy log without a column map keeps the answer at the start of a merged area", () => {
+  const cells = { A1: "Question", B1: "Answer", A2: "When?", B2: "In July.", C2: null, A3: "Where?", B3: null }
+  const log = Workbook.log([{ ...sheet, cells, merged: [["B2", "C2"]] }], sheet.name)
+  expect(Workbook.listed(log)[0]?.values[3]).toBe("In July.")
+  expect(Workbook.unread(log)).toEqual(["cells that can't be read: B3"])
+  expect(Workbook.errorAt(log.sheet, "B2")).toBe("")
 })
