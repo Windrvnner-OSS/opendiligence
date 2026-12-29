@@ -2813,6 +2813,8 @@ function checkDiligence(request: NorthRequest, agent: string) {
   expect(system).toContain(`You are the ${agent} agent`)
   expect(system).toContain("<system-update>")
   expect(system).toContain("<background-result>")
+  expect(system).toMatch(/financial_model .*cross-check material .*missing.*app.*saved/i)
+  expect(system).toMatch(/`saved`.*`calculated`.*baseline.*`value`.*what-if/i)
   const body = JSON.stringify(request)
   expect(body.match(/# Deal diligence/g)).toHaveLength(1)
   expect(body).not.toMatch(/codebase|coding agent|specific code|\*\.tsx?|shell commands|OPENCODE_TOOL_GUIDANCE/i)
