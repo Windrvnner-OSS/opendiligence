@@ -1160,7 +1160,10 @@ test("one proposal keeps the buyer's sources and date, and refuses conflicting d
   const second = { Question: "Any audits?", Answer: "None." }
   const working = log([first, second])
   const Replied = "2026-12-18"
-  const returned = copy([{ ...first, Answer: "Uploaded.", Replied }, { ...second, Replied }])
+  const returned = copy([
+    { ...first, Answer: "Uploaded.", Replied },
+    { ...second, Replied },
+  ])
   const replies = Replies.prepare({ working, returned })
   const batch = (...edits: { cell: string; value: string }[]) =>
     Workbook.prepare({ working }, { edits }, "2026-12-22", replies)

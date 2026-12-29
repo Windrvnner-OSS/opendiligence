@@ -11,6 +11,8 @@ import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Installation } from "@opencode/core/diligence/installation"
 import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
+import { Workbook } from "@opencode/core/diligence/qa/log"
+import { Template } from "@opencode/core/diligence/qa/template"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -52,6 +54,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Agent.node,
+      AppProcess.node,
       SessionInbox.node,
       Bus.node,
       Database.node,
@@ -101,7 +104,7 @@ const book = (rows: Record<string, string | number>, change = {}) =>
   ])
 
 // A deal with one open request for each save a test makes, in a chat where the banker just asked for a save.
-const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "Deal") {
+const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "Deal", sheet = "Requests") {
   const projects = yield* Project.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
@@ -126,7 +129,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     fs.writeFileSync(workbook, log)
     fs.writeFileSync(path.join(project.canonical, "Notes.txt"), "notes")
   })
-  const qa = { file: path.posix.join(room, "Log.xlsx"), sheet: "Requests", create: false }
+  const qa = { file: path.posix.join(room, "Log.xlsx"), sheet, create: false }
   // Changing the selection pauses this chat instead of ending it, so Restore can be tried afterwards.
   const select = (files: string[], folders: string[]) =>
     projects.update({ projectID: project.id, selection: { files, folders } })
@@ -137,7 +140,10 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     projectID: project.id,
     selection: { files, folders, experimental: { qa: [qa] } },
   })
-  const { id: sessionID } = yield* sessions.create({ location })
+  const { id: sessionID } = yield* sessions.create({
+    location,
+    permissions: [{ action: "qa_write", resource: "*", effect: "allow" }],
+  })
   let messageID = SessionMessage.ID.create()
   const selected = yield* context.select(sessionID)
   // Another chat that is open while this one saves.
@@ -172,9 +178,11 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
           }
         }),
       )
-  const approve = permission.forSession(sessionID).pipe(
+  const pending = permission.forSession(sessionID).pipe(
     Effect.filterOrFail((requests) => requests.length > 0),
     Effect.retry(Schedule.spaced("5 millis")),
+  )
+  const approve = pending.pipe(
     Effect.flatMap(([request]) =>
       permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!)),
     ),
@@ -205,19 +213,16 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   })
   return {
     select,
+    pending,
+    approve,
+    reject: pending.pipe(Effect.flatMap(([request]) => permission.reply({ requestID: request!.id, reply: "reject" }))),
+    submit: (proposal: string) => call("qa_write", { proposal }),
     respond,
     draft,
     propose,
     // Approves the save after `change`, while the prompt is open.
     writeAfter: Effect.fnUntraced(function* (proposal: string, change: Effect.Effect<void>) {
-      yield* Effect.forkScoped(
-        permission.forSession(sessionID).pipe(
-          Effect.filterOrFail((requests) => requests.length > 0),
-          Effect.retry(Schedule.spaced("5 millis")),
-          Effect.andThen(change),
-          Effect.andThen(approve),
-        ),
-      )
+      yield* Effect.forkScoped(pending.pipe(Effect.andThen(change), Effect.andThen(approve)))
       return yield* call("qa_write", { proposal })
     }),
     write,
@@ -847,6 +852,38 @@ it.live("asks the banker about the replies that the files leave open, before one
   }),
 )
 
+it.live("a no-op, declined proposal or edit during approval leaves the previous save and archive intact", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const saved = yield* room.save("C2", "First")
+    const before = yield* room.left
+    expect(before).toMatchObject({ archived: 1, record: saved.restore!.id })
+    const original = fs.readFileSync(room.workbook)
+    const archive = path.join(room.folder, "Archive")
+    const copies = () => fs.readdirSync(archive).map((file) => fs.readFileSync(path.join(archive, file), "utf8"))
+    const next = { edits: [{ cell: "C3", value: "Second" }] }
+    const unchanged = yield* room.draft({ edits: [{ cell: "C2", value: "First" }] })
+    expect(unchanged.changes).toEqual([])
+    expect(unchanged.proposal).toBeUndefined()
+    const draft = yield* room.draft(next)
+    const writing = yield* Effect.forkScoped(Effect.exit(room.submit(draft.proposal)))
+    yield* room.reject
+    expect(Exit.isFailure(yield* Fiber.join(writing))).toBe(true)
+    expect(Exit.isFailure(yield* Effect.exit(room.submit(draft.proposal)))).toBe(true)
+    expect(yield* room.left).toEqual(before)
+    expect(fs.readFileSync(room.workbook)).toEqual(original)
+    expect(copies()).toEqual([requests])
+
+    const { proposal } = yield* room.draft(next)
+    const edited = book({ A2: 1, B2: "Provide the schedule.", C2: "Colleague" })
+    const change = Effect.sync(() => fs.writeFileSync(room.workbook, edited))
+    expect(String(yield* Effect.flip(room.writeAfter(proposal, change)))).toContain("changed")
+    expect(fs.readFileSync(room.workbook, "utf8")).toBe(edited)
+    expect(yield* room.left).toEqual({ ...before, answers: ["Colleague", undefined] })
+    expect(copies()).toEqual([requests])
+  }),
+)
+
 it.live("Stop while the copy is staged leaves nothing behind and saves nothing", () =>
   Effect.gen(function* () {
     const room = yield* deal
@@ -1194,6 +1231,68 @@ for (const held of ["staging", "replacing"] as const)
   )
 
 const installed = process.env.INSTALLED ? it.live : it.live.skip
+installed("real log: 15 new questions, 10 answers and 5 status changes share one approval and one archive", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const original = Array.from({ length: 10 }, (_, i) => ({ question: `Provide agreement ${i + 1}.` }))
+    const initial = Workbook.prepare(
+      { working: Workbook.blank(), create: true },
+      { project: "Alder", append: original },
+      "2026-01-01",
+    )
+    const before = Buffer.from(yield* WorkbookEngine.run(proc, Template.bytes(), { ...initial, sheet: Template.sheet }))
+    const room = yield* dealWith(before, "Deal", Template.sheet)
+    const append = Array.from({ length: 15 }, (_, i) => ({ question: `Provide annex ${i + 1}.` }))
+    const answers = original.map((_, i) => ({ cell: `M${i + 6}`, value: `See file ${i + 1}.` }))
+    const statuses = Array.from({ length: 5 }, (_, i) => ({ cell: `I${i + 6}`, value: "Closed" }))
+    const { proposal, changes } = yield* room.draft({ edits: [...answers, ...statuses], append })
+    const archive = path.join(room.folder, "Archive")
+    const writing = yield* Effect.forkScoped(room.submit(proposal))
+    const pending = yield* room.pending
+    expect(pending).toHaveLength(1)
+    expect(pending[0]).toMatchObject({ action: "qa_write", metadata: { required: true } })
+    expect(writing.pollUnsafe()).toBeUndefined()
+    expect(fs.readFileSync(room.workbook)).toEqual(before)
+    expect(fs.existsSync(archive)).toBe(false)
+    const today = changes[1].value.date
+    expect(today).toMatch(/^\d{4}-\d\d-\d\d$/)
+    const expected = [
+      ...answers.flatMap(({ cell, value }, i) => [`Q&A!${cell}  "" → "${value}"`, `Q&A!L${i + 6}  "" → "${today}"`]),
+      ...statuses.map(({ cell }) => `Q&A!${cell}  "Open" → "Closed"`),
+      ...append.flatMap(({ question }, i) => [
+        `Q&A!E${i + 16}  "" → ${i + 11}`,
+        `Q&A!I${i + 16}  "" → "Open"`,
+        `Q&A!K${i + 16}  "" → "${question}"`,
+        `Q&A!F${i + 16}  "" → "${today}"`,
+      ]),
+    ]
+    expect(changes).toHaveLength(85)
+    expect(pending[0]!.resources.slice(3)).toEqual(expected)
+    yield* room.approve
+    const saved = yield* Fiber.join(writing)
+    expect(saved.data.changes).toEqual(expected)
+    const files = fs.readdirSync(archive)
+    expect(files).toHaveLength(1)
+    expect(fs.readFileSync(path.join(archive, files[0]!))).toEqual(before)
+    const { working } = yield* room.inspect({})
+    expect(working.rows).toEqual([
+      ...original.map(({ question }, i) => [
+        i + 6,
+        String(i + 1),
+        question,
+        "",
+        answers[i]!.value,
+        today,
+        i < 5 ? "Closed" : "Open",
+      ]),
+      ...append.map(({ question }, i) => [i + 16, String(i + 11), question, "", "", "", "Open"]),
+    ])
+    expect(yield* room.restore(saved.restore!.id)).toBe("restored")
+    expect(fs.readFileSync(room.workbook)).toEqual(before)
+    expect(fs.readdirSync(archive)).toEqual(files)
+  }),
+)
+
 installed("real log: a save keeps every formula as it is and has Excel calculate them", () =>
   Effect.gen(function* () {
     const source = path.join(import.meta.dir, "formulas.xlsx")
