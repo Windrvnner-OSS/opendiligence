@@ -45,8 +45,16 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
       maxErrorBytes: 512,
     })
     .pipe(
-      Effect.mapError(unavailable),
-      Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(refusal(large)) }),
+      Effect.mapError(() => refusal("The workbook component stopped unexpectedly. Try again")),
+      Effect.timeoutOrElse({
+        duration: "60 seconds",
+        orElse: () =>
+          Effect.fail(
+            refusal(
+              `${batch ? "Updating" : "Reading"} the workbook took too long. Try again. If it keeps happening, the workbook may be too large`,
+            ),
+          ),
+      }),
     )
   if (result.exitCode || result.stdoutTruncated || !result.stdout.length) {
     const refused = result.stdoutTruncated ? large : reason(result.stderr.toString())

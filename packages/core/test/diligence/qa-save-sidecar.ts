@@ -3,12 +3,14 @@ import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { Cause, Effect, Exit, Fiber, Schedule } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Schedule } from "effect"
+import { TestClock } from "effect/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Installation } from "@opencode/core/diligence/installation"
+import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -36,6 +38,7 @@ import type { Columns } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { AppProcess } from "@opencode/util/process"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { tmpdir } from "../fixture/tmpdir"
@@ -1184,5 +1187,32 @@ installed("real log: a save keeps every formula as it is and has Excel calculate
       yield* room.save(cell, "Included.")
       expect(yield* read(room.workbook)).toEqual({ formulas, settings: '<calcPr calcId="124519" fullCalcOnLoad="1"/>' })
     }
+  }),
+)
+
+it.live("a workbook helper crash during a proposal leaves the log and archives untouched", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const error = yield* room.draft({ edits: [{ cell: "C2", value: "Crash the workbook helper" }] }).pipe(Effect.flip)
+    expect(error.message).toContain("stopped unexpectedly")
+    expect(fs.readFileSync(room.workbook, "utf8")).toBe(requests)
+    expect((yield* room.left).archived).toBe(0)
+  }),
+)
+
+testEffect(LayerNode.compile(AppProcess.node)).effect("a slow workbook helper reports a timeout", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const started = yield* Deferred.make<void>()
+    const run = () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+    const reading = yield* WorkbookEngine.run({ ...proc, run }, Buffer.from(requests)).pipe(
+      Effect.flip,
+      Effect.forkChild,
+    )
+    yield* Deferred.await(started)
+    yield* TestClock.adjust("60 seconds")
+    const error = yield* Fiber.join(reading)
+    expect(error.message).toContain("Reading the workbook took too long")
+    expect(error.message).not.toMatch(/missing|delete/i)
   }),
 )
