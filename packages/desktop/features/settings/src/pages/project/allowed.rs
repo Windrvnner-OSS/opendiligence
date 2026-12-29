@@ -1,6 +1,7 @@
 //! What "Allow always" saved for the project. Rules can only be removed here; the agent then asks again.
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
+use opencode_kit::model::SaveScope;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::palette::Pal;
 use rune::{El, Tx, col, row, text};
@@ -122,7 +123,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
             let name = label(rule);
             let id = rule.id.clone();
             row().key(format!("allowed-{id}")).w_full().center_y().gap(8.0)
-                .child(text(name.clone()).font(COPY).color(p.text).grow(1.0).truncate())
+                .child(text(name.clone()).font(COPY).color(p.text).grow(1.0).wrap_anywhere())
                 .child(ghost_button::<H>(p, "allowed-remove", "Remove", None, false, enabled, move |s, tx| {
                     let effect = s.settings_pages_mut().project.allowed.step(Event::Remove(id.clone()));
                     tx.instant();
@@ -137,6 +138,9 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
 
 /// The action as the approval showed it, and what it covers unless that's everything.
 fn label(rule: &Rule) -> String {
+    if rule.action == "read" && rule.resource == "*" {
+        return SaveScope::PROJECT_READ.to_owned();
+    }
     let action = if rule.action == "read" { "Read files that need approval" } else { &rule.action };
     if rule.resource == "*" { action.to_owned() } else { format!("{action}: {}", rule.resource) }
 }

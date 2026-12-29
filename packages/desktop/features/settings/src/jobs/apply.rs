@@ -213,16 +213,17 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             crate::pages::go_usage::apply_loaded(host, key, generation, go);
         }
         SettingsReply::AgentModelsLoaded { key, snapshot } => {
-            if let Some(snapshot) = snapshot {
-                tx.instant();
-                host.settings_pages_mut().roles.by_server.insert(key, snapshot);
+            tx.instant();
+            match snapshot {
+                Ok(snapshot) => { host.settings_pages_mut().roles.by_server.insert(key, snapshot); }
+                Err(e) => host.toast_failed_wire("Could not load model choices for Roles".into(), &e),
             }
         }
         SettingsReply::AgentModelSaved { key, agent_id, previous, failed } => {
             if let Some(e) = failed {
                 tx.instant();
                 host.settings_pages_mut().roles.set_model(key, &agent_id, previous);
-                host.toast_failed_wire(t!("common.requestFailed").into(), &e);
+                host.toast_failed_wire("Could not save the model for this role. The previous choice is shown.".into(), &e);
             }
         }
         SettingsReply::SecretsLoaded { server, result } => secrets::apply_loaded(host, server, result, tx),

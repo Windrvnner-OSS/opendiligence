@@ -435,7 +435,7 @@ fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: R
     } else if let Some(m) = selected {
         m.name.to_string()
     } else {
-        current.clone()
+        format!("Unavailable · {current}")
     };
 
     let anchor = spec.target.clone();

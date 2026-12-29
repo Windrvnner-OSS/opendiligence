@@ -28,7 +28,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         resources: vec!["bun run test".into()],
         message: String::new(),
         input: Vec::new(),
-        can_save: true,
+        save: opencode_kit::model::SaveScope::Patterns,
         required: false,
     });
     s.settings.auto_accept = s.fixture_run.variant == 1;

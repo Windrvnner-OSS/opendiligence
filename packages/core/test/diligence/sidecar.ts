@@ -215,6 +215,25 @@ test("a certificate failure gives advice that works in the installed app", () =>
   for (const text of [untrusted, ...invalid]) expect(text).not.toMatch(/opencode|NODE_EXTRA|verbose/i)
 })
 
+it.live("a missing helper model names the selection and where to change it", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const parent = yield* sessions.create({ location })
+    const agent = Agent.ID.make("general")
+    const model = Model.Ref.make({ id: Model.ID.make("retired"), providerID: Provider.ID.make("fixture") })
+    const helper = yield* sessions.create({ parentID: parent.id, agent, model })
+    const failure = yield* context.resolveModel(helper, { kind: "primary", agent }).pipe(Effect.flip)
+    expect(toSessionError(failure)).toMatchObject({
+      type: "provider.no-route",
+      message: expect.stringMatching(/fixture\/retired.*Settings > Roles/),
+    })
+    expect((yield* sessions.get(helper.id)).model).toEqual(helper.model)
+  }),
+)
+
 it.live("desktop Core limits real tool snapshots, attachments and restored sessions", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -498,7 +517,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       const fiber = yield* call("read", { path }).pipe(Effect.forkScoped)
       while (true) {
         const [request] = yield* permissions.list()
-        if (request) return { fiber, requestID: request.id }
+        if (request) return { fiber, requestID: request.id, save: request.save }
         yield* Effect.sleep(10)
       }
     })
@@ -563,6 +582,20 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect(yield* permissions.get(persistent.id)).toBeUndefined()
     const saved = yield* PermissionSaved.Service
     expect((yield* saved.list({ projectID: project.id })).map((rule) => rule.resource)).toEqual(claim.resources)
+    // A real local read offers a broader grant than that single-resource rule.
+    const broad = yield* pending("VDR/new.txt")
+    expect(broad.save).toEqual(["*"])
+    yield* permissions.reply({ requestID: broad.requestID, reply: "always" })
+    expect(JSON.stringify((yield* Fiber.join(broad.fiber)).content)).toContain("New arrival")
+    const future = { action: "read", sessionID: current.id, resources: ["VDR/future.txt"] }
+    expect(yield* permissions.allows(future)).toBe(true)
+    expect(yield* saved.list({ projectID: other.id })).toEqual([])
+    expect((yield* call("read", { path: "Private.txt" }).pipe(Effect.result))._tag).toBe("Failure")
+    const wildcard = (yield* saved.list({ projectID: project.id })).find((rule) => rule.resource === "*")
+    if (!wildcard) throw new Error("Expected a saved project read grant")
+    yield* saved.remove(wildcard.id)
+    expect(yield* permissions.allows(future)).toBe(false)
+    expect(yield* permissions.allows({ sessionID: current.id, ...claim })).toBe(true)
     expect(yield* Effect.promise(() => Bun.file(path.join(root, "Private.txt")).text())).toBe("Excluded")
   }),
 )
@@ -2006,6 +2039,17 @@ it.live("financial models use full-precision cells and label estimates and incom
         outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
         scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
       })
+      expect(recalculated.metadata?.warning).toBeUndefined()
+      const unsaved = "Model/Unsaved.xlsx"
+      yield* Effect.promise(() =>
+        fs.copyFile(path.join(fixtures, "office/circular-unsaved.xlsx"), path.join(location.directory, unsaved)),
+      )
+      const unchecked = yield* invoke("financial_model", { source: unsaved, outputs: ["Debt!B1"] })
+      const item = unchecked.content[0]
+      if (item?.type !== "text") throw new Error("Expected Calc warnings")
+      const notes = JSON.parse(item.text).warnings
+      expect(notes.join(" ")).toContain("unverified")
+      expect(unchecked.metadata?.warning).toEqual({ summary: "Some results are unverified", details: notes })
       // A helper recalculates the same model.
       const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
       const delegated = yield* (yield* context.select(helper.id)).tools.execute({

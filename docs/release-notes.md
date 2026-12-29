@@ -114,7 +114,7 @@ Open `dist` in the checkout to find the Mac ZIP, Windows installer or Debian pac
 
 1. Choose an authorized provider or a custom endpoint and a model with tool support. Open a deal folder, then grant access to the files you want the agent to use. You can remove the project from the app without deleting those files.
 2. Ask a question about a document and follow its citation to the workbook cell, PDF page or line. If you remove a file from the deal, your chats go on, but can no longer open it.
-3. Confirm a **disposable copy** of a Q&A workbook and its sheet. Ask for unresolved questions and review the proposed edits. Before overwriting the confirmed log, OpenDiligence archives the original file beside it. Restore checks for later edits. Keep Auto Accept off if you want to approve each batch yourself.
+3. Confirm a **disposable copy** of a Q&A workbook and its sheet. Ask for unresolved questions and review the proposed edits. Before overwriting the confirmed log, OpenDiligence archives the original file beside it. Restore checks for later edits. Every Q&A save requires your manual approval of the displayed batch, even with Auto Accept on.
 4. Add a file and ask what changed. Tracking runs locally. AI review runs on request. Try a cash-flow sensitivity on selected inputs and check the assumptions, units and source figures.
 
 For a rotated key, use **Settings → Providers → Replace API key**. If you signed out, select **Sign in again** and enter a valid key for the same provider and endpoint. Retry requests that failed while the key was invalid. Your work stays on the device.

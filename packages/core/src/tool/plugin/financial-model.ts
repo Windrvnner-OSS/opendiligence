@@ -382,7 +382,9 @@ export const Plugin = {
               const metadata =
                 result.macroModules || skipped
                   ? { warning: { summary: "Macro-dependent values unverified", details: notes } }
-                  : undefined
+                  : notes.length
+                    ? { warning: { summary: "Some results are unverified", details: notes } }
+                    : undefined
               const content = JSON.stringify({
                 warnings: notes,
                 ...details,

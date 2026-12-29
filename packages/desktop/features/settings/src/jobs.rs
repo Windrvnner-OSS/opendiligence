@@ -283,7 +283,7 @@ pub enum SettingsReply {
     },
     AgentModelsLoaded {
         key: ServerKey,
-        snapshot: Option<AgentModelsSnapshot>,
+        snapshot: Result<AgentModelsSnapshot, WireError>,
     },
     AgentModelSaved {
         key: ServerKey,
@@ -518,7 +518,8 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::GoUsageLoaded { key, generation, go }
         }
         SettingsRequest::LoadAgentModels { key } => {
-            let snapshot = srv.get_json_with("/api/config", parse_global_agent_models_bytes).ok().flatten();
+            let snapshot = srv.get_json_with("/api/config", parse_global_agent_models_bytes)
+                .and_then(|value| value.ok_or_else(|| WireError::from("The service returned unreadable role settings.")));
             SettingsReply::AgentModelsLoaded { key, snapshot }
         }
         SettingsRequest::SetAgentModel { key, agent_id, value, previous } => {
