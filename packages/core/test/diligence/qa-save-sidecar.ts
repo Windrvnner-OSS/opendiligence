@@ -1336,6 +1336,8 @@ installed("real log: 15 new questions, 10 answers and 5 status changes share one
     expect(files).toHaveLength(1)
     expect(fs.readFileSync(path.join(archive, files[0]!))).toEqual(before)
     const { working } = yield* room.inspect({})
+    expect(working.columns.party).toBe("G")
+    expect(working.headings.G).toBe("Asking Party / Firm")
     expect(working.rows).toEqual([
       ...original.map(({ question }, i) => [
         i + 6,
@@ -1345,8 +1347,9 @@ installed("real log: 15 new questions, 10 answers and 5 status changes share one
         answers[i]!.value,
         today,
         i < 5 ? "Closed" : "Open",
+        "",
       ]),
-      ...append.map(({ question }, i) => [i + 16, String(i + 11), question, "", "", "", "Open"]),
+      ...append.map(({ question }, i) => [i + 16, String(i + 11), question, "", "", "", "Open", ""]),
     ])
     expect(yield* room.restore(saved.restore!.id)).toBe("restored")
     expect(fs.readFileSync(room.workbook)).toEqual(before)
