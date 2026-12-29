@@ -86,6 +86,26 @@ test("a new log names the project and appends to the template", () => {
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
 })
 
+test("an unresolved question number prevents guessing the next one", () => {
+  const append = [{ question }, { question: "Other" }]
+  for (const uncalculated of [["A3", "A4"], ["A4"]]) {
+    const cells = { ...sheet.cells, A3: uncalculated.includes("A3") ? null : 1, A4: null }
+    const working = Workbook.log([{ ...sheet, cells, formulas: [uncalculated], uncalculated }])
+    expect(() => prepare({ working }, { append })).toThrow(`Requests!${uncalculated[0]} has no saved question number`)
+    const given = append.map((entry, i) => ({ ...entry, number: i + 3 }))
+    const { changes } = prepare({ working }, { append: given })
+    expect(changes.filter(({ cell }) => cell.startsWith("A"))).toMatchObject([
+      { cell: "A5", value: 3 },
+      { cell: "A6", value: 4 },
+    ])
+  }
+  // A prepared formula can become an unresolved number within this batch.
+  const cells = { ...sheet.cells, A5: null }
+  const working = Workbook.log([{ ...sheet, cells, formulas: [["A4", "A5"]], uncalculated: ["A5"] }])
+  expect(prepare({ working }, { append: [{ question }] }).changes.map(({ cell }) => cell)).toEqual(["D5", "B5"])
+  expect(() => prepare({ working }, { append })).toThrow("Requests!A5 has no saved question number")
+})
+
 test("existing formulas stay in their cells and are never copied to a new row", () => {
   // Only the first new row has them.
   const cells = { ...sheet.cells, A5: 3, D5: null, G2: "Date of Question", G4: "2026-12-18", G5: "" }
@@ -531,6 +551,13 @@ test("a new question goes into the next prepared row and keeps its number and st
     return prepare({ working }, { append: [{ question }] }).changes.find((c) => c.cell === "B5")?.source
   }
   expect(lines(question)).toBe("keeps No. 13")
+  const closed = { cells: { ...sheet.cells, A5: 13, D5: "Closed" } }
+  expect(lines(question, closed)).toBe("keeps No. 13 · keeps status Closed")
+  const working = Workbook.log([{ ...sheet, ...closed }])
+  const entry = { question, status: "Open" }
+  const batch = prepare({ working }, { append: [entry] })
+  expect(batch.changes).toMatchObject([{ cell: "B5", source: "keeps No. 13 · keeps status Closed" }])
+  expect(batch.notes).toEqual(["Requests!D5 keeps its status instead of Open"])
   expect(lines("Please provide the schedule.")).toBe("keeps No. 13 · Same question as row 3, row 4")
   expect(lines(question, { cells: sheet.cells, hidden: { A5: 13 }, hiddenRows: [[5, 5]] })).toBe(
     "keeps No. [hidden row 5] 13",
@@ -623,7 +650,7 @@ test("passes on only the helper's refusals that are meant for the banker", () =>
 })
 
 test("a plain totals row is a boundary even when the label is in the Question column", () => {
-  const append = (row: number) => {
+  const append = (row: number, spare: Sheet["cells"] = {}) => {
     const cells = {
       A1: "ID",
       B1: "Question",
@@ -636,12 +663,18 @@ test("a plain totals row is a boundary even when the label is in the Question co
       C3: 200,
       ["B" + row]: "Total",
       ["C" + row]: 300,
+      ...spare,
     }
     const working = Workbook.log([{ ...sheet, cells, formulas: [["C" + row]], reads: [["C2", "C3", ["C" + row]]] }])
     expect(working.questions).toEqual([2, 3])
     return prepare({ working }, { append: [{ question }] })
   }
   expect(() => append(4)).toThrow("make room above row 4")
+  expect(() => append(4, { A5: 3 })).toThrow("make room above row 4")
+  expect(append(5, { A6: 3 }).changes).toMatchObject([
+    { cell: "A4", value: 4 },
+    { cell: "B4", value: question },
+  ])
   expect(append(5)).toMatchObject({
     changes: [
       { cell: "A4", value: 3 },

@@ -596,7 +596,7 @@ for (const { name, file, sheet, first, second } of [
     name: "new questions go into the prepared rows and keep their numbers",
     file: "prepared.xlsx",
     sheet: { cells: { ...rows, D3: "Open", A5: 3, D5: "New", A6: 5 } },
-    first: ['Requests!B5  "" → "Provide the 2025 tax return."  ·  keeps No. 3'],
+    first: ['Requests!B5  "" → "Provide the 2025 tax return."  ·  keeps No. 3 · keeps status New'],
     second: ['Requests!D6  "" → "Open"', 'Requests!B6  "" → "Confirm the tax residence."  ·  keeps No. 5'],
   },
   {
@@ -612,8 +612,8 @@ for (const { name, file, sheet, first, second } of [
         ["E2", "E4", "E5"],
       ],
     },
-    first: ['Requests!A4  "" → 3', 'Requests!B4  "" → "Provide the 2025 tax return."'],
-    second: ['Requests!A5  "" → 4', 'Requests!B5  "" → "Confirm the tax residence."'],
+    first: ['Requests!A4  "" → 3', 'Requests!B4  "" → "Provide the 2025 tax return."  ·  keeps status Open'],
+    second: ['Requests!A5  "" → 4', 'Requests!B5  "" → "Confirm the tax residence."  ·  keeps status Open'],
   },
 ])
   it.live(`real log: ${name}`, () =>

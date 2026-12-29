@@ -241,7 +241,7 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   // Only text is a question. A number or date in its column is a count or a note.
   const asked = (header: number) =>
     filled("question", header).flatMap(({ row, value }) => (typeof value === "string" && !isExact(value) ? [row] : []))
-  return { columns, at, get, filled, asked }
+  return { columns, at, get, filled, asked, total }
 }
 export function log(
   book: readonly Sheet[],
@@ -626,14 +626,24 @@ export function prepare(
     const named = [...new Set(readers)]
     if (named.length) notes.push(`Formulas that will miss new questions: ${named.join(", ")}`)
     used.unshift(...numbers(prepared))
+    // A prepared formula can also gain a question in this batch.
+    const unknown = [...questions, ...input.append.map((_, i) => start + i)]
+      .map((row) => w.at("number", row))
+      .find((cell) => formulas.has(cell) && cells[cell] == null)
     for (const [i, entry] of input.append.entries()) {
       const row = start + i
       appended.push(row)
       if (isHidden(sheet, row)) notes.push(`New question in hidden row ${row}`)
       const kept =
         prepared.includes(row) || formulas.has(w.at("number", row)) ? (numbers([row])[0] ?? undefined) : undefined
-      const keeps = !prepared.includes(row) ? undefined : `keeps No. ${marked(sheet, w.at("number", row))}`
-      const number = kept ?? entry.number ?? nextNumber(used)
+      const status = marked(sheet, w.at("status", row))
+      const keeps = [
+        prepared.includes(row) && `keeps No. ${marked(sheet, w.at("number", row))}`,
+        status && `keeps status ${status}`,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+      const number = kept ?? entry.number ?? (unknown ? undefined : nextNumber(used))
       if (kept === undefined && inUse(number))
         throw new Error(`Question number ${number} is already in use. Supply another, or leave it out.`)
       if (entry.raised) checkDate(entry.raised, `Append row ${row}`)
@@ -649,9 +659,13 @@ export function prepare(
         const formula = formulas.has(cell) && (own || key === "raised")
         const filled = formula || (own && w.get(key as Field, row))
         if (filled && supplied && `${value}` !== w.get(key as Field, row))
-          notes.push(`${sheet.name}!${cell} keeps its ${formula ? "formula" : "number"} instead of ${value}`)
+          notes.push(`${sheet.name}!${cell} keeps its ${formula ? "formula" : key} instead of ${value}`)
         if (!cell || filled) continue
         if (key === "number" && value === undefined) {
+          if (unknown)
+            throw new Error(
+              `${sheet.name}!${unknown} has no saved question number. Recalculate and save the workbook in Excel or ask the banker for the new question numbers.`,
+            )
           const secret = [...numbered, ...prepared].find(
             (row) => isHidden(sheet, row) && used.at(-1) === numbers([row])[0],
           )
@@ -768,12 +782,14 @@ function place(
     ({ col, row }) => !prepared.includes(row) || (col !== w.columns.number && col !== w.columns.status),
   )
   // Use the next prepared rows or the blank space before a total or other content.
+  const total = rows.find(({ col, row }) => col === w.columns.question && w.all.total(row))
   const next = prepared[0] ?? 0
-  const open = next > 0 && !isHidden(sheet, next) && below.every(({ row }) => row !== next)
+  const open =
+    next > 0 && (!total || next < total.row) && !isHidden(sheet, next) && below.every(({ row }) => row !== next)
   const free = (below.at(-1)?.row ?? last) + 1
   const start = open
     ? next
-    : below.some(({ cell }) => !(cell in sheet.hidden))
+    : total || below.some(({ cell }) => !(cell in sheet.hidden))
       ? last + 1
       : (prepared.find((row) => row >= free) ?? free)
   const end = start + count - 1
@@ -781,7 +797,7 @@ function place(
     throw new Error(
       `${sheet.name} has a totals row at row ${table.rows[1]}. In Excel, make room above it for the new questions.`,
     )
-  const blocked = below.find(({ row }) => row >= start && row <= end)
+  const blocked = total && end >= total.row ? total : below.find(({ row }) => row >= start && row <= end)
   if (blocked) {
     const where = isHidden(sheet, blocked.row) ? "hidden " : ""
     throw new Error(
