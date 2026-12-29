@@ -90,6 +90,13 @@ impl App {
                 );
                 return;
             }
+            // Keep the draft intact after switching to a model that cannot see its images.
+            if !session_view::composer::ComposerHost::composer_accepts_images(self)
+                && self.composer_ext.attach.files.iter().any(|f| f.mime.starts_with("image/"))
+            {
+                crate::status_toast::say(self, session_view::composer::attachments::NO_IMAGE_INPUT, String::new());
+                return;
+            }
         }
         // An undo of a queued prompt holds the submit; a queued prompt open in the composer goes
         // back to the queue (Return / Alt+Return) or steers (Mod+Return) instead of a new send

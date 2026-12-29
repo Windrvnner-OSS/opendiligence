@@ -8,6 +8,9 @@ import { afterAll, expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
+import { BlobStore } from "@opencode/core/blob-store"
+import { Flag } from "@opencode/core/flag"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Database } from "@opencode/core/database/database"
 import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
@@ -46,7 +49,7 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
-import { AIError, Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
+import { AIError, Media, Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
@@ -114,6 +117,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Agent.node,
+      BlobStore.node,
       SessionInbox.node,
       Bus.node,
       Skill.node,
@@ -885,6 +889,86 @@ function sparseTextPdf(fixture: string) {
   )
 }
 
+it.live("a queued screenshot can be edited only while attached to this chat", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const location = yield* Location.Service
+    const { db } = yield* Database.Service
+    yield* Plugin.awaitActivation
+    const chat = yield* sessions.create({ location })
+    const other = yield* sessions.create({ location })
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const outside = yield* tmpdirScoped()
+    const name = "screenshot.png"
+    const file = path.join(outside.path, name)
+    yield* Effect.promise(() => fs.writeFile(file, Buffer.from(png, "base64")))
+    const queue = (sessionID: Session.ID, uri: string, text = "Review") =>
+      sessions.prompt({ sessionID, text, files: [{ uri, name }], delivery: "queue", resume: false })
+    // Paste, drop and Choose all supply the image bytes, never a grant for the containing directory.
+    const original = yield* queue(chat.id, `data:image/png;base64,${png}`)
+    const [item] = yield* SessionInbox.listWithRefs(db, chat.id)
+    const image = item?.type === "user" && item.payload.files?.[0]
+    if (!image || !("uri" in image)) throw new Error("Expected a stored image reference")
+    expect(image.source.type).toBe("inline")
+    const denied = "Choose a file enabled in Project Settings."
+    expect((yield* queue(other.id, image.uri).pipe(Effect.flip)).message).toBe(denied)
+    // Even a selected path to the same bytes in the other chat must keep going through the path check.
+    const projects = yield* Project.Service
+    const project = yield* projects.resolve(location.directory)
+    const selected = path.join(location.directory, "VDR", name)
+    yield* Effect.promise(() => fs.cp(file, selected))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    yield* queue(other.id, pathToFileURL(selected).href)
+    expect((yield* queue(other.id, image.uri).pipe(Effect.flip)).message).toBe(denied)
+    yield* Effect.promise(() => fs.unlink(selected))
+    const edited = yield* queue(chat.id, image.uri, "Edited")
+    expect(edited.payload.files).toMatchObject([{ mime: "image/png", data: png }])
+    yield* sessions.cancelInbox({ sessionID: chat.id, inboxID: original.id })
+    yield* inbox.promote(chat.id, "input")
+    const messages = toLLMMessages(yield* sessions.messages({ sessionID: chat.id }), {
+      id: Model.ID.make("model"),
+      providerID: Provider.ID.make("provider"),
+    })
+    const sent = (input: string[]) =>
+      SessionModelRequest.unsupportedParts(messages, { tools: true, input, output: ["text"] }).flatMap((message) =>
+        message.role === "user" ? message.content : [],
+      )
+    expect(sent(["text", "image"])).toEqual([
+      TextPart.make("Edited"),
+      { type: "media", filename: name, media: Media.base64(png, "image/png") },
+    ])
+    expect(sent(["text"])).toEqual([
+      TextPart.make("Edited"),
+      TextPart.make(`ERROR: Cannot read "${name}" (this model does not support image input). Inform the user.`),
+    ])
+    // Rewind restores the delivered message's original attachments to this chat's composer.
+    expect((yield* queue(chat.id, image.uri)).payload.files).toEqual(edited.payload.files)
+    const neighbor = path.join(outside.path, "neighbor.png")
+    yield* Effect.promise(() => fs.copyFile(file, neighbor))
+    const pdf = path.join(outside.path, "other.pdf")
+    yield* Effect.promise(() => fs.cp(path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"), pdf))
+    for (const uri of [
+      pathToFileURL(file).href,
+      pathToFileURL(neighbor).href,
+      pathToFileURL(pdf).href,
+      "data:image/png;base64,JVBERi0xLjQ=",
+      "data:image/png;base64,dGV4dA==",
+    ]) {
+      expect((yield* queue(chat.id, uri).pipe(Effect.flip)).message).toBe(denied)
+    }
+  }).pipe(
+    Effect.provide(
+      Flag.testLayer([
+        new Document({
+          type: "document",
+          info: new Info({ experimental: new ConfigExperimental.Info({ media_blob: true }) }),
+        }),
+      ]),
+    ),
+  ),
+)
+
 it.live("a PDF attached to a prompt is left to the read tool when the model can't take PDFs", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -903,7 +987,7 @@ it.live("a PDF attached to a prompt is left to the read tool when the model can'
       files: [{ uri: pathToFileURL(file).href, name: "teaser.pdf" }],
       resume: false,
     })
-    // Only a selected file on disk can be attached, so there is always a path to read.
+    // A PDF still needs a selected path.
     const inline = `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`
     for (const uri of [inline, `media:${"0".repeat(64)}`]) {
       const refused = yield* sessions

@@ -325,6 +325,23 @@ export function describe(files: ReadonlyArray<Attachment>, meta: ReadonlyMap<str
   })
 }
 
+/** Queue edits and rewinds reuse inline attachments. Tool results and path-backed files don't grant that access. */
+export const attachedInline = (db: DatabaseService, sessionID: SessionSchema.ID, uri: SessionStored.Ref) =>
+  db
+    .get(
+      sql`
+        SELECT 1 FROM (
+          SELECT payload FROM ${SessionInboxTable} WHERE session_id = ${sessionID} AND type = 'user'
+          UNION ALL
+          SELECT data FROM ${SessionMessageTable} WHERE session_id = ${sessionID} AND type = 'user'
+        ) AS prompt, json_each(prompt.payload, '$.files') AS file
+        WHERE json_extract(file.value, '$.uri') = ${uri}
+          AND json_extract(file.value, '$.source.type') = 'inline'
+        LIMIT 1
+      `,
+    )
+    .pipe(Effect.orDie, Effect.map(Boolean))
+
 /**
  * One blob's type and bytes, for the experimental media route and `media:` prompt attachments. Only a blob some
  * message or inbox item still references is readable; an unreferenced one awaiting its sweep reads as missing.

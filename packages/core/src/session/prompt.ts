@@ -21,7 +21,7 @@ import { AttachmentError, SkillNotFoundError } from "./error.js"
 import { SessionStored } from "./stored.js"
 
 // Image types the resizer can decode; others such as HEIC and AVIF go to the provider unchanged.
-const RESIZABLE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"])
+const RESIZABLE_IMAGE_MIMES = new Set([...Mime.inlineImages, "image/bmp"])
 
 export type Input = {
   text: string
@@ -77,6 +77,8 @@ export const References = Schema.Struct({
   ),
 })
 
+const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
+
 export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   input: PromptInput.Prompt,
   options: { stage: boolean; session?: Session.Info; metadata?: unknown },
@@ -84,12 +86,11 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   const db = (yield* Database.Service).db
   const scope = Diligence.desktop && options.session ? yield* Diligence.scopeFor(db, options.session.id) : undefined
   if (Diligence.desktop) {
-    if (!scope)
+    if (!scope || !options.session)
       return yield* new AttachmentError({
         uri: "",
         message: "This chat belongs to an earlier installation or sign-in. Start a new chat.",
       })
-    const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
     const refs = yield* Schema.decodeUnknownEffect(References)(options.metadata ?? {}).pipe(Effect.mapError(denied))
     for (const ref of [...(refs.attachments ?? []), ...(refs.comments ?? [])]) {
       if ("path" in ref) {
@@ -100,6 +101,14 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
       }
     }
     for (const file of input.files ?? []) {
+      if (file.source?.type !== "uri") {
+        // Inline bytes are checked by content after decoding, before anything is staged.
+        if (file.uri.startsWith("data:")) continue
+        if (Schema.is(SessionStored.Ref)(file.uri)) {
+          if (!(yield* SessionBlob.attachedInline(db, options.session.id, file.uri))) return yield* denied()
+          continue
+        }
+      }
       yield* Effect.tryPromise({
         try: () => Diligence.attachment(scope, file.uri),
         catch: denied,
@@ -145,6 +154,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
   const ref = Schema.decodeUnknownOption(SessionStored.Ref)(input.uri)
   if (Option.isSome(ref)) {
     const blob = yield* readBlobAttachment(ref.value)
+    if (Diligence.desktop && !Mime.inlineImages.has(blob.mime)) return yield* denied()
     return FileAttachment.create({
       data: Base64.make(Buffer.from(blob.data).toString("base64")),
       mime: blob.mime,
@@ -173,6 +183,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     })
 
   const detected = resolved.mime ?? Mime.detect(resolved.bytes)
+  if (Diligence.desktop && resolved.source.type === "inline" && !Mime.inlineImages.has(detected)) return yield* denied()
   const fileName = resolved.name ?? input.name
   const mime =
     detected === "application/octet-stream"

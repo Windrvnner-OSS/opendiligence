@@ -24,8 +24,6 @@ import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment, Prompt } from "@opencode/schema/prompt"
 
-const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-
 const media = (file: FileAttachment): MediaPart => ({
   type: "media",
   media: Media.base64(file.data, file.mime),
@@ -71,7 +69,7 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
 export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
 
 const isMediaAttachment = (file: FileAttachment) =>
-  imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
+  Mime.inlineImages.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
 
 export const canInline = (file: FileAttachment) =>
   file.mime === "text/plain" || file.mime === "application/x-directory" || isMediaAttachment(file)

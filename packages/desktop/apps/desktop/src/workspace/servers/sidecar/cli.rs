@@ -1,7 +1,14 @@
 //! Runs the service packaged with this app.
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::{Command, Stdio};
+use std::sync::{OnceLock, mpsc};
+use std::time::Duration;
+
+/// The first --version after an update can take several seconds while antivirus scans it
+/// (desktop-cli.ts:17). The other commands have no limit: they can wait for a person who unlocks
+/// the Keychain or keyring.
+const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) const ERR_CLI_NOT_FOUND: &str =
     "The matching OpenDiligence service is missing or damaged. Repair the installation.";
@@ -12,6 +19,8 @@ const ERR_CREDENTIAL_STORE: &str = "OpenDiligence cannot use the system credenti
     Unlock it, allow OpenDiligence access, then open OpenDiligence again.";
 const ERR_INSTALLATION: &str = "OpenDiligence cannot open its installation data. Close other OpenDiligence \
     windows and try again, or restore the .opendiligence folder in your home folder from a backup.";
+const ERR_TIMED_OUT: &str = "The OpenDiligence service did not answer within 30 seconds. A virus scanner may still be \
+    checking it. Wait a minute, then open OpenDiligence again.";
 
 pub(super) fn version() -> Option<&'static str> {
     option_env!("OPENCODE_CLI_VERSION").filter(|v| !v.is_empty())
@@ -41,6 +50,53 @@ fn run(file: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn run_version(binary: &Path) -> Result<String, String> {
+    let mut cmd = Command::new(binary);
+    cmd.env_clear().envs(super::shell_env::service_env());
+    cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|_| ERR_CLI_NOT_FOUND)?;
+    let mut stdout = child.stdout.take();
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("opencode-cli-ver".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut out) = stdout {
+                let _ = out.take(64 << 10).read_to_end(&mut buf);
+            }
+            tx.send(buf).ok();
+        })
+        .ok();
+    let deadline = rune::time::Instant::now() + RUN_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if rune::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ERR_TIMED_OUT.into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ERR_CLI_NOT_FOUND.into());
+            }
+        }
+    };
+    if !status.success() {
+        return Err(ERR_INSTALLATION.into());
+    }
+    let bytes = rx.recv_timeout(Duration::from_millis(250)).unwrap_or_default();
+    Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
 static VERIFIED: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn resolve() -> Result<PathBuf, String> {
@@ -49,7 +105,7 @@ pub(crate) fn resolve() -> Result<PathBuf, String> {
         let os = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
         let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
         let expected = format!("OpenDiligence {} {os}-{arch}", version().ok_or(ERR_CLI_NOT_FOUND)?);
-        if run(&path, &["--version"])? != expected {
+        if run_version(&path)? != expected {
             return Err(ERR_CLI_NOT_FOUND.into());
         }
         VERIFIED.set(path.clone()).ok();
