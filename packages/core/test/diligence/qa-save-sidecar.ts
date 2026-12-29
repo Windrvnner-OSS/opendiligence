@@ -635,7 +635,7 @@ it.live("a question the banker dictates needs no search, also in a long log and 
     )
     const room = yield* dealWith(book(long))
     const { inspection, working, evidence } = yield* room.inspect({})
-    expect(working.next).toBeDefined()
+    expect(working.more).toBe(true)
     expect(evidence).toBeUndefined()
     yield* room.ask("Add: is there a parent guarantee?")
     const { changes } = yield* room.prepare({ inspection, append: [{ question: "Is there a parent guarantee?" }] })
@@ -743,7 +743,10 @@ it.live("real log: imports replies with edits and new questions under one approv
       { cell: "E4", value: "2026-12-20" },
     ]
     const append = [{ question: "Provide the annex." }]
-    const { notes, prompt, manual } = yield* room.propose({ edits, append }, { returned: "Deal/Return.xlsx" })
+    const { notes, prompt, manual } = yield* room.propose(
+      { edits, append, importReplies: true },
+      { returned: "Deal/Return.xlsx" },
+    )
     expect(manual).toBe(true)
     expect(notes).toEqual([
       "4 replies in the returned copy: 2 matched, 2 with no row in the log",
@@ -771,6 +774,41 @@ it.live("real log: imports replies with edits and new questions under one approv
     expect(working.rows[3][2]).toBe("Provide the annex.")
     expect(fs.readdirSync(path.join(room.folder, "Archive"))).toHaveLength(1)
     expect(fs.readFileSync(path.join(room.folder, "Return.xlsx"))).toEqual(Buffer.from(returned))
+  }),
+)
+
+it.live("a continuation keeps each workbook's headings and comparison alone imports nothing", () =>
+  Effect.gen(function* () {
+    const rows = (column: string, count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [column + (i + 2), `Request ${i}`]))
+    const room = yield* dealWith(book(rows("B", 71)))
+    const roles = { returned: "Deal/Buyer.xlsx", sent: "Deal/Sent.xlsx" }
+    const buyer = path.join(room.folder, "Buyer.xlsx")
+    fs.writeFileSync(buyer, book({ B1: "Reply", C1: "Request", B2: "Yes.", ...rows("C", 39) }))
+    fs.writeFileSync(path.join(room.folder, "Sent.xlsx"), book({ C1: "Response", ...rows("B", 36) }))
+    const first = yield* room.inspect(roles)
+    expect(first.continuation).toBeDefined()
+    const second = yield* room.inspect({ continuation: first.continuation })
+    const last = yield* room.inspect({ continuation: second.continuation })
+    for (const page of [first, second, last]) {
+      expect(page.working).toMatchObject({ headings: { B: "Question" }, columns: { question: "B" } })
+      expect(page.returned).toMatchObject({ headings: { B: "Reply" }, columns: { answer: "B", question: "C" } })
+      expect(page.sent).toMatchObject({ headings: { C: "Response" }, columns: { answer: "C" } })
+    }
+    expect(second.returned.rows).toHaveLength(4)
+    expect(second.sent.rows).toHaveLength(1)
+    expect(last.working.rows[0][0]).toBe(72)
+    expect(last.continuation).toBeUndefined()
+    const edits = [{ cell: "D2", value: "Open" }]
+    expect(String(yield* Effect.flip(room.prepare({ inspection: first.inspection, edits })))).toContain(
+      "no longer current",
+    )
+    const draft = yield* room.prepare({ inspection: last.inspection, edits })
+    expect(draft.changes.map(({ cell }: { cell: string }) => cell)).toEqual(["D2"])
+    expect(String(yield* Effect.flip(room.draft({ importReplies: true })))).toContain("returned")
+    const { continuation } = yield* room.inspect(roles)
+    fs.writeFileSync(buyer, book({}))
+    expect(String(yield* Effect.flip(room.inspect({ continuation })))).toContain("changed")
   }),
 )
 
@@ -807,7 +845,7 @@ it.live("asks the banker about the replies that the files leave open, before one
     const roles = { returned: "Deal/Return.xlsx" }
     yield* Effect.sync(() => save({ B2: lease, C2: "Uploaded.", B3: "Any audits?", C3: "None." }))
     const picking = yield* Effect.forkScoped(room.respond({ "row 2": "3" }))
-    const { prompt } = yield* room.propose({}, roles)
+    const { prompt } = yield* room.propose({ importReplies: true }, roles)
     expect(yield* Fiber.join(picking)).toMatchObject([
       {
         key: "row 2",
@@ -832,13 +870,13 @@ it.live("asks the banker about the replies that the files leave open, before one
     // Dismissing the question ends the step, as it does for the model's own questions.
     yield* Effect.sync(() => save({ B2: lease, C2: "Signed." }))
     yield* Effect.forkScoped(room.respond())
-    expect(Exit.isFailure(yield* Effect.exit(room.draft({}, roles)))).toBe(true)
+    expect(Exit.isFailure(yield* Effect.exit(room.draft({ importReplies: true }, roles)))).toBe(true)
     // The banker picks none of the rows. Without a change there is no approval, so the list is a question.
     yield* Effect.sync(() => save({ B2: lease, C2: "Signed.", B3: "Any audits?", C3: "None." }))
     const reading = yield* Effect.forkScoped(
       room.respond({ "row 2": "none" }).pipe(Effect.andThen(room.respond({ left: "ok" }))),
     )
-    const { changes, notes } = yield* room.draft({}, roles)
+    const { changes, notes } = yield* room.draft({ importReplies: true }, roles)
     expect(changes).toEqual([])
     expect(yield* Fiber.join(reading)).toMatchObject([
       {
@@ -852,7 +890,7 @@ it.live("asks the banker about the replies that the files leave open, before one
     expect(notes[0]).toBe("2 replies in the returned copy: 1 already in the log, 1 with no row in the log")
     // The direct edit is distinct from the skipped reply even if the words are the same.
     yield* Effect.forkScoped(room.respond({ "row 2": "none" }))
-    const mixed = yield* room.propose({ edits: [{ cell: "C2", value: "Signed." }] }, roles)
+    const mixed = yield* room.propose({ importReplies: true, edits: [{ cell: "C2", value: "Signed." }] }, roles)
     expect(mixed.prompt.slice(3)).toEqual([...notes, 'Requests!C2  "" → "Signed."  ·  Direct edit'])
   }),
 )
