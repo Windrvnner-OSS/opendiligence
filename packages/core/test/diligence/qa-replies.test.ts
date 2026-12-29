@@ -49,13 +49,14 @@ function compare(
   returned: Row[],
   sent?: Row[],
   picked?: Record<string, string>,
+  suggestions?: Parameters<typeof Replies.prepare>[2],
 ) {
   const logs = {
     working: Array.isArray(working) ? log(working) : working,
     returned: copy(returned),
     sent: sent && copy(sent),
   }
-  return summary(Replies.prepare(logs, picked))
+  return summary(Replies.prepare(logs, picked, suggestions))
 }
 const summary = ({ changes, questions, notes }: ReturnType<typeof Replies.prepare>) => ({
   written: changes
@@ -156,8 +157,18 @@ test("a copy without the firms is matched by the rest, or the banker picks the f
   const replies = [others[0]!, answer({ Question: lease }, "One."), others[1]!, answer({ Question: lease }, "Two.")]
   // One firm asked it.
   expect(compare([stone!], [replies[1]!])).toMatchObject({ written: ["3: One."], asked: [] })
-  // Two did. The questions beside them, the reference or the sent copy tell them apart.
-  expect(compare(working, replies)).toMatchObject({ written: ["4: One.", "6: Two."], asked: [] })
+  // Two did. Order alone cannot tell them apart, even with a sent copy.
+  expect(compare(working, replies)).toMatchObject({
+    written: [],
+    asked: [
+      ["row 4", "4", "6", "none"],
+      ["row 6", "4", "6", "none"],
+    ],
+  })
+  expect(compare(working, replies, undefined, { "row 4": "4", "row 6": "6" })).toMatchObject({
+    written: ["4: One.", "6: Two."],
+    asked: [],
+  })
   const sorted = [apollo!, stone!, ...others.slice(0, 2)]
   const [one, two] = [replies[1]!, replies[3]!]
   expect(compare(sorted, [one, two])).toMatchObject({
@@ -177,7 +188,17 @@ test("a copy without the firms is matched by the rest, or the banker picks the f
     { ...two, Reference: "VDR 2" },
   ]
   expect(compare(referenced, cited)).toMatchObject({ written: ["3: Two.", "4: One."], asked: [] })
-  expect(compare(sorted, replies, working)).toMatchObject({ written: ["3: Two.", "4: One."], asked: [] })
+  expect(compare(sorted, replies, working)).toMatchObject({
+    written: [],
+    asked: [
+      ["row 4", "3", "4", "none"],
+      ["row 6", "3", "4", "none"],
+    ],
+  })
+  expect(compare(sorted, replies, working, { "row 4": "4", "row 6": "3" })).toMatchObject({
+    written: ["3: Two.", "4: One."],
+    asked: [],
+  })
   // The log has both beside each other, so the question below them doesn't tell which one the copy has.
   const pair = [others[0]!, stone!, apollo!, others[1]!]
   for (const rows of [
@@ -203,7 +224,7 @@ test("a copy without the firms is matched by the rest, or the banker picks the f
     [articles!, plain, accounts!, filed, headcount!],
     [articles!, answer(filed, "One."), accounts!],
   )
-  expect(unlike).toMatchObject({ written: [], asked: [["row 4", "4", "6", "none"]] })
+  expect(unlike).toMatchObject({ written: ["6: One."], asked: [] })
   // A blank firm in one row says nothing either.
   const blank = [answer(stone!, "One."), answer(nameless(apollo!), "Two.")]
   expect(compare(sorted, blank)).toMatchObject({ written: ["3: Two.", "4: One."], asked: [] })
@@ -295,9 +316,11 @@ test("a firm that the log spells differently is only matched after the banker sa
   // Spaces, capitals and punctuation aren't another spelling.
   const near = replies.map((row) => ({ ...row, Firm: "STONEPEAK." }))
   expect(compare(working, near)).toMatchObject({ written: ["3: One.", "5: Two."], asked: [] })
-  // The firm with most of the questions is first.
+  // Offer firms in workbook order without ranking guesses.
   const [first, ...later] = working
-  expect(compare([working[1]!, first!, ...later.slice(1)], replies).asked).toEqual(asked.asked)
+  expect(compare([working[1]!, first!, ...later.slice(1)], replies).asked).toEqual([
+    [firm("stonepeakpartners"), "apollo", "stonepeak", "none"],
+  ])
   // The log has both spellings, or our side reworded the question.
   const mixed = [working[0]!, { ...others[0]!, Firm: "Stone Peak Partners" }]
   const short = answer({ ...others[0]!, Firm: "Stone Peak" }, "Two.")
@@ -314,7 +337,9 @@ test("a firm that the log spells differently is only matched after the banker sa
   })
   expect(chain).toMatchObject({ written: ["5: Three."], asked: [] })
   const signed = [{ Question: "Please provide the signed lease.", Firm: "Stone Peak" }]
-  expect(compare(signed, [replies[0]!])).toMatchObject({ asked: [[firm("stonepeakpartners"), "stonepeak", "none"]] })
+  expect(compare(signed, [replies[0]!], undefined, undefined, [{ returned: 3, working: 3 }])).toMatchObject({
+    asked: [[firm("stonepeakpartners"), "stonepeak", "none"]],
+  })
   // A hidden row doesn't stop the question.
   const [visible] = Replies.prepare({ working: log(working), returned: copy(replies, { hide: [3] }) }).questions
   expect(visible!.text).toContain("“\\[hidden row 3\\] Stonepeak Partners”")
@@ -378,11 +403,13 @@ test("numbers that added or sorted rows changed don't stop a reply", () => {
   const { changes, notes } = Replies.prepare({ working: log(added), returned: copy(replies) })
   expect(notes).toEqual(["5 replies in the returned copy: 5 matched"])
   expect(changes[0]!.source).toBe("Return!H3 · No. 1 → 3 · Provide the articles.")
-  // Only the number tells these apart. It counts if the other questions kept theirs, also the ones below.
+  // A running number alone cannot distinguish two identical questions.
   const [first, second] = [{ Question: lease }, { Question: lease }]
   const plain = numbered([others[0]!, first, second, others[1]!, others[2]!])
   const some = [plain[0]!, answer(plain[2]!, "Second."), plain[3]!]
-  expect(compare([plain[2]!, plain[0]!, plain[1]!, plain[4]!, plain[3]!], some)).toMatchObject({
+  const rearranged = [plain[2]!, plain[0]!, plain[1]!, plain[4]!, plain[3]!]
+  expect(compare(rearranged, some)).toMatchObject({ written: [], asked: [["row 4", "3", "5", "none"]] })
+  expect(compare(rearranged, some, undefined, { "row 4": "3" })).toMatchObject({
     written: ["3: Second."],
   })
   const moved = numbered([first, others[0]!, second, others[2]!, others[1]!])
@@ -406,7 +433,7 @@ test("numbers that added or sorted rows changed don't stop a reply", () => {
   )
   const cut = numbered(lists).map((row) => answer(nameless(row), `Reply ${row["No."]}.`))
   const firms = compare(numbered(lists).toSpliced(7, 1), cut.toSpliced(8, 1).toSpliced(2, 1))
-  expect(firms.asked.map(([key]) => key)).toEqual(["row 4", "row 5", "row 8"])
+  expect(firms.asked.map(([key]) => key)).toEqual(["row 3", "row 4", "row 5", "row 7", "row 8"])
   // A formula gave the two equal ones each other's number after they were sorted. The one below kept its own.
   const formulas = [["A3", "A4", "A5"]]
   const two = numbered([first, second, others[0]!])
@@ -422,24 +449,39 @@ test("numbers that added or sorted rows changed don't stop a reply", () => {
         ["row 4", "3", "4", "none"],
       ],
     })
-  // Each firm's list starts at 1, so the questions beside the same one decide.
+  // Each firm's list starts at 1. Only the banker can settle the repeated questions.
   const own = [
     ...numbered([others[0]!, first, others[1]!]).map((row) => ({ ...row, Firm: "KKR" })),
     ...numbered([others[2]!, second, { Question: "Provide the plan." }]).map((row) => ({ ...row, Firm: "Apollo" })),
   ]
   const back = own.map((row, i) => answer(nameless(row), `Reply ${i + 1}.`))
-  expect(compare(own, back)).toMatchObject({ written: written([3, 4, 5, 6, 7, 8]), asked: [] })
-  // They also do if every number changed.
+  expect(compare(own, back).asked).toEqual([
+    ["row 4", "4", "7", "none"],
+    ["row 7", "4", "7", "none"],
+  ])
+  expect(compare(own, back, undefined, { "row 4": "4", "row 7": "7" })).toMatchObject({
+    written: written([3, 4, 5, 6, 7, 8]),
+    asked: [],
+  })
+  // Also if every number changed.
   const renumbered = (rows: Row[], from: number) => rows.map((row, i) => ({ ...row, "No.": from + i }))
   const later = [{ "No.": 1, Question: "Provide the budget.", Firm: "KKR" }, ...renumbered(own, 2)]
-  expect(compare(later, renumbered(back, 1))).toMatchObject({ written: written([4, 5, 6, 7, 8, 9]), asked: [] })
-  // In the whole copy, the numbers show that the deleted one's reply isn't for the other firm's row.
-  expect(compare(numbered(lists).toSpliced(7, 1), cut)).toMatchObject({
+  expect(compare(later, renumbered(back, 1), undefined, { "row 4": "5", "row 7": "8" })).toMatchObject({
+    written: written([4, 5, 6, 7, 8, 9]),
+    asked: [],
+  })
+  // In the whole copy, skip the deleted question when resolving the repeated questions.
+  const retained = numbered(lists).toSpliced(7, 1)
+  expect(compare(retained, cut).asked).toHaveLength(8)
+  const answers = Object.fromEntries(
+    cut.map((_, i) => [`row ${i + 3}`, i === 7 ? "none" : String(i > 7 ? i + 2 : i + 3)]),
+  )
+  expect(compare(retained, cut, undefined, answers)).toMatchObject({
     written: cut
       .toSpliced(7, 1)
       .map((row, i) => `${i + 3}: ${row.Answer}`)
       .toSorted(),
-    left: ["row 5 fits another question of the copy better"],
+    left: ["none of the likely rows was picked"],
   })
   // A question that was added at the end gave the first one the number of the second.
   const shifted = numbered([...others, { Question: "Provide the budget." }, { Question: lease }, { Question: lease }])
@@ -447,7 +489,7 @@ test("numbers that added or sorted rows changed don't stop a reply", () => {
   expect(compare(shifted, last)).toMatchObject({
     written: [],
     asked: [
-      ["row 6", "7", "8", "none"],
+      ["row 6", "6", "7", "8", "none"],
       ["row 7", "7", "8", "none"],
     ],
   })
@@ -459,12 +501,15 @@ test("a question that our side reworded after sending is still found", () => {
   const working = (Question: string, change: Row = {}) =>
     sent.map((row, i) => (i === 1 ? { ...row, Question, ...change } : row))
   const signed = "Please provide the signed lease."
-  expect(compare(working(signed), replies)).toMatchObject({ written: ["4: Uploaded."], asked: [] })
-  const { changes } = Replies.prepare({ working: log(working(signed)), returned: copy(replies) })
+  const confirm = { "row 4": "4" }
+  const pending = { written: [], asked: [["row 4", "4", "none"]] }
+  expect(compare(working(signed), replies)).toMatchObject(pending)
+  expect(compare(working(signed), replies, undefined, confirm)).toMatchObject({ written: ["4: Uploaded."], asked: [] })
+  const { changes } = Replies.prepare({ working: log(working(signed)), returned: copy(replies) }, confirm)
   expect(changes[0]!.source).toBe(`Return!H4 · No. 2 · ${signed} · their wording: "${lease}"`)
-  // Its number and the questions beside it are enough.
+  // Its number can suggest the row even without a date.
   const undated = (rows: Row[]) => rows.map(({ Raised, ...row }) => row)
-  expect(compare(undated(working(signed)), undated(replies))).toMatchObject({ written: ["4: Uploaded."], asked: [] })
+  expect(compare(undated(working(signed)), undated(replies))).toMatchObject(pending)
   // Something that can be another question is asked, also if only its place is the same.
   const asked = ["Please provide the lease for Site B.", "Please provide the 2025 lease.", "Provide the loan."]
   for (const other of [...asked, "List all pending claims."])
@@ -477,7 +522,7 @@ test("a question that our side reworded after sending is still found", () => {
   // Everything else is the same.
   const referenced = (rows: Row[]) => rows.map((row) => ({ ...row, Reference: "VDR 4" }))
   const typo = compare(referenced(working("Please provide the laese.")), referenced(replies))
-  expect(typo).toMatchObject({ written: ["4: Uploaded."], asked: [] })
+  expect(typo).toMatchObject(pending)
   // One word isn't enough, and neither is the number alone.
   expect(
     compare(
@@ -486,41 +531,82 @@ test("a question that our side reworded after sending is still found", () => {
     ),
   ).toMatchObject({ written: [], asked: [["row 4", "4", "none"]] })
   expect(compare(working("List all pending claims.").slice(1), replies)).toMatchObject({
-    asked: [],
-    left: ["the log has no question with these words"],
+    written: [],
+    asked: [["row 4", "3", "none"]],
   })
   // The other side reworded it too, and the log was sorted since. The sent copy has the words of the log.
   const theirs = sent.map((row, i) => (i === 1 ? answer({ ...row, Question: signed }, "Uploaded.") : row))
   const sorted = numbered([sent[1]!, others[2]!, others[1]!, others[0]!])
-  expect(compare(sorted, theirs)).toMatchObject({ asked: [["row 4", "3", "none"]] })
-  expect(compare(sorted, theirs, sent)).toMatchObject({ written: ["3: Uploaded."], asked: [] })
+  const row = [{ returned: 4, working: 3 }]
+  for (const original of [undefined, sent]) {
+    expect(compare(sorted, theirs, original, undefined, row)).toMatchObject({
+      written: [],
+      asked: [["row 4", "3", "none"]],
+    })
+    expect(compare(sorted, theirs, original, { "row 4": "3" }, row)).toMatchObject({
+      written: ["3: Uploaded."],
+      asked: [],
+    })
+  }
   // Only the answered row came back.
   const alone = compare(working("Please provide signed leases."), [answer(sent[1]!, "Uploaded.")])
   expect(alone).toMatchObject({ written: [], asked: [["row 3", "4", "none"]] })
-  // All the words are in the other question.
+  // Word overlap alone cannot establish a link. The agent can suggest a row to confirm.
   expect(
     compare(
       [{ Question: "Provide the lease for each site and list the rent." }],
       [answer({ Question: "Provide the lease." }, "Uploaded.")],
+      undefined,
+      undefined,
+      [{ returned: 3, working: 3 }],
     ),
   ).toMatchObject({ asked: [["row 3", "3", "none"]] })
-  // Another row has the same words, but this one kept the number. The best guess is first.
+  // A different row kept the number. The banker sees both choices in sheet order.
   const list = numbered([others[0]!, { Question: lease }, others[1]!, { Question: signed }, others[2]!])
   const some = [list[0]!, answer({ "No.": 4, Question: lease }, "Uploaded."), list[4]!]
-  expect(compare(list, some)).toMatchObject({ written: [], asked: [["row 4", "6", "4", "none"]] })
-  const guess = Replies.prepare({ working: log(list), returned: copy(some) }).questions[0]!
-  expect(guess.text).toEndWith("Which row of the log does this reply answer? The best guess is first.")
-  expect(guess.options[0]!.description).toBe(`Question: ${signed}`)
+  expect(compare(list, some)).toMatchObject({ written: [], asked: [["row 4", "4", "6", "none"]] })
+  const choice = Replies.prepare({ working: log(list), returned: copy(some) }).questions[0]!
+  expect(choice.text).toEndWith("Which row of the log does this reply answer?")
+  expect(choice.options[1]!.description).toBe(`Question: ${signed}`)
   // It is the first or the last question.
   const end = (Question: string, Answer = "") => numbered([...others, { Question, Answer }])
-  expect(compare(end(signed), end(lease, "Uploaded."))).toMatchObject({ written: ["6: Uploaded."] })
+  expect(compare(end(signed), end(lease, "Uploaded."))).toMatchObject({ written: [], asked: [["row 6", "6", "none"]] })
   const top = (Question: string, Answer = "") => numbered([{ Question, Answer }, others[0]!])
-  expect(compare(top(signed), top(lease, "Uploaded."))).toMatchObject({ written: ["3: Uploaded."] })
+  expect(compare(top(signed), top(lease, "Uploaded."))).toMatchObject({ written: [], asked: [["row 3", "3", "none"]] })
   const { questions } = Replies.prepare({ working: log(working("Provide the loan.")), returned: copy(replies) })
   expect(questions[0]!.options[0]).toEqual({
     value: "4",
     label: "Row 4 · No. 2",
     description: "Question: Provide the loan.",
+  })
+})
+
+test("suggested row numbers need a banker choice and never supply the reply", () => {
+  const working = log([{ Question: lease }, { Question: "List executed tenancies." }])
+  const reply = "  Signed.\nSee VDR 2. "
+  const returned = copy([answer({ Question: lease }, reply)])
+  const suggestion = [{ returned: 3, working: 4 }]
+  const prepare = (choice?: string) =>
+    Replies.prepare({ working, returned }, choice ? { "row 3": choice } : {}, suggestion)
+  expect(summary(prepare())).toMatchObject({ written: [], asked: [["row 3", "3", "4", "none"]] })
+  expect(prepare("4").changes).toEqual([
+    {
+      cell: "H4",
+      before: "",
+      value: reply,
+      source: `Return!H3 · List executed tenancies. · their wording: "${lease}"`,
+    },
+  ])
+  expect(summary(prepare("none"))).toMatchObject({ written: [], left: ["none of the likely rows was picked"] })
+  expect(() => Replies.prepare({ working, returned }, {}, [{ returned: 3, working: 99 }])).toThrow("working row")
+  const otherFirm = [
+    { Question: lease, Firm: "Apollo" },
+    { Question: "List executed tenancies.", Firm: "KKR" },
+  ]
+  const apollo = [{ Question: lease, Answer: reply, Firm: "Apollo" }]
+  expect(compare(otherFirm, apollo, undefined, undefined, suggestion)).toMatchObject({
+    written: [],
+    asked: [["row 3", "3", "none"]],
   })
 })
 
@@ -565,7 +651,10 @@ test("a reply is written with its date, and its line shows what the copy says di
   const row = { "No.": 5, Question: lease, Firm: "Stone Peak", Reference: "4.2" }
   const theirs = { ...row, "No.": 2, Reference: "4.2.1 Lease.pdf", Answer: "Uploaded.", Status: "Closed" }
   const prepare = (change: Row = {}, options?: Options, own: Row = row) =>
-    Replies.prepare({ working: log([own], options), returned: copy([{ ...theirs, Replied: "2026-12-18", ...change }]) })
+    Replies.prepare(
+      { working: log([own], options), returned: copy([{ ...theirs, Replied: "2026-12-18", ...change }]) },
+      { "row 3": "3" },
+    )
   const about = 'No. 2 → 5 · Stone Peak · Please provide the lease. · 4.2 · their reference: "4.2.1 Lease.pdf"'
   expect(prepare().changes).toEqual([
     { cell: "H3", value: "Uploaded.", before: "", source: `Return!H3 · ${about}` },
@@ -577,7 +666,7 @@ test("a reply is written with its date, and its line shows what the copy says di
       { cell: "H3", source: expect.stringContaining(`date "${date}" left out`) },
     ])
   const concealed = copy([{ ...theirs, Replied: "2026-12-18" }], { hide: ["Replied"] })
-  expect(Replies.prepare({ working: log([row]), returned: concealed }).changes).toMatchObject([
+  expect(Replies.prepare({ working: log([row]), returned: concealed }, { "row 3": "3" }).changes).toMatchObject([
     { cell: "H3", source: expect.stringContaining("Return!H3 · ") },
     { cell: "I3", value: { date: "2026-12-18" }, source: expect.stringContaining("Return!I3 (hidden column I) · ") },
   ])
@@ -658,7 +747,7 @@ test("every reply is counted, and those that aren't copied are listed", () => {
   })
   expect(compare([{ ...filed, Answer: "" }], [filed, yes!(lease)])).toMatchObject({
     written: ["3: No."],
-    left: ["row 3 fits another question of the copy better"],
+    left: ["row 3 already matches another question of the copy"],
   })
   // The other reply to these words isn't in the copy, only one to another question.
   const works = answer({ Question: "Is there a works council?" }, "Reply 2.")
@@ -720,6 +809,9 @@ test("a reference that the other side completed, rewrote or cleared doesn't stop
     ["", "4.2"],
     ["4.2", "n/a"],
     ["TBC", "4.2"],
+  ] as const)
+    expect([ours, theirs, written(ours, theirs)]).toEqual([ours, theirs, true])
+  for (const [ours, theirs] of [
     ["4.2", "4.2.1 Leases.pdf"],
     ["4.2", "VDR 4.2"],
     ["4.2/Leases", "4.2\\Leases.pdf"],
@@ -727,9 +819,6 @@ test("a reference that the other side completed, rewrote or cleared doesn't stop
     ["4.2/Leases.pdf", "Leases"],
     ["VDR 4.2 Leases", "4.2"],
     ["4.2", "VDR-4.2"],
-  ] as const)
-    expect([ours, theirs, written(ours, theirs)]).toEqual([ours, theirs, true])
-  for (const [ours, theirs] of [
     ["4.2", "4.21"],
     ["2.1", "4.2.1"],
     ["4-2", "1-4-2"],
@@ -740,12 +829,15 @@ test("a reference that the other side completed, rewrote or cleared doesn't stop
     ["Site B", "Site A"],
   ] as const)
     expect([ours, theirs, written(ours, theirs)]).toEqual([ours, theirs, false])
-  // Two replies for one row: the one with the completed reference fits as well.
+  // Only the exact question and reference match.
   const lost = [
     answer({ Question: lease, Reference: "4.2" }, "One."),
     answer({ Question: lease, Reference: "4.2.1" }, "Two."),
   ]
-  expect(compare([{ Question: lease, Reference: "4.2" }], lost).asked.map(([key]) => key)).toEqual(["row 3", "row 4"])
+  expect(compare([{ Question: lease, Reference: "4.2" }], lost)).toMatchObject({
+    written: ["3: One."],
+    left: ["row 3 already matches another question of the copy"],
+  })
   const [exact, longer] = ["4.2", "4.2.1"].map((Reference) => ({ Question: lease, Reference }))
   expect(compare([exact!, longer!], [answer(longer!, "Two.")])).toMatchObject({ written: ["4: Two."], asked: [] })
   // Each has its own row, also after the numbers changed.
@@ -770,12 +862,17 @@ test("a reference that the other side completed, rewrote or cleared doesn't stop
   // The other side wrote where its files are in most rows.
   const own = [...others, { Question: lease }].map((row, i) => ({ ...row, Reference: `Item ${i + 1}` }))
   const theirs = own.map((row, i) => ({ ...answer(row, "Uploaded."), Reference: `Data room 0${9 - i}` }))
-  expect(compare(own, theirs)).toMatchObject({ asked: [], total: "4 replies in the returned copy: 4 matched" })
+  expect(compare(own, theirs)).toMatchObject({ written: [], total: "4 replies in the returned copy: 4 to pick" })
+  const picks = { "row 3": "3", "row 4": "4", "row 5": "5", "row 6": "6" }
+  expect(compare(own, theirs, undefined, picks)).toMatchObject({
+    asked: [],
+    total: "4 replies in the returned copy: 4 matched",
+  })
   const open = ["Provide the budget.", "Provide the plan.", "List the leases.", "List the loans."]
   const some = [...own, ...open.map((Question, i) => ({ Question, Reference: `Item ${i + 5}` }))]
   // Also in the rows without a reply. But in fewer rows, each is asked.
   const two = theirs.map((row, i) => ({ ...row, Answer: i < 2 ? "Uploaded." : "" }))
-  expect(compare(own, two)).toMatchObject({ asked: [], written: ["3: Uploaded.", "4: Uploaded."] })
+  expect(compare(own, two, undefined, picks)).toMatchObject({ asked: [], written: ["3: Uploaded.", "4: Uploaded."] })
   const few = [...theirs.slice(0, 3), ...some.slice(3).map((row) => answer(row, "Yes."))]
   expect(compare(some, few)).toMatchObject({
     asked: [
@@ -786,9 +883,17 @@ test("a reference that the other side completed, rewrote or cleared doesn't stop
   })
   // Or only in the rows with a reply. The one without a reference doesn't fit better then.
   const rows = [...theirs, ...some.slice(4)]
-  expect(compare(some, rows)).toMatchObject({ asked: [], total: "4 replies in the returned copy: 4 matched" })
+  expect(compare(some, rows)).toMatchObject({ written: [], total: "4 replies in the returned copy: 4 to pick" })
   const twins = [...some.slice(0, 3), { Question: lease }, ...some.slice(3)]
-  expect(compare(twins, rows)).toMatchObject({ asked: [["row 6", "6", "7", "none"]] })
+  expect(compare(twins, rows)).toMatchObject({
+    written: [],
+    asked: [
+      ["row 3", "3", "none"],
+      ["row 4", "4", "none"],
+      ["row 5", "5", "none"],
+      ["row 6", "6", "7", "none"],
+    ],
+  })
 })
 
 test("any other column of the log can tell two questions apart", () => {
@@ -814,12 +919,18 @@ test("any other column of the log can tell two questions apart", () => {
     others.map((row) => answer(row, "Uploaded.")),
   )
   const commented = comments("Chase", others)
-  expect(compare(commented, noted)).toMatchObject({ asked: [], total: "3 replies in the returned copy: 3 matched" })
+  expect(compare(commented, noted)).toMatchObject({ written: [], total: "3 replies in the returned copy: 3 to pick" })
   // Also with only two replies, but one alone can be for another question.
-  expect(compare(commented, [...noted.slice(0, 2), commented[2]!])).toMatchObject({ asked: [] })
+  expect(compare(commented, [...noted.slice(0, 2), commented[2]!])).toMatchObject({
+    written: [],
+    total: "2 replies in the returned copy: 2 to pick",
+  })
   expect(compare(commented, [noted[0]!, ...commented.slice(1)])).toMatchObject({ asked: [["row 3", "3", "none"]] })
   // The banker sees it.
-  const { changes, notes } = Replies.prepare({ working: log(commented), returned: copy(noted) })
+  const { changes, notes } = Replies.prepare(
+    { working: log(commented), returned: copy(noted) },
+    { "row 3": "3", "row 4": "4", "row 5": "5" },
+  )
   expect(changes[0]!.source).toEndWith('Comments: Chase 0 · theirs: "See folder 0"')
   expect(notes).toContain("“Comments” is different in the copy for several replies")
   // It isn't in the copy.
@@ -896,10 +1007,16 @@ test("any other column of the log can tell two questions apart", () => {
   expect(compare([due("18.12.2026")], [answer(due("04.12.2026"), "Yes.")])).toMatchObject({
     asked: [["row 3", "3", "none"]],
   })
-  expect(compare([due("2026-12-18")], [answer(due(46374), "Yes.")])).toMatchObject({ written: ["3: Yes."] })
-  // A date that the other side wrote in another way doesn't say that it is another question.
+  expect(compare([due("2026-12-18")], [answer(due(46374), "Yes.")])).toMatchObject({
+    written: [],
+    asked: [["row 3", "3", "none"]],
+  })
+  // A date in another format needs confirmation.
   const raised = { Question: lease, Raised: "2026-12-04" }
-  expect(compare([raised], [{ ...raised, Raised: "4 Dec 2026", Answer: "Yes." }])).toMatchObject({ asked: [] })
+  expect(compare([raised], [{ ...raised, Raised: "4 Dec 2026", Answer: "Yes." }])).toMatchObject({
+    written: [],
+    asked: [["row 3", "3", "none"]],
+  })
   // A priority or status that changed isn't another question.
   const [row] = [{ Question: lease, Priority: "High", Status: "Open" }]
   const closed = { ...answer(row!, "Uploaded."), Priority: "Low", Status: "Closed" }

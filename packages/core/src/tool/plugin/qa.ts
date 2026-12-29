@@ -401,12 +401,16 @@ export const Plugin = {
       return yield* state.message === undefined ? Effect.die(new QuestionTool.CancelledError()) : failure(state.message)
     })
     // The banker settles what the files leave open. An answer about a firm can bring up further rows.
-    const match = Effect.fnUntraced(function* (call: Tool.Context, logs: Parameters<typeof Replies.prepare>[0]) {
+    const match = Effect.fnUntraced(function* (
+      call: Tool.Context,
+      logs: Parameters<typeof Replies.prepare>[0],
+      rows: Parameters<typeof Replies.prepare>[2],
+    ) {
       let picked: Record<string, string> = {}
-      let batch = yield* validate(() => Replies.prepare(logs, picked))
+      let batch = yield* validate(() => Replies.prepare(logs, picked, rows))
       while (batch.questions.length) {
         picked = { ...picked, ...(yield* ask(call, batch.questions)) }
-        batch = yield* validate(() => Replies.prepare(logs, picked))
+        batch = yield* validate(() => Replies.prepare(logs, picked, rows))
       }
       return batch
     })
@@ -566,16 +570,19 @@ export const Plugin = {
           input: Schema.Struct({
             inspection: Schema.NonEmptyString,
             importReplies: Schema.optional(Schema.Boolean),
+            replyRows: Schema.optional(Schema.Array(Schema.Struct({ returned: Schema.Int, working: Schema.Int }))),
             ...Workbook.Proposal.fields,
           }),
           description:
-            "Prepare one private batch for the whole request without saving. Combine edits at exact A1 cells and append questions in the same call. Set importReplies to true only to import replies from the inspected returned copy. The app matches the replies itself, asks about unclear ones and lists those it skips. Do not retype imported replies. Ask the banker to resolve conflicts and explain any necessary split before saving. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change a filled question, answer, date or status only if the banker asks for it. An empty value clears the cell. The approval shows the old and the new value. A corrected or cleared answer keeps its date unless you change that too. New questions and direct answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Use existing columns only. If a heading is missing, omit that field or ask the banker to check the mapping in Project Settings. Never add columns, move totals or rewrite formulas. If blocked, explain where to make room. Tell the banker what the notes and sources in the result say.",
+            "Prepare one private batch for the whole request without saving. Combine edits at exact A1 cells and append questions in the same call. Set importReplies to true only to import replies from the inspected returned copy. The app matches exact questions, asks about unclear ones and lists skipped replies. For reworded questions, suggest returned and working sheet row numbers in replyRows for the banker to confirm. Do not retype imported replies. Ask the banker to resolve conflicts and explain any necessary split before saving. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change a filled question, answer, date or status only if the banker asks for it. An empty value clears the cell. The approval shows the old and the new value. A corrected or cleared answer keeps its date unless you change that too. New questions and direct answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Use existing columns only. If a heading is missing, omit that field or ask the banker to check the mapping in Project Settings. Never add columns, move totals or rewrite formulas. If blocked, explain where to make room. Tell the banker what the notes and sources in the result say.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
               if (state?.kind !== "inspected" || state.inspection !== input.inspection) return yield* failure(stale)
               const { pins, logs } = state
               const { scope, banker } = yield* active(call, state.scope, undefined, names(pins))
+              if (input.replyRows?.length && !input.importReplies)
+                return yield* failure("Use replyRows only with importReplies.")
               if (input.importReplies && !logs.returned)
                 return yield* failure("Inspect the returned copy before importing replies.")
               if (input.importReplies && logs.create)
@@ -584,7 +591,7 @@ export const Plugin = {
                 )
               for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
               const replies = input.importReplies
-                ? yield* match(call, { ...logs, returned: logs.returned! })
+                ? yield* match(call, { ...logs, returned: logs.returned! }, input.replyRows)
                 : undefined
               yield* active(call, scope, banker, names(pins))
               const bytes = yield* attempt(() => WorkbookFiles.verifyInputs(scope, pins))
