@@ -35,9 +35,11 @@ const fixture = Effect.gen(function* () {
     quota: Infinity,
     reject: "",
     revoke: false,
+    blockDelete: false,
   }
   const copies = new Map<string, File>()
   const removed: string[] = []
+  const blocked: string[] = []
   const uploaded: File[] = []
   const checks: string[] = []
   const chats: unknown[] = []
@@ -65,6 +67,10 @@ const fixture = Effect.gen(function* () {
       const id = request.url.split("/").at(-1)!
       if (!copies.has(id)) return new Response(null, { status: 404 })
       if (request.method === "DELETE") {
+        if (state.blockDelete) {
+          blocked.push(id)
+          return new Response(null, { status: 503 })
+        }
         removed.push(id)
         return Response.json({ id, deleted: copies.delete(id) })
       }
@@ -109,7 +115,7 @@ const fixture = Effect.gen(function* () {
           reads: new Map([["read", file]]),
         }),
       )
-  return { read, write, state, copies, removed, uploaded, checks, chat, chats, fetchFile }
+  return { read, write, state, copies, removed, blocked, uploaded, checks, chat, chats, fetchFile }
 })
 
 it.live("North uploads complete PDF and DOCX bytes once across concurrent reads, projects and renewed tokens", () =>
@@ -204,6 +210,31 @@ for (const limit of [100, 3]) {
     }),
   )
 }
+
+it.live("North keeps files usable when deletion fails and catches up in LRU order during new uploads", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    const read = Effect.fnUntraced(function* (n: number) {
+      yield* north.write("data.csv", String(n))
+      return (yield* north.read("data.csv")).ids
+    })
+    for (let n = 1; n <= 100; n++) yield* read(n)
+    north.state.blockDelete = true
+    expect(yield* read(101)).toEqual(["upload-101"])
+    expect(yield* read(102)).toEqual(["upload-102"])
+    expect(yield* read(1)).toEqual(["upload-1"])
+    expect(north.blocked).toEqual(["upload-1", "upload-1", "upload-2"])
+    expect(north.copies.size).toBe(102)
+
+    north.state.blockDelete = false
+    expect(yield* read(103)).toEqual(["upload-103"])
+    expect(north.copies.size).toBe(101)
+    expect(yield* read(104)).toEqual(["upload-104"])
+    expect(north.copies.size).toBe(100)
+    expect(north.removed).toEqual(["upload-2", "upload-3", "upload-4", "upload-5"])
+    expect(north.uploaded).toHaveLength(104)
+  }),
+)
 
 it.live(
   "North ordinary chat names the original with local citation labels and keeps local results if indexing fails",

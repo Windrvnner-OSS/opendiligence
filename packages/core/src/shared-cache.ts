@@ -51,8 +51,7 @@ export const transient = (error: unknown) =>
   Cause.isTimeoutError(error) ||
   (HttpClientError.isHttpClientError(error) &&
     (error.reason._tag === "TransportError" ||
-      (error.reason._tag === "StatusCodeError" &&
-        transientStatus(error.reason.response.status))))
+      (error.reason._tag === "StatusCodeError" && transientStatus(error.reason.response.status))))
 
 interface Entry {
   last?: { readonly exit: Exit.Exit<unknown, unknown>; readonly time: number }
@@ -86,7 +85,10 @@ const layer = Layer.effect(
       if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) return yield* exit
       const previous = entry.last?.exit
       const kept =
-        Exit.isFailure(exit) && previous && Exit.isSuccess(previous) && Option.exists(Cause.findErrorOption(exit.cause), keep)
+        Exit.isFailure(exit) &&
+        previous &&
+        Exit.isSuccess(previous) &&
+        Option.exists(Cause.findErrorOption(exit.cause), keep)
       entry.last = { exit: kept ? previous : exit, time }
       return yield* entry.last.exit
     })

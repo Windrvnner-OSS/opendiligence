@@ -108,7 +108,11 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   readonly load: (
     current: A,
     options: Options,
-  ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean | Duration.Duration }>
+  ) => Effect.Effect<{
+    readonly connection: Connection
+    readonly value: A
+    readonly poll?: boolean | Duration.Duration
+  }>
   readonly reload: Effect.Effect<void>
   /** Whether a desktop switch only renewed the same account's login, so its value stays until the refresh answers. */
   readonly keep?: Effect.Effect<boolean>

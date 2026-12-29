@@ -166,8 +166,10 @@ export const prepare = Effect.fn("North.files")(function* (baseURL: string, toke
         ))
       entries.set(digest, remote.id)
       yield* save()
-      // Never delete a managed copy to make room for an upload that might fail.
-      if (entries.size > 100) yield* evict()
+      // The target is soft. One extra removal lets new uploads catch up after a failed deletion.
+      for (let count = 0; count < 2 && entries.size > 100; count++) {
+        if (!(yield* Effect.isSuccess(evict()))) break
+      }
       // Keep the ID even if indexing takes longer, fails or the check is interrupted.
       const current =
         !found && remote.status === "uploaded" ? yield* read(file).pipe(Effect.andThen(check(remote.id))) : remote

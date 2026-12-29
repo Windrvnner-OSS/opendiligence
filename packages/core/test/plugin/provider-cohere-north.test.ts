@@ -479,36 +479,34 @@ it.effect("the installed North guard requires an explicit list and enforces extr
   }),
 )
 
-it.effect(
-  "reports missing hosted capabilities and discovery failures separately while retaining app tools",
-  () =>
-    Effect.gen(function* () {
-      const model = yield* language()
-      for (const [agent, reason, expected] of [
-        [Response.json({ tools: [defaults[0], hosted] }), "did not offer python_interpreter", [local, defaults[0]]],
-        [new Response(null, { status: 403 }), "North tool discovery failed", [local]],
-      ] as const) {
-        const discovery = recording(Response.json(answer), Response.json({ agent_id: "agent" }), agent)
-        const client = yield* HttpClient.HttpClient.pipe(Effect.provide(discovery.http))
-        const options = yield* Effect.gen(function* () {
-          const kv = yield* KV.Service
-          const cache = yield* SharedCache.Service
-          return yield* chatTools("https://north.example/api", "connection", "synthetic", kv, cache, client, false)
-        }).pipe(Effect.provide(PluginTestLayer))
-        expect(discovery.sent).toHaveLength(3)
-        const log = recording(Response.json(answer))
-        yield* ai
-          .generate({ model, tools: [double], native: options, prompt: "analyse" })
-          .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
-        expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({
-          tools: expected,
-          messages: [
-            { role: "system", content: expect.stringContaining(reason) },
-            { role: "user", content: "analyse" },
-          ],
-        })
-      }
-    }),
+it.effect("reports missing hosted capabilities and discovery failures separately while retaining app tools", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const [agent, reason, expected] of [
+      [Response.json({ tools: [defaults[0], hosted] }), "did not offer python_interpreter", [local, defaults[0]]],
+      [new Response(null, { status: 403 }), "North tool discovery failed", [local]],
+    ] as const) {
+      const discovery = recording(Response.json(answer), Response.json({ agent_id: "agent" }), agent)
+      const client = yield* HttpClient.HttpClient.pipe(Effect.provide(discovery.http))
+      const options = yield* Effect.gen(function* () {
+        const kv = yield* KV.Service
+        const cache = yield* SharedCache.Service
+        return yield* chatTools("https://north.example/api", "connection", "synthetic", kv, cache, client, false)
+      }).pipe(Effect.provide(PluginTestLayer))
+      expect(discovery.sent).toHaveLength(3)
+      const log = recording(Response.json(answer))
+      yield* ai
+        .generate({ model, tools: [double], native: options, prompt: "analyse" })
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({
+        tools: expected,
+        messages: [
+          { role: "system", content: expect.stringContaining(reason) },
+          { role: "user", content: "analyse" },
+        ],
+      })
+    }
+  }),
 )
 
 it.effect("PDF requests respect the current hosted tool selection and an explicit no-tools choice", () =>
