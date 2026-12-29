@@ -268,7 +268,7 @@ export const notes = (input: readonly Note[], whole = false) => {
       : []),
     ...(results.saved.length
       ? [
-          `Formula results are the values saved in the workbook, not recalculated, in ${names(results.saved, whole ? results.saved.length : 5)}.`,
+          `Saved formula results in ${names(results.saved, whole ? results.saved.length : 5)} are unverified. Search did not recalculate them.`,
         ]
       : []),
     ...(results.calculated.length
