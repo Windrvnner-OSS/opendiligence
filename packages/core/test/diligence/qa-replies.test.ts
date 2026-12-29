@@ -466,7 +466,11 @@ test("numbers that added or sorted rows changed don't stop a reply", () => {
   // Also if every number changed.
   const renumbered = (rows: Row[], from: number) => rows.map((row, i) => ({ ...row, "No.": from + i }))
   const later = [{ "No.": 1, Question: "Provide the budget.", Firm: "KKR" }, ...renumbered(own, 2)]
-  expect(compare(later, renumbered(back, 1), undefined, { "row 4": "5", "row 7": "8" })).toMatchObject({
+  // No. 4 moved from Apollo to KKR. Confirm that row along with the repeated questions.
+  const shiftedBack = renumbered(back, 1)
+  const picks = { "row 4": "5", "row 7": "8" }
+  expect(compare(later, shiftedBack, undefined, picks).asked).toEqual([["row 6", "7", "none"]])
+  expect(compare(later, shiftedBack, undefined, { ...picks, "row 6": "7" })).toMatchObject({
     written: written([4, 5, 6, 7, 8, 9]),
     asked: [],
   })
@@ -587,6 +591,11 @@ test("a returned number pointing to another firm needs a choice before inferring
     { Firm: "KKR", Question: "Provide the signed lease.", Category: "Legal" },
   ])
   const returned = [{ "No.": 2, Question: "Provide the lease.", Category: "Legal", Answer: "Signed." }]
+  const articles = { Question: "Provide the articles." }
+  const longer = [...working, { ...articles, "No.": 3 }]
+  const moved = [...returned, { ...articles, "No.": 4 }]
+  for (const sent of [undefined, longer])
+    expect(compare(longer, moved, sent)).toMatchObject({ written: [], asked: [["row 3", "3", "4", "none"]] })
   for (const sent of [undefined, working, working.slice(1), working.slice(0, 1)]) {
     for (const rows of [[], [{ returned: 3, working: 4 }]]) {
       const run = (picked = {}) => compare(working, returned, sent, picked, rows)

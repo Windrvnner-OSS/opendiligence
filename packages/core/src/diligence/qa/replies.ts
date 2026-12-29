@@ -133,14 +133,16 @@ function match(asked: Asked[], entries: Entry[], numbered: Map<string | undefine
       .map(([item, rows]) => {
         const left = rows.filter((entry) => !taken.has(entry))
         const number = item.sides[0]!.values.number
-        // Don't infer a firm from the sent copy or match on a shared category when the
-        // returned number belongs to another question. A renumbered log is different.
-        const conflict =
-          number &&
-          (sent || !renumbered.some(([other]) => other !== item)) &&
-          numbered.get(number)?.some((other) => possible(item, other))
+        const owners = number && numbered.get(number)?.filter((other) => possible(item, other))
+        const moved = !sent && renumbered.some(([other]) => other !== item)
         const exact = left.filter((entry) => {
-          if (conflict && differs(number, entry.values.number)) return false
+          // Renumbering can explain a different number within one firm's list, never a change of firm.
+          if (
+            owners &&
+            differs(number, entry.values.number) &&
+            owners.some((other) => !moved || other.values.party !== entry.values.party)
+          )
+            return false
           if (against(item, entry).length) return sent && rows.length === 1
           if (strict) {
             const known = keys(entry).filter((key) => item.sides.some((side) => side.values[key]))
