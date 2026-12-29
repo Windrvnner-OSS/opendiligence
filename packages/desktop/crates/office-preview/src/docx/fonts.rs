@@ -226,11 +226,7 @@ fn parse_css_font(font: &str) -> Result<CssFont<'_>> {
 }
 
 fn is_cjk_handle(family: &str) -> bool {
-    family.starts_with("system-cjk:")
-        || matches!(
-            family,
-            "Noto Sans SC" | "Noto Serif SC" | "Noto Sans TC" | "Noto Sans JP" | "Noto Sans KR"
-        )
+    family.starts_with("system-cjk:") || crate::fonts::cjk_script(family).is_some()
 }
 
 fn first_family(value: &str) -> &str {

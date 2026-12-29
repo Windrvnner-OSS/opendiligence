@@ -19,7 +19,7 @@ b94082d0e9ddfd2a0bd7357551ee2c5044b66539 apps/office-engine/src/raster.rs
 096cba557827f327fd126c5716c5a0de6462cc07 apps/office-engine/src/worker.rs
 46805084f72345cb0401f644c8ec2cd71276b878 crates/office-preview/Cargo.toml
 ef6a497dc359065d1c5bcfbc24e017b5bc4e127d crates/office-preview/src/cjk.rs
-3a9c8bbc626b9400d021473de6e03f3b93db6440 crates/office-preview/src/docx/fonts.rs
+da08abd316ac7ffd5984c85af06068a9e0c4073a crates/office-preview/src/docx/fonts.rs
 26fd591ec9dd235a8e2e17314934ca3c4ce21cdb crates/office-preview/src/docx/images.rs
 a675fb969c869ae165d6ee846db7f47febc3b4c1 crates/office-preview/src/docx/mod.rs
 e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
@@ -29,7 +29,7 @@ e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 4ddf29e7dd66dd9bc7cc128fec8d3da62b6fb595 crates/office-preview/src/extract/comments.rs
 b8e8f47d38dcc47fcb2f99d1475739e0dd997225 crates/office-preview/src/extract/presentation.rs
 40e867ee679556c5db77dcfec60211d557235f4b crates/office-preview/src/extract/word.rs
-af59341e7389d7a332f603171035e7b1d1b94156 crates/office-preview/src/fonts.rs
+2859d59f6714761c0678c15c5feed0fa35587370 crates/office-preview/src/fonts.rs
 f0efef38c0667376ccdf89126f133f226dcb0ae0 crates/office-preview/src/lib.rs
 71b3ac40b4c0ec0ec3b5b9918a6fb66ca8de078a crates/office-preview/src/media.rs
 d1e96324e9afec60c18b10c995f488f99d5a574d crates/office-preview/src/pptx/mod.rs
