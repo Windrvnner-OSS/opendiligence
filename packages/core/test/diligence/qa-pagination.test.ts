@@ -150,3 +150,21 @@ test("the headings of hidden columns are listed with their mark", () => {
   const page = WorkbookTools.page(working, "Log.xlsx", 1)
   expect(page.headings).toMatchObject({ E: "Status", F: "[hidden column F] Comments" })
 })
+
+test("every comparison page includes the mapped asking party when the workbook has it", () => {
+  const columns = { ...none, ...named, party: "Investor" }
+  const rows = Array.from({ length: 36 }, (_, i) => [`B${i + 2}`, `Question ${i}`])
+  const cells = { ...sheet.cells, ...Object.fromEntries(rows), F1: "Investor", F2: "Apollo", F37: "KKR" }
+  const visible = { ...sheet, cells, hidden: {}, hiddenRows: [], hiddenColumns: [] }
+  const working = Workbook.log([visible], sheet.name, columns)
+  const buyer = Workbook.copy("Buyer.xlsx", [visible], sheet.name, columns)
+  const sent = Workbook.copy("Sent.xlsx", [visible], sheet.name, columns)
+  for (const book of [working, buyer, sent]) {
+    expect(book.all.columns.party).toBe("F")
+    expect(WorkbookTools.page(book, "Log.xlsx", 1).rows[0]![7]).toBe("Apollo")
+    expect(WorkbookTools.page(book, "Log.xlsx", 2).rows[0]![7]).toBe("KKR")
+  }
+  const hidden = { ...sheet.hidden, F1: "Investor", F2: "KKR" }
+  const copy = Workbook.copy("Buyer.xlsx", [{ ...sheet, hidden }], sheet.name, columns)
+  expect(WorkbookTools.page(copy, "Buyer.xlsx", 1).rows[0]![7]).toBe("[hidden column F] KKR")
+})

@@ -224,10 +224,9 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
   // Only spaces look blank in Excel.
   const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
-  // Plain ranges can have a totals row too. A total label with a formula beside it is a footer.
-  const total = (row: number) =>
-    /^(?:grand )?totals?\s*:?$/i.test(get("question", row).trim()) &&
-    sheet.formulas.some((group) => group.some((cell) => split(cell).row === row))
+  // A plain total can be a saved value. Its label belongs in the number or question column.
+  const label = /^(?:grand )?totals?\s*:?$/i
+  const total = (row: number) => label.test(get("question", row).trim()) || label.test(get("number", row).trim())
   // The cells with content in one of the log's columns. A separate table isn't part of the log.
   const filled = (key: Field, header: number) => {
     const others = separate(sheet, columns.question!, header)
@@ -325,7 +324,7 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
     const visible = book.filter((sheet) => sheet.visibility === "visible")
     if (chosen && !name && visible.length > 1)
       throw new Error("This copy has more than one sheet. Name the one with the replies.")
-    const ignored = { raised: null, party: null, category: null, status: null, priority: null }
+    const ignored = { raised: null, category: null, status: null, priority: null }
     const columns = chosen && { ...chosen, ...ignored }
     const advice = "Rename that column in this copy to match the log."
     return log(name ? book : visible, name, columns, advice, "Name the sheet with the replies.", ["question", "answer"])
@@ -381,6 +380,7 @@ export const errorAt = (sheet: Sheet, cell: string) =>
     : ""
 // Every row with a question, an answer or hidden content, for the model, and what is unusual about it.
 export function listed({ sheet, header, all }: Log) {
+  const shown = listedFields.filter((key) => key !== "party" || all.columns.party)
   // The hidden heading row is listed with the headings.
   const hidden = Map.groupBy(
     Object.keys(sheet.hidden).filter((cell) => split(cell).row !== header && marked(sheet, cell)),
@@ -399,10 +399,11 @@ export function listed({ sheet, header, all }: Log) {
         : []),
       ...others.map((cell) => `${cell}: ${marked(sheet, cell)}`),
     ]
-    return { row, values: listedFields.map((key) => marked(sheet, all.at(key, row))), note: notes.join(" · ") }
+    return { row, values: shown.map((key) => marked(sheet, all.at(key, row))), note: notes.join(" · ") }
   })
 }
-const listedFields = ["number", "question", "reference", "answer", "date", "status"] as const
+
+const listedFields = ["number", "question", "reference", "answer", "date", "status", "party"] as const
 
 /** Where a cell is hidden, such as "hidden row 3, column F", or an empty string. */
 export function hiddenAt(sheet: Sheet, cell: string) {
@@ -629,7 +630,7 @@ export function prepare(
     // A prepared formula can also gain a question in this batch.
     const unknown = [...questions, ...input.append.map((_, i) => start + i)]
       .map((row) => w.at("number", row))
-      .find((cell) => formulas.has(cell) && cells[cell] == null)
+      .find((cell) => unreadable(sheet, cell) || (formulas.has(cell) && !String(cells[cell] ?? "").trim()))
     for (const [i, entry] of input.append.entries()) {
       const row = start + i
       appended.push(row)
@@ -782,7 +783,9 @@ function place(
     ({ col, row }) => !prepared.includes(row) || (col !== w.columns.number && col !== w.columns.status),
   )
   // Use the next prepared rows or the blank space before a total or other content.
-  const total = rows.find(({ col, row }) => col === w.columns.question && w.all.total(row))
+  const total = rows.find(
+    ({ col, row }) => (col === w.columns.question || col === w.columns.number) && w.all.total(row),
+  )
   const next = prepared[0] ?? 0
   const open =
     next > 0 && (!total || next < total.row) && !isHidden(sheet, next) && below.every(({ row }) => row !== next)

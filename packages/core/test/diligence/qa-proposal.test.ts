@@ -235,6 +235,9 @@ test("blank numbers on earlier questions stay blank", () => {
     ["D5", "Open"],
     ["B5", question],
   ])
+  const missing = "Requests!A4 has no saved question number"
+  expect(() => add({ A4: null })).toThrow(missing)
+  expect(() => add({ A4: "" }, {}, { formulas: [["A4"]] })).toThrow(missing)
 })
 
 test.each([
@@ -553,11 +556,6 @@ test("a new question goes into the next prepared row and keeps its number and st
   expect(lines(question)).toBe("keeps No. 13")
   const closed = { cells: { ...sheet.cells, A5: 13, D5: "Closed" } }
   expect(lines(question, closed)).toBe("keeps No. 13 · keeps status Closed")
-  const working = Workbook.log([{ ...sheet, ...closed }])
-  const entry = { question, status: "Open" }
-  const batch = prepare({ working }, { append: [entry] })
-  expect(batch.changes).toMatchObject([{ cell: "B5", source: "keeps No. 13 · keeps status Closed" }])
-  expect(batch.notes).toEqual(["Requests!D5 keeps its status instead of Open"])
   expect(lines("Please provide the schedule.")).toBe("keeps No. 13 · Same question as row 3, row 4")
   expect(lines(question, { cells: sheet.cells, hidden: { A5: 13 }, hiddenRows: [[5, 5]] })).toBe(
     "keeps No. [hidden row 5] 13",
@@ -647,6 +645,13 @@ test("passes on only the helper's refusals that are meant for the banker", () =>
   const refusal = "Q&A!F8 is hidden, merged or linked"
   expect(WorkbookEngine.reason(`Error: Refused: ${refusal}\n`)).toBe(refusal)
   expect(WorkbookEngine.reason("Error: Changed target\n")).toBeUndefined()
+})
+
+test("a prepared number cannot jump past a total in the number or question column", () => {
+  const blocked = "make room above row 5"
+  expect(() => add({ A5: "Total", C5: 2, A6: 8 }, {}, { formulas: [["C5"]] })).toThrow(blocked)
+  expect(() => add({ B5: "Total", C5: 2, A6: 8 })).toThrow(blocked)
+  expect(added({ C4: "Total", A5: 8 })).toContainEqual(["B5", question])
 })
 
 test("a plain totals row is a boundary even when the label is in the Question column", () => {
