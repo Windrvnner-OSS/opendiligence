@@ -197,7 +197,7 @@ export const Plugin = {
                       : generate && model && model.providerID === "cohere-north"
                         ? PageReader.make(generate, model)
                         : undefined,
-                  )
+                  ).pipe(Effect.provideService(NorthFiles.ScanAccess, Effect.isSuccess(validate)))
                   yield* validate
                   return { ...doc, path: resource, metadata, northDocument }
                 }

@@ -1,4 +1,4 @@
-import { AI, ai, Message } from "@opencode/ai/effect"
+import { AI, ai, Media, Message } from "@opencode/ai/effect"
 import { model } from "@opencode/core/plugin/provider/cohere-north-chat"
 import { expect } from "bun:test"
 import path from "node:path"
@@ -109,7 +109,7 @@ const fixture = Effect.gen(function* () {
           reads: new Map([["read", file]]),
         }),
       )
-  return { read, write, state, copies, removed, uploaded, checks, chat, chats }
+  return { read, write, state, copies, removed, uploaded, checks, chat, chats, fetchFile }
 })
 
 it.live("North uploads complete PDF and DOCX bytes once across concurrent reads, projects and renewed tokens", () =>
@@ -234,4 +234,29 @@ it.live(
       expect(north.chats).toHaveLength(2)
       expect(north.uploaded).toHaveLength(1)
     }),
+)
+
+it.live("North rechecks access to a scan before referencing its temporary upload", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    north.state.revoke = true
+    const error = yield* ai
+      .generate({
+        model: model("command-r-plus", { baseURL: base, apiKey: "synthetic" }),
+        messages: [Message.user([{ type: "media", media: Media.bytes(pdfOf(1), "application/pdf") }])],
+      })
+      .pipe(
+        Effect.provide(AI.layer),
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, north.fetchFile),
+        Effect.provideService(
+          NorthFiles.ScanAccess,
+          Effect.sync(() => north.state.granted),
+        ),
+        Effect.flip,
+      )
+    expect(error.message).toContain(Diligence.removed)
+    expect(north.chats).toEqual([])
+    expect(north.removed).toEqual(["upload-1"])
+  }),
 )

@@ -476,12 +476,15 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
   const inline = media.inline()
   if (!baseURL || !context.apiKey || !inline) return yield* invalid("Restore the North connection before sending.")
-  const call = (request: HttpClientRequest.HttpClientRequest, operation: string) =>
-    send(baseURL, HttpClientRequest.bearerToken(request, context.apiKey!), {
+  const access = yield* NorthFiles.ScanAccess
+  const call = Effect.fnUntraced(function* (request: HttpClientRequest.HttpClientRequest, operation: string) {
+    if (!(yield* access)) return yield* invalid(Diligence.removed)
+    return yield* send(baseURL, HttpClientRequest.bearerToken(request, context.apiKey!), {
       operation,
       schema: NorthFiles.Uploaded,
       invalid: `Invalid North ${operation} reply.`,
     }).pipe(Effect.mapError((error) => failed(error.message)))
+  })
   const form = new FormData()
   // North refuses a second file of the same name, and names outside the Latin alphabet.
   form.append(
@@ -514,6 +517,7 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
       )
   if (file.status === "error")
     return yield* failed(`North could not process the file: ${file.status_details || "no reason given"}`)
+  if (!(yield* access)) return yield* invalid(Diligence.removed)
   return yield* chat(request, context, { id: file.id, media })
 }, Effect.scoped)
 

@@ -28,6 +28,11 @@ export const Current = Context.Reference<Selection | undefined>("@opencode/North
   defaultValue: () => undefined,
 })
 
+// The page reader issues a separate request while the read is still running.
+export const ScanAccess = Context.Reference<Effect.Effect<boolean>>("@opencode/NorthFiles/ScanAccess", {
+  defaultValue: () => Effect.succeed(true),
+})
+
 // Only the primary request following the actual read gets a file. Replaying old history must not upload it again.
 export function context(
   parent: Context.Context<never> | undefined,
