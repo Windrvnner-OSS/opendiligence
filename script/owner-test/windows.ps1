@@ -44,10 +44,12 @@ try {
     $payload = Join-Path $work 'install.tar.zst'
     $entries = @(Get-ChildItem -Force -LiteralPath $stage | Sort-Object Name | ForEach-Object Name)
     & "$env:SystemRoot/System32/tar.exe" --format paxr --zstd --options 'zstd:compression-level=19,zstd:threads=0' -cf $payload -C $stage -- @entries
-    & $recipe -Out $work -Arch x64 -Profile release-thin -Payload $payload
-    $setup = Join-Path $work "OpenDiligence-$version-windows-x64-setup.exe"
-    New-Item -ItemType Directory -Force -Path $output | Out-Null
-    Copy-Item -LiteralPath $setup -Destination $output -Force
+    if (!(Test-Path -LiteralPath $payload -PathType Leaf) -or (Get-Item -LiteralPath $payload).Length -eq 0) {
+        throw 'Missing or empty setup payload.'
+    }
+    # Free the unpacked stage before Cargo embeds the archive in the installer.
+    Remove-Item -LiteralPath $stage -Recurse -Force
+    & $recipe -Out $output -Arch x64 -Profile release-thin -Payload $payload
 } finally {
     Pop-Location
     Remove-Item -LiteralPath $work -Recurse -Force
