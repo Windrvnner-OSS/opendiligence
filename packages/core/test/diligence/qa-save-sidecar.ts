@@ -39,6 +39,7 @@ import { Model } from "@opencode/schema/model"
 import type { Columns } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { offlineModels } from "../fixture/models"
@@ -657,6 +658,10 @@ it.live("real log: every save needs the banker's approval, including blanks, sta
       line: 'Requests!B2  "Provide the schedule." → "Provide the signed schedule."',
       manual: true,
     })
+    expect(yield* change("E2", "2026-12-03")).toEqual({
+      line: 'Requests!E2  "2026-12-04" → "2026-12-03"',
+      manual: true,
+    })
     expect(yield* change("D2", "Answered")).toEqual({ line: 'Requests!D2  "Open" → "Answered"', manual: true })
     const mixed = yield* room.propose({
       edits: [
@@ -881,6 +886,24 @@ it.live("a no-op, declined proposal or edit during approval leaves the previous 
     expect(fs.readFileSync(room.workbook, "utf8")).toBe(edited)
     expect(yield* room.left).toEqual({ ...before, answers: ["Colleague", undefined] })
     expect(copies()).toEqual([requests])
+  }),
+)
+
+it.live("a disconnected share during lock lookup leaves Save and Restore unavailable", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const saved = yield* room.save("C2", "First")
+    const before = yield* room.left
+    const { proposal } = yield* room.draft({ edits: [{ cell: "C3", value: "Second" }] })
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spyOn(FSUtil, "resolveAsync").mockRejectedValue(Object.assign(new Error("offline"), { code: "EIO" })),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+    expect(String(yield* Effect.flip(room.submit(proposal)))).toContain("network share is unavailable")
+    expect(yield* room.restore(saved.restore!.id)).toBe("unavailable")
+    expect(yield* room.left).toEqual(before)
   }),
 )
 

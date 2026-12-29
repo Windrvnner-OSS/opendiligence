@@ -567,11 +567,11 @@ export function prepare(
   for (const edit of edits) {
     const { col, row } = split(edit.cell)
     const field = fields.find((k) => w.columns[k] === col)
-    if (!field || !["question", "answer", "date", "status"].includes(field) || !rows.has(row))
+    if (!field || !["question", "answer", "raised", "date", "status"].includes(field) || !rows.has(row))
       throw new Error(
         `${edit.cell} is outside an existing request or supported heading. Confirm the sheet row and column.`,
       )
-    if (field === "date" && edit.value) checkDate(edit.value, edit.cell)
+    if (dates.includes(col) && edit.value) checkDate(edit.value, edit.cell)
     const date = w.at("date", row)
     const reply = imported.get(edit.cell)
     if (reply) {

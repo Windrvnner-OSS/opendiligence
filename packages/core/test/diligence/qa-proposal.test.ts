@@ -264,19 +264,23 @@ test.each([
   expect(prepare({ working }, { edits, undated: true }).changes).toMatchObject(supplied)
 })
 
-test("a filled answer, date or question can be corrected, and only what was asked for changes", () => {
-  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F4: "2026-12-18" } }])
+test("a filled answer, either date or a question can be corrected, and only what was asked for changes", () => {
+  const cells = { ...sheet.cells, F4: "2026-12-18", G2: "Date of Question", G4: "2026-12-11" }
+  const working = Workbook.log([{ ...sheet, cells }])
   const edits = [
     { cell: "C4", value: "See VDR 1.4." },
     { cell: "F4", value: "2026-12-19" },
     { cell: "B4", value: "Please provide the signed schedule." },
+    { cell: "G4", value: "2026-12-10" },
   ]
   const before = ["Already replied", "2026-12-18", "Please provide the schedule."]
   expect(prepare({ working }, { edits }).changes).toMatchObject([
     { ...edits[0], before: before[0] },
     { cell: "F4", value: { date: "2026-12-19" }, before: before[1] },
     { ...edits[2], before: before[2] },
+    { cell: "G4", value: { date: "2026-12-10" }, before: "2026-12-11" },
   ])
+  expect(() => prepare({ working }, { edits: [{ cell: "G4", value: "12/10" }] })).toThrow("G4 has an unclear date")
   // The date of the first reply stays, also when there is none.
   expect(prepare({ working }, { edits: edits.slice(0, 1) }).changes).toMatchObject([edits[0]!])
   const undated = Workbook.log([sheet])

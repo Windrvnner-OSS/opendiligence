@@ -772,7 +772,11 @@ export const Plugin = {
                   ...(!target.create && { metadata: { restore: { id: pending.id, file: pending.file } } }),
                 }
               }).pipe(mutations.withLock([target.absolute]))
-            }).pipe(Effect.mapError(failed)),
+            }).pipe(
+              Effect.mapError((error) =>
+                Environment.isUnavailable(error) ? failure(Environment.unavailableMessage) : failed(error),
+              ),
+            ),
         })
       })
       .pipe(Effect.orDie)

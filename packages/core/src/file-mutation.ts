@@ -114,7 +114,10 @@ const layer = Layer.effect(
           typeof target === "string" ? access.locate(target) : Effect.succeed(target),
         )
         const keys = yield* Effect.forEach(places, (target) =>
-          Effect.promise(() => FSUtil.resolveAsync(target.absolute)).pipe(
+          Effect.tryPromise({
+            try: () => FSUtil.resolveAsync(target.absolute),
+            catch: (cause) => new Environment.Failed({ path: target.absolute, cause }),
+          }).pipe(
             Effect.map((file) =>
               FileAccess.key({ absolute: AbsolutePath.make(file), environment: target.environment }),
             ),
