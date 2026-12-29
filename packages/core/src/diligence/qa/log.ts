@@ -591,7 +591,8 @@ export function prepare(
       throw new Error(
         `${sheet.name}!${edit.cell} would change the ${field} used to match the returned reply. Ask the banker which to keep before proposing the batch.`,
       )
-    const place = isHidden(sheet, row) ? `hidden row ${row}` : undefined
+    const place =
+      [replies && "Direct edit", isHidden(sheet, row) && `hidden row ${row}`].filter(Boolean).join(" · ") || undefined
     add(edit.cell, edit.value, place)
     const own = edits.some((other) => other.cell === date)
     if (field === "answer" && !edit.value && w.get(field, row) && w.get("date", row) && !own)
@@ -672,7 +673,7 @@ export function prepare(
   const written = changes.filter(({ cell }) => split(cell).col === w.columns.question && split(cell).row > header)
   // Include prepared numbers that first gain a question in this proposal.
   const twice = repeated(working, appended)
-  if (twice && (!replies || appended.length)) notes.push(capital(twice))
+  if (twice && !notes.includes(`In the log, ${twice}`)) notes.push(capital(twice))
   for (const { cell, value } of written) asked.set(split(cell).row, String(value))
   for (const change of written.filter(({ value }) => value !== "")) {
     const { row } = split(change.cell)

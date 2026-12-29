@@ -753,9 +753,9 @@ it.live("real log: imports replies with edits and new questions under one approv
       'Requests!C3  "" → "Uploaded."  ·  Replies!B2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!E3  "" → "2026-12-18"  ·  Replies!C2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!C2  "" → "See VDR 1.4."  ·  Replies!B3 · No. 1 · Provide the schedule. · VDR 1 · date "18.12." left out',
-      'Requests!D3  "Open" → "Closed"',
-      'Requests!C4  "" → "No change."',
-      'Requests!E4  "" → "2026-12-20"',
+      'Requests!D3  "Open" → "Closed"  ·  Direct edit',
+      'Requests!C4  "" → "No change."  ·  Direct edit',
+      'Requests!E4  "" → "2026-12-20"  ·  Direct edit',
       'Requests!A5  "" → 4',
       'Requests!D5  "" → "Open"',
       'Requests!B5  "" → "Provide the annex."',
@@ -845,10 +845,10 @@ it.live("asks the banker about the replies that the files leave open, before one
       },
     ])
     expect(notes[0]).toBe("2 replies in the returned copy: 1 already in the log, 1 with no row in the log")
-    // A direct edit still gives the banker the list in the approval, with no separate OK.
+    // The direct edit is distinct from the skipped reply even if the words are the same.
     yield* Effect.forkScoped(room.respond({ "row 2": "none" }))
-    const mixed = yield* room.propose({ edits: [{ cell: "C2", value: "Yes." }] }, roles)
-    expect(mixed.prompt.slice(3)).toEqual([...notes, 'Requests!C2  "" → "Yes."'])
+    const mixed = yield* room.propose({ edits: [{ cell: "C2", value: "Signed." }] }, roles)
+    expect(mixed.prompt.slice(3)).toEqual([...notes, 'Requests!C2  "" → "Signed."  ·  Direct edit'])
   }),
 )
 

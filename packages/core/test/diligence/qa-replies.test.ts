@@ -1182,3 +1182,19 @@ test("one proposal keeps the buyer's sources and date, and refuses conflicting d
   expect(() => batch({ cell: "H4", value: "" })).toThrow("Q&A!H4")
   expect(() => batch({ cell: "G3", value: "Other question" })).toThrow("Q&A!G3")
 })
+
+test("mixed edits keep hidden row notices and report repeated numbers once", () => {
+  const working = log(
+    [
+      { "No.": 1, Question: lease },
+      { "No.": 1, Question: "Any audits?" },
+    ],
+    { hide: [4] },
+  )
+  const replies = Replies.prepare({ working, returned: copy([{ Question: lease, Answer: "Uploaded." }]) })
+  const edits = [{ cell: "F4", value: "Closed" }]
+  const append = [{ question: "Provide the annex." }]
+  const batch = Workbook.prepare({ working }, { edits, append }, "2026-12-22", replies)
+  expect(batch.changes).toContainEqual({ ...edits[0], before: "", source: "Direct edit · hidden row 4" })
+  expect(batch.notes.filter((note) => /number 1 is used/i.test(note))).toHaveLength(1)
+})
