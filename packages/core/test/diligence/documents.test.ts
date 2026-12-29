@@ -3,6 +3,7 @@ import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { Calc } from "@opencode/core/diligence/calc"
 import { Documents } from "@opencode/core/diligence/documents"
 import { PageReader } from "@opencode/core/diligence/page-reader"
 import { SavedText } from "@opencode/core/diligence/saved-text"
@@ -2380,6 +2381,39 @@ calc("Calc: reports saved differences without hiding scenario values", () =>
     })
     expect(result.warnings.join(" ")).toMatch(/unverified/i)
     expect(result.scenarios[0].results).toEqual({ "Model!B1": 20, "Model!B2": 30, "Model!B3": 20, "Model!C1": 20 })
+  }),
+)
+
+calc("Calc: reading original formula results preserves an earlier what-if and the source workbook", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const manager = yield* Calc.make
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/Model.xlsx")
+    // B1 holds a stale result for 100 units. C1 has no saved total.
+    const bytes = workbook([
+      ["Model", row(1, number("A1", 120), formula("B1", 'INDIRECT("A1")*2', 200), '<c r="C1"><f>B1*3</f></c>')],
+    ])
+    yield* files.write(file, bytes)
+    const live = { manager, id: "chat", project: "deal", revision: "1", source: file, reset: false, replay: [] }
+    const read = Effect.fnUntraced(function* (changes: Calc.Change[]) {
+      const { output } = yield* Documents.read(proc, files, file, "Model.xlsx", {}).pipe(
+        Effect.provideService(Documents.Recalculation, { live, outputs: ["Model!B1:C1"], changes, scenarios: [] }),
+      )
+      return JSON.parse(output.type === "text" ? output.content : "")
+    })
+    yield* read([["Model!A1", 150]])
+    if (process.env.OPENDILIGENCE_OFFICE_ENGINE) {
+      const doc = yield* Documents.extract(proc, files, file, "Model.xlsx")
+      expect(doc.notice).toContain(calculated)
+    }
+    const check = yield* read([])
+    expect(check.outputs).toMatchObject([
+      { cell: "Model!B1", saved: 200, calculated: 240, value: 300 },
+      { cell: "Model!C1", saved: null, calculated: 720, value: 900 },
+    ])
+    expect(check.changes).toEqual([{ cell: "Model!A1", from: 120, to: 150 }])
+    expect((yield* files.read(file, { offset: 0, length: bytes.length + 1 })).bytes).toEqual(bytes)
   }),
 )
 
