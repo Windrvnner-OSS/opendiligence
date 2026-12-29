@@ -103,7 +103,7 @@ const identifies = ({ sides }: Asked, entry: Entry) =>
 
 // Match only exact questions, unique in both directions. A running number can change when lists are
 // sorted. It can link a return to the sent copy, but can't by itself distinguish repeated questions in the log.
-function match(asked: Asked[], entries: Entry[], sent = false) {
+function match(asked: Asked[], entries: Entry[], numbered: Map<string | undefined, Entry[]>, sent = false) {
   const listed = Map.groupBy(entries, (entry) => entry.words)
   const columns = Object.keys(entries[0]?.values ?? {}).filter((key) => key !== "priority")
   const choices = new Map(
@@ -120,7 +120,6 @@ function match(asked: Asked[], entries: Entry[], sent = false) {
       const values = sides.map((side) => side.values[key]).filter(Boolean)
       return ours && values.length && !values.includes(ours)
     })
-  const numbered = new Set(entries.map((entry) => entry.values.number))
   const renumbered = [...choices].filter(
     ([item, [entry, other]]) => entry && !other && differs(item.sides[0]!.values.number, entry.values.number),
   )
@@ -133,19 +132,21 @@ function match(asked: Asked[], entries: Entry[], sent = false) {
       .filter(([item]) => !pairs.has(item))
       .map(([item, rows]) => {
         const left = rows.filter((entry) => !taken.has(entry))
+        const number = item.sides[0]!.values.number
+        // Don't infer a firm from the sent copy or match on a shared category when the
+        // returned number belongs to another question. A renumbered log is different.
+        const conflict =
+          number &&
+          (sent || !renumbered.some(([other]) => other !== item)) &&
+          numbered.get(number)?.some((other) => possible(item, other))
         const exact = left.filter((entry) => {
+          if (conflict && differs(number, entry.values.number)) return false
           if (against(item, entry).length) return sent && rows.length === 1
           if (strict) {
             const known = keys(entry).filter((key) => item.sides.some((side) => side.values[key]))
             return known.length && known.every((key) => entry.values[key])
           }
-          if (left.length !== 1) return false
-          const number = item.sides[0]!.values.number
-          return (
-            !differs(number, entry.values.number) ||
-            renumbered.some(([other]) => other !== item) ||
-            (rows.length === 1 && !numbered.has(number))
-          )
+          return left.length === 1 && (rows.length === 1 || !differs(number, entry.values.number))
         })
         return [item, exact] as const
       })
@@ -223,7 +224,8 @@ export function prepare(
     const reply = content(returned, side.at.answer)
     return { row: side.row, reply: owed(reply) ? "" : reply, sides: [side] }
   })
-  const before = match(copied, originals, true).pairs
+  const numbered = Map.groupBy([...entries, ...originals], (entry) => entry.values.number)
+  const before = match(copied, originals, numbered, true).pairs
   const asked = copied.map((item): Asked => {
     const original = before.get(item)
     return { ...item, sides: original ? [...item.sides, original] : item.sides }
@@ -278,7 +280,7 @@ export function prepare(
     several && answered.length && answered.every(({ sides }) => sides.every((side) => !side.values.party))
       ? ["The returned copy has no clear column with the firms, so they weren't compared"]
       : []
-  const { pairs, choices, against } = match(asked, entries)
+  const { pairs, choices, against } = match(asked, entries, numbered)
   // A suggestion that contradicts an exact match must still go to the banker.
   for (const item of answered) if (suggested.has(item.row)) pairs.delete(item)
   const taken = new Set(pairs.values())

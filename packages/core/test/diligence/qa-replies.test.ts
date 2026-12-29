@@ -581,6 +581,22 @@ test("a question that our side reworded after sending is still found", () => {
   })
 })
 
+test("a returned number pointing to another firm needs a choice before inferring the buyer", () => {
+  const working = numbered([
+    { Firm: "Apollo", Question: "Provide the lease.", Category: "Legal" },
+    { Firm: "KKR", Question: "Provide the signed lease.", Category: "Legal" },
+  ])
+  const returned = [{ "No.": 2, Question: "Provide the lease.", Category: "Legal", Answer: "Signed." }]
+  for (const sent of [undefined, working, working.slice(1), working.slice(0, 1)]) {
+    for (const rows of [[], [{ returned: 3, working: 4 }]]) {
+      const run = (picked = {}) => compare(working, returned, sent, picked, rows)
+      expect(run()).toMatchObject({ written: [], asked: [["row 3", "3", "4", "none"]] })
+      expect(run({ "row 3": "4" })).toMatchObject({ written: ["4: Signed."], asked: [] })
+      expect(run({ "row 3": "none" })).toMatchObject({ written: [], asked: [] })
+    }
+  }
+})
+
 test("suggested row numbers need a banker choice and never supply the reply", () => {
   const working = log([{ Question: lease }, { Question: "List executed tenancies." }])
   const reply = "  Signed.\nSee VDR 2. "
