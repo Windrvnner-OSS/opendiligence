@@ -214,6 +214,45 @@ describe("FileMutation", () => {
     ),
   )
 
+  it.live("looks up the path to lock without blocking, and locks an alias as the file it names", () =>
+    withTempDir(({ path: directory }) =>
+      Effect.gen(function* () {
+        const real = path.join(directory, "real")
+        const alias = path.join(directory, "alias")
+        yield* Effect.promise(() => fs.mkdir(real))
+        yield* Effect.promise(() => fs.writeFile(path.join(real, "log.xlsx"), "log"))
+        yield* Effect.promise(() => fs.symlink(real, alias, "junction"))
+        const files = yield* FileMutation.Service
+        const place = (file: string) => ({
+          absolute: AbsolutePath.make(file),
+          environment: { id: Environment.localID },
+        })
+        const locked = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const first = yield* files
+          .withLock([place(path.join(real, "log.xlsx"))])(
+            Deferred.succeed(locked, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        // A lookup that blocks the process would already have ended here. On a drive that hangs, it wouldn't return.
+        expect(yield* Deferred.isDone(locked)).toBe(false)
+        yield* Deferred.await(locked)
+
+        const reached = yield* Deferred.make<void>()
+        const second = yield* files
+          .withLock([place(path.join(alias, "log.xlsx"))])(Deferred.succeed(reached, undefined))
+          .pipe(Effect.forkChild)
+        // A path that doesn't exist yet has its own lock.
+        yield* files.withLock([place(path.join(alias, "new.xlsx"))])(Effect.void)
+        yield* Effect.sleep("20 millis")
+        expect(yield* Deferred.isDone(reached)).toBe(false)
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(first)
+        yield* Fiber.join(second)
+      }).pipe(provide(directory)),
+    ),
+  )
+
   it.live("isolates transaction locks across separate hosts", () =>
     withTempDir(({ path: directory }) =>
       Effect.gen(function* () {

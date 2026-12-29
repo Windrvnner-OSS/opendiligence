@@ -73,6 +73,8 @@ export const selections = Effect.fn("Scope.selections")(function* (kv: KV.Interf
   )
 })
 
+export const chooseLog = "This project has several saved Q&A logs. Choose one in Project Settings before continuing."
+
 export const update = Effect.fn("Scope.update")(function* (
   kv: KV.Interface,
   project: Project.Info,
@@ -85,9 +87,13 @@ export const update = Effect.fn("Scope.update")(function* (
   const same =
     isDeepStrictEqual(input.folders.toSorted(), old?.folders.toSorted() ?? []) &&
     isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
-  const logs = (input.experimental?.qa ?? old?.logs ?? [])
+  const requested = input.experimental?.qa
+  const existing = old?.logs ?? []
+  if (requested && requested.length > 1) return yield* Effect.fail("Choose only one Q&A log for this project.")
+  const logs = (requested ?? existing)
     .filter((log) => Workbook.allowedName(log.sheet) && WorkbookFiles.inAccess(input, log.file, log.create))
-    .reduce<SavedLog[]>((logs, log) => withLog(logs, revised(old?.logs ?? [], log)), [])
+    .map((log) => revised(existing, log))
+  if (!requested && existing.length > 1 && logs.length !== existing.length) return yield* Effect.fail(chooseLog)
   const web = input.experimental?.web ?? old?.web ?? false
   if (same && isDeepStrictEqual(logs, old?.logs ?? []) && web === (old?.web ?? false)) return { project: saved }
   // A change to only the logs or web access does not change read access.
@@ -95,6 +101,7 @@ export const update = Effect.fn("Scope.update")(function* (
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
   const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, logs, ...(web && { web }) }
+  if (!existing.length && logs.length) yield* retireCreations(kv, project.id, project.canonical)
   yield* kv.set(key, value)
   if (removed) {
     yield* kv.remove(identityKey(project.id, project.canonical))
@@ -137,12 +144,6 @@ const revised = (logs: readonly SavedLog[], log: Log) => ({
   ...(logs.find((old) => sameLog(old, log) && old.create === log.create) ?? { revision: crypto.randomUUID() }),
   ...log,
 })
-
-// It takes the place of the same log, or of the one that was to be created in its file.
-const withLog = (logs: readonly SavedLog[], log: SavedLog) => {
-  const place = logs.findIndex((old) => sameLog(old, log) || (old.create && old.file === log.file))
-  return place < 0 ? [...logs, log] : logs.with(place, log)
-}
 
 export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
@@ -315,17 +316,28 @@ export function searchTargets(
   })
 }
 
+// A creation interrupted after writing the file may still be waiting to bind it.
+// A newer choice supersedes that intent, even if the banker later clears the choice.
+const retireCreations = Effect.fnUntraced(function* (kv: KV.Interface, projectId: string, root: string) {
+  const prefix = JSON.stringify(["qa.lastSave", projectId, root]).slice(0, -1) + ","
+  for (const { key, value } of yield* KV.scanAll(kv, prefix)) {
+    if (Schema.is(Schema.Struct({ before: Schema.Literal("missing") }))(value) && !("binding" in value))
+      yield* kv.remove(key)
+  }
+})
+
 // Save a log from the chat only over the settings its approval was based on.
 export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, scope: Scope, log: Log) {
   const key = selectionKey(scope.projectId, scope.root)
   const value = storedSelection(yield* kv.get(key))
-  if (!value || !isDeepStrictEqual(value.logs, scope.logs)) return yield* Effect.interrupt
+  if (!value || value.logs.length > 1 || !isDeepStrictEqual(value.logs, scope.logs)) return yield* Effect.interrupt
   const saved = revised(value.logs, log)
+  if (!value.logs.length) yield* retireCreations(kv, scope.projectId, scope.root)
   yield* kv.set(key, {
     ...value,
     folders: [...value.folders],
     files: [...value.files],
-    logs: withLog(value.logs, saved),
+    logs: [saved],
   })
   return saved.revision
 })
@@ -382,6 +394,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
       if (name === "skill" || name === "read" || name === "calculator") return true
       if (name === "question" || name === "subagent" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
+      if (name === "qa_select" && scope.logs.length) return false
       if (name.startsWith("qa_")) return selected && !reviewer && workbook
       return selected
     }),

@@ -95,7 +95,13 @@ pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, id: u64, labels: &Labels) -
         .child(divider(p))
         .child(control::<H>(p, id, "office-zoom-fit", &labels.fit, &rune_theme_opencode::icons::OUTLINE_EXPAND, disabled, |_| 1.0));
     // `artifact-stage`: the pages sit on the layer under the pane.
-    el().key("office-stage").w_full().grow(1.0).min_h(0.0).fill(p.layer1).child(scroller).child(controls)
+    let stage = el().key("office-stage").w_full().grow(1.0).min_h(0.0).fill(p.layer1).child(scroller).child(controls);
+    let notices = [
+        snap.missing_cjk_fonts.then(|| opencode_i18n::t!("rune.office.preview.fonts")),
+        snap.check_objects.then(|| opencode_i18n::t!("rune.office.preview.objects")),
+        (snap.missing_cjk_fonts || snap.check_objects).then(|| opencode_i18n::t!("rune.office.preview.file")),
+    ];
+    super::with_notice(p, stage, notices.into_iter().flatten().collect::<Vec<_>>().join(" "))
 }
 
 /// One page or slide: its surface, and under a slide its Hidden badge and notes.

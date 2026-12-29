@@ -257,13 +257,13 @@ test("charts count as missing content, pictures and formatting don't", () => {
 test("saved formula results are named as such, not as images", () => {
   const saved = "Cached formula results are unverified"
   expect(DealSearch.notes(DealSearch.coverage("model.xlsx", [saved]))).toEqual([
-    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+    "Saved formula results in model.xlsx are unverified. Search did not recalculate them.",
   ])
   expect(
     DealSearch.notes(DealSearch.coverage("model.xlsx", ["Comments are omitted", saved, "Images omitted"])),
   ).toEqual([
     "Partial review of model.xlsx: Comments are omitted",
-    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+    "Saved formula results in model.xlsx are unverified. Search did not recalculate them.",
     "Images, drawings or formatting not searched in model.xlsx.",
   ])
   // Nearly every model has them, so they stay out of the headline.

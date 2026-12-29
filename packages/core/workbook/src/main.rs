@@ -330,7 +330,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let book = Workbook::open(bytes)?;
     let mut original = book.model().clone();
     let (bytes, mut formulas) = package::take_out(bytes)?;
-    let (bytes, added) = package::prepare(&bytes, batch, &book, &mut original, &mut formulas)?;
+    let bytes = package::prepare(&bytes, batch, &book, &mut original, &mut formulas)?;
     resolve_dates(&original, batch)?;
     let mut book = Workbook::open(&bytes)?;
     let (id, sheet) = book
@@ -338,10 +338,6 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         .sheet_by_name(&batch.sheet)
         .context("Confirm the sheet name")?;
     ensure!(sheet.name == batch.sheet, "Confirm the sheet name");
-    let own = (batch.own.iter().map(|cell| CellRef::parse_a1(cell)))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
-        .context("Invalid address")?;
     let target = |a1: &str| RangeTarget {
         sheet_id: format!("sheet:{}", id.0),
         range: RangeAddress::A1 { a1: a1.into() },
@@ -356,10 +352,8 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         if sheet.col_hidden(at.col) || (sheet.merges.iter()).any(|r| r.contains(at) && !whole(r)) {
             refuse!("{}!{} is hidden or merged", batch.sheet, change.cell);
         }
-        let copied = change.value.get("formulaRow").is_some();
-        if !copied
-            && (source.cell(at).is_some_and(|cell| cell.formula.is_some())
-                || source.array_formulas().any(|(_, range)| range.contains(at)))
+        if source.cell(at).is_some_and(|cell| cell.formula.is_some())
+            || source.array_formulas().any(|(_, range)| range.contains(at))
         {
             refuse!(
                 "{}!{} is a formula. Clear it in Excel if the app should fill in this cell",
@@ -367,35 +361,9 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 change.cell
             );
         }
-        if at.row + 1 == batch.header && change.before == "" {
-            let column = CellRange::new(at, CellRef::new(u32::MAX, at.col));
-            if let Some(merge) = sheet.merges.iter().find(|r| r.overlaps(&column)) {
-                refuse!("{}!{} is merged", batch.sheet, merge.to_a1());
-            }
-            // Excel sorts only the columns in the table or filter, so a new one beside it would no longer match its rows.
-            let mut tables = (book.model().tables.iter())
-                .filter(|t| t.sheet == id)
-                .map(|t| t.range)
-                .chain(sheet.auto_filter.iter().map(|f| f.range));
-            if tables.any(|r| own.iter().any(|&cell| r.contains(cell)) && !r.contains(at)) {
-                refuse!(
-                    "{}!{} is outside the log's table or filter. Add this heading in Excel, inside the table or filter, \
-                     then check the columns in Project Settings",
-                    batch.sheet,
-                    change.cell
-                );
-            }
-        }
         ranges.push(target(&change.cell));
-        if copied {
-            continue;
-        }
         texts.extend((change.value.as_str()).map(|text| ((at.row, at.col), text)));
         values.insert((at.col, at.row), vec![literal(&change.value)?]);
-    }
-    // put_back needs a cell to replace.
-    for at in added {
-        values.insert((at.col, at.row), vec![CellValue::Number { value: 0. }]);
     }
     // The library takes 128 steps at a time, so write neighbouring cells of a column in one.
     let mut runs = Vec::<(CellRange, Vec<_>)>::new();
@@ -492,9 +460,6 @@ fn verify(mut expected: WorkbookModel, batch: &Batch, staged: &[u8]) -> Result<(
         .context("Missing sheet")?;
     let sheet = expected.sheet_mut(id).context("Missing sheet")?;
     for change in &batch.changes {
-        if change.value.get("formulaRow").is_some() {
-            continue;
-        }
         let at = change.at()?;
         let mut cell = sheet.cell(at).cloned().unwrap_or_default();
         cell.style = sheet.effective_style(at);

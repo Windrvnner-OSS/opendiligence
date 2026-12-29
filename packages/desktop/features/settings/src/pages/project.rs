@@ -10,7 +10,7 @@ pub mod allowed;
 mod avatar;
 mod menu;
 pub mod qa_dialog;
-mod workbook;
+pub mod workbook;
 
 use opencode_i18n::t;
 use opencode_kit::model::{Project, project_meta};
@@ -63,7 +63,7 @@ pub enum Field {
     Startup,
     Access,
     Web,
-    /// The Q&A logs, with the number of the dialog that saves them.
+    /// The Q&A log, with the number of the dialog that saves it.
     Workbook(Option<u64>),
 }
 
@@ -90,6 +90,7 @@ pub struct State {
     pub access: access::Access,
     access_filter: access::Filter,
     pub allowed: allowed::Allowed,
+    pub(crate) workbook_issues: workbook::Issues,
     workbook: workbook::Draft,
     qa_dialog: qa_dialog::Dialog,
     pub extensions: super::project_extensions::State,
@@ -126,11 +127,13 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.missing = false;
         st.access_filter = access::Filter::default();
         st.allowed = allowed::Allowed::default();
+        st.workbook_issues.clear();
         st.workbook = workbook::Draft::default();
     }
     let access = &mut s.settings_pages_mut().project.access;
     if let access::Effect::CheckLocation = access.step(access::Event::Load { dir, reset }) {
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned() }));
+        let selection = active_project_id(s).and_then(|id| project_meta(&id).selection);
+        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned(), selection }));
     }
     match tab {
         Tab::Worktrees => {

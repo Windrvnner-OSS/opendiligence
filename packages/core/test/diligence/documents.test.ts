@@ -3,6 +3,7 @@ import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { Calc } from "@opencode/core/diligence/calc"
 import { Documents } from "@opencode/core/diligence/documents"
 import { PageReader } from "@opencode/core/diligence/page-reader"
 import { SavedText } from "@opencode/core/diligence/saved-text"
@@ -684,7 +685,7 @@ it.live("replaces saved text from earlier reader revisions", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
     expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
-    for (const version of [17, 18, 19, 20, 21]) {
+    for (const version of [17, 18, 19, 20, 21, 22]) {
       const db = new Database(savedFile(data))
       db.run("UPDATE document_text SET stamp = ? || substr(stamp, instr(stamp, ':'))", [version])
       db.close()
@@ -1294,7 +1295,7 @@ office("reads clause numbers, fields, table rows and text boxes of a Word docume
           clause(1, `${run("Clause ")}${field("REF a", "1.1")}${run(" survives. See ")}${field("REF b")}${run(".")}`),
           table(
             row(true, cell("Tranche"), cell("Amount"), cell("Margin")),
-            row(false, cell("Term A"), cell(""), cell("4.5%") + cell("5% from 2027")),
+            row(false, cell("Term A"), cell(""), cell("4.5%") + paragraph(run("5% from 2027 ") + field("REF margin"))),
           ),
           paragraph(`${run("Signed")}${box("Subject to board approval")}`),
           table(row(false, clause(0, run("Indemnity")), cell(long), cell(""))),
@@ -1311,14 +1312,14 @@ office("reads clause numbers, fields, table rows and text boxes of a Word docume
       ["Paragraph 2", "1.1 Either party may terminate on notice."],
       ["Paragraph 3", "1.2 Clause 1.1 survives. See [field without saved text] ."],
       ["Paragraph 4 (table 1, row 1, header)", "Tranche | Amount | Margin"],
-      ["Paragraph 7 (table 1, row 2)", "Term A | | 4.5% / 5% from 2027"],
+      ["Paragraph 7 (table 1, row 2)", "Term A | | 4.5% / 5% from 2027 [field without saved text]"],
       ["Paragraph 11", "Signed [text box: Subject to board approval]"],
       // Whole clauses in a table keep a line each.
       ["Paragraph 12 (table 2, row 1, column 1)", "2. Indemnity"],
       ["Paragraph 13 (table 2, row 1, column 2)", long],
     ])
     expect(doc.notice).toBe(
-      "Partial review of contract.docx: Cross-references or other fields without saved text: Paragraph 3",
+      "Partial review of contract.docx: Cross-references or other fields without saved text: Paragraph 3, table 1, row 2, column 3, Paragraph 10",
     )
   }),
 )
@@ -1656,6 +1657,58 @@ office("distinguishes masked zeros from an empty formula in both number modes", 
       expect(shown(doc, "Model!D1")).toBe('[empty] [formula =IF(1=1,"","x"); verify result]')
       expect(shown(doc, "Model!E1")).toBe("42")
     }
+  }),
+)
+
+office("warns about in-cell pictures without reinterpreting Excel errors", () =>
+  Effect.gen(function* () {
+    const error = '<c r="A1" t="e"><v>#VALUE!</v></c>'
+    const plain = yield* extractWorkbook("errors.xlsx", [["Plan", `<row r="1">${error}</row>`]])
+    expect(shown(plain, "Plan!A1")).toBe("#VALUE!")
+    expect(plain.notice).toBeUndefined()
+
+    const doc = yield* extractFile(
+      "pictures.xlsx",
+      workbook(
+        [["Plan", `<row r="1">${error}<c r="B1" t="e" vm="1"><v>#VALUE!</v></c></row>`]],
+        "",
+        "",
+        [],
+        [
+          [
+            "xl/richData/rdrichvaluestructure.xml",
+            '<rvStructures xmlns="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata" count="1"><s t="_localImage"><k n="_rvRel:LocalImageIdentifier" t="i"/></s></rvStructures>',
+          ],
+        ],
+      ),
+    )
+    expect(shown(doc, "Plan!A1")).toBe("#VALUE!")
+    expect(shown(doc, "Plan!B1")).toBe("#VALUE!")
+    expect(doc.notice).toContain(
+      "In-cell pictures were not read. A #VALUE! error may represent a picture. Check the original workbook in Excel.",
+    )
+  }),
+)
+
+office("locates an omitted Excel drawing by its anchor even outside the used cells", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractFile(
+      "forecast.xlsx",
+      workbook(
+        [["Plan", '<row r="1"><c r="A1"><v>42</v></c></row>']],
+        "",
+        "",
+        [],
+        [
+          ["xl/worksheets/_rels/sheet1.xml.rels", links([["drawing", "../drawings/drawing1.xml"]])],
+          [
+            "xl/drawings/drawing1.xml",
+            '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1000000" cy="1000000"/><xdr:sp/><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>',
+          ],
+        ],
+      ),
+    )
+    expect(doc.notice).toContain("Drawing objects not read (anchors in the original): Plan!D6")
   }),
 )
 
@@ -2328,6 +2381,39 @@ calc("Calc: reports saved differences without hiding scenario values", () =>
     })
     expect(result.warnings.join(" ")).toMatch(/unverified/i)
     expect(result.scenarios[0].results).toEqual({ "Model!B1": 20, "Model!B2": 30, "Model!B3": 20, "Model!C1": 20 })
+  }),
+)
+
+calc("Calc: reading original formula results preserves an earlier what-if and the source workbook", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const manager = yield* Calc.make
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/Model.xlsx")
+    // B1 holds a stale result for 100 units. C1 has no saved total.
+    const bytes = workbook([
+      ["Model", row(1, number("A1", 120), formula("B1", 'INDIRECT("A1")*2', 200), '<c r="C1"><f>B1*3</f></c>')],
+    ])
+    yield* files.write(file, bytes)
+    const live = { manager, id: "chat", project: "deal", revision: "1", source: file, reset: false, replay: [] }
+    const read = Effect.fnUntraced(function* (changes: Calc.Change[]) {
+      const { output } = yield* Documents.read(proc, files, file, "Model.xlsx", {}).pipe(
+        Effect.provideService(Documents.Recalculation, { live, outputs: ["Model!B1:C1"], changes, scenarios: [] }),
+      )
+      return JSON.parse(output.type === "text" ? output.content : "")
+    })
+    yield* read([["Model!A1", 150]])
+    if (process.env.OPENDILIGENCE_OFFICE_ENGINE) {
+      const doc = yield* Documents.extract(proc, files, file, "Model.xlsx")
+      expect(doc.notice).toContain(calculated)
+    }
+    const check = yield* read([])
+    expect(check.outputs).toMatchObject([
+      { cell: "Model!B1", saved: 200, calculated: 240, value: 300 },
+      { cell: "Model!C1", saved: null, calculated: 720, value: 900 },
+    ])
+    expect(check.changes).toEqual([{ cell: "Model!A1", from: 120, to: 150 }])
+    expect((yield* files.read(file, { offset: 0, length: bytes.length + 1 })).bytes).toEqual(bytes)
   }),
 )
 

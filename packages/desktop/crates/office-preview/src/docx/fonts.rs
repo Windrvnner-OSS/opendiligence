@@ -26,7 +26,7 @@ pub struct FontRegistry {
     /// reproduces identical `FontId` assignments without duplicating font bytes upfront.
     registered: Vec<(u32, Blob<u8>)>,
     store: OnceLock<Result<FontStore, String>>,
-    cjk_fallback: Option<u32>,
+    pub(super) cjk_fallback: Option<u32>,
     pub chains: FontChains,
     pub chain_ids: BTreeMap<String, Vec<u32>>,
 }
@@ -226,11 +226,7 @@ fn parse_css_font(font: &str) -> Result<CssFont<'_>> {
 }
 
 fn is_cjk_handle(family: &str) -> bool {
-    family.starts_with("system-cjk:")
-        || matches!(
-            family,
-            "Noto Sans SC" | "Noto Serif SC" | "Noto Sans TC" | "Noto Sans JP" | "Noto Sans KR"
-        )
+    family.starts_with("system-cjk:") || crate::fonts::cjk_script(family).is_some()
 }
 
 fn first_family(value: &str) -> &str {

@@ -260,7 +260,11 @@ fn open_doc(
                 .into_iter()
                 .map(|p| PageInfo { width: finite_dim(p.width), height: finite_dim(p.height), ..p })
                 .collect();
-            let opened = Opened { pages, sheets, wants_cjk: document.wants_cjk(), results };
+            let opened = Opened {
+                pages, sheets, wants_cjk: document.wants_cjk(), results,
+                check_objects: document.check_objects(),
+                missing_cjk_fonts: matches!(&document, Document::Word(d) if d.missing_cjk_fonts()),
+            };
             out.send((Response::Opened { doc_id, opened }, Vec::new())).ok()?;
             Some(document)
         }
@@ -298,6 +302,7 @@ fn convert_layout(l: office_preview::xlsx::SheetLayout) -> SheetLayout {
         merges: l.merges,
         hidden_rows: l.hidden_rows,
         hidden_cols: l.hidden_cols,
+        warnings: l.warnings,
     }
 }
 

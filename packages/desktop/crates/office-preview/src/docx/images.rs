@@ -18,6 +18,7 @@ use vello::peniko::ImageData;
 use crate::media::{DECODED_IMAGE_CACHE_BYTES, DecodedImageCache, decode_image};
 
 pub struct ImageRegistry {
+    pub check_objects: bool,
     encoded: HashMap<String, Arc<[u8]>>,
     cache: RefCell<DecodedImageCache>,
 }
@@ -93,6 +94,9 @@ impl ImageRegistry {
             }
         }
         Ok(Self {
+            check_objects: relationships.relationship_parts.iter()
+                .flat_map(|part| &part.relationships)
+                .any(|(_, r)| crate::media::check_object(&r.relationship_type, &r.target, r.target_mode == Some(docx_parse::TargetMode::External))),
             encoded,
             cache: RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES)),
         })

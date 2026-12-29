@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, anyhow};
 use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, SheetId, Viewport, Workbook};
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
-use office_protocol::Results;
+use betteroffice_xlsx::{XlsxExportDiagnosticCode, XlsxObjectKind};
+use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
+use office_protocol::{Results, SheetWarnings};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
@@ -33,6 +35,7 @@ pub struct Xlsx {
     pub wants_cjk: bool,
     /// Where the results of its formulas come from.
     pub results: Results,
+    pub(crate) cell_images: bool,
 }
 
 /// A range of cells, zero-based and inclusive: top, left, bottom, right (`CellRange`).
@@ -53,6 +56,7 @@ pub struct SheetLayout {
     /// Runs of hidden rows and columns, zero-based and inclusive (`parseSpans`).
     pub hidden_rows: Vec<[u32; 2]>,
     pub hidden_cols: Vec<[u32; 2]>,
+    pub warnings: SheetWarnings,
 }
 
 /// One cell as it shows, for a copy or a screen reader (`readCells`).
@@ -74,6 +78,18 @@ pub struct SheetFrame {
 /// those stay as they are.
 pub(crate) fn addressed(bytes: &[u8]) -> Cow<'_, [u8]> {
     addresses::add(bytes).unwrap_or(Cow::Borrowed(bytes))
+}
+
+/// Excel stores pictures placed inside cells as rich values, separate from anchored
+/// drawings. The fallback #VALUE! alone cannot distinguish them from real errors.
+pub(crate) fn has_cell_images(bytes: &[u8]) -> bool {
+    let wanted = |name: &str| name.eq_ignore_ascii_case("xl/richData/rdrichvaluestructure.xml");
+    let Ok(mut parts) = unzip_parts_where(bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, wanted) else { return false };
+    let Some((name, data)) = parts.pop() else { return false };
+    let limits = ParseLimits::default();
+    let Ok(doc) = parse_xml(&data, &name, &mut ParseBudget::new(&limits)) else { return false };
+    doc.root().is_some_and(|root| root.local_name() == "rvStructures"
+        && root.children_by_local_name("s").any(|s| s.attribute(None, "t") == Some("_localImage")))
 }
 
 /// The formula in the file, as Excel shows it, of each cell that holds another one for the engine.
@@ -134,7 +150,7 @@ impl Xlsx {
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());
-        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, results })
+        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, results, cell_images: has_cell_images(bytes) })
     }
 
     pub fn layout(&mut self, sheet: usize) -> Result<SheetLayout> {
@@ -154,6 +170,7 @@ impl Xlsx {
         let options = XlsxExportOptions {
             scope: Some(vec![XlsxExportScope { sheet: sheet as u32, range: Some("A1:XFD1048576".into()) }]),
             max_cells: Some(1),
+            include_hidden_sheets: Some(true),
             include_defined_names: Some(false),
             ..XlsxExportOptions::default()
         };
@@ -164,6 +181,33 @@ impl Xlsx {
             layout.merges = exported.merges.iter().filter_map(|m| anchor_range(&m.anchor)).collect();
             layout.hidden_rows = spans(&exported.hidden_rows, false);
             layout.hidden_cols = spans(&exported.hidden_columns, true);
+            for object in exported.objects.iter().filter(|o| !o.hidden) {
+                match object.kind {
+                    XlsxObjectKind::Chart => layout.warnings.charts = true,
+                    _ => layout.warnings.drawings = true,
+                }
+            }
+            for note in &export.content.diagnostics {
+                match note.code {
+                    XlsxExportDiagnosticCode::CommentsOmitted => layout.warnings.comments = true,
+                    XlsxExportDiagnosticCode::UnreadableObject => layout.warnings.drawings = true,
+                    _ => {}
+                }
+            }
+        }
+        // The scene translator skips rotated and stacked text. Check populated cells only
+        // on sheets that could use such a style, so scrolling never changes the notice.
+        let model = self.workbook.model();
+        let rotated = |xf: &xlsx_model::styles::Xf| xf.alignment.as_ref().and_then(|a| a.text_rotation).unwrap_or(0) != 0;
+        if model.styles.cell_xfs.iter().any(rotated) {
+            let active = &model.sheets[sheet];
+            let mut styles = xlsx_model::workbook::ColumnDefaults::new(active);
+            layout.warnings.rotated = active.iter_cells().any(|(at, cell)| {
+                let index = styles.effective_style(at).unwrap_or(0);
+                model.styles.cell_xfs.get(index as usize).is_some_and(rotated)
+                    && cell.value != CellValue::Empty
+                    && !active.row_hidden(at.row) && !active.col_hidden(at.col)
+            });
         }
         Ok(layout)
     }

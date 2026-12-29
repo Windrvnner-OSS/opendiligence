@@ -372,7 +372,8 @@ function archiveName(absolute: string, backup: string) {
 export async function archive(scope: Diligence.Scope, target: Pin, saved: Prepared, original: Buffer) {
   const { dir } = await archiveFolder(target)
   try {
-    if (!saved.archive || !scope.logs.some((log) => log.file === target.file && !log.create)) throw new Error(changed)
+    if (!saved.archive || scope.logs.length !== 1 || scope.logs[0]!.file !== target.file || scope.logs[0]!.create)
+      throw new Error(changed)
     const file = path.join(dir, saved.archive)
     const temp = temporary(file, saved.backup)
     await exclusive(temp, original, target.absolute, true)
@@ -406,7 +407,7 @@ async function readBackup(data: string, saved: { backup: string; hash: string })
   return { file, bytes: copy.bytes }
 }
 
-// Restore puts back a whole workbook, so its logs share one record.
+// Keep the file-specific Restore keys used by earlier versions.
 export const backupKey = (scope: Pick<Diligence.Scope, "projectId" | "root">, file: string) =>
   JSON.stringify(["qa.lastSave", scope.projectId, scope.root, file])
 

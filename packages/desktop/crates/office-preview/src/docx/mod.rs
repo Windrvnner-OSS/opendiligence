@@ -24,7 +24,7 @@ use crate::{PageInfo, cjk_requested};
 pub struct Docx {
     display_list: DisplayList,
     fonts: fonts::FontRegistry,
-    images: images::ImageRegistry,
+    pub(crate) images: images::ImageRegistry,
     /// A requirement named a Chinese, Japanese or Korean script.
     pub wants_cjk: bool,
 }
@@ -55,6 +55,10 @@ impl Docx {
         drop(_clear_measure_fonts);
         let images = images::ImageRegistry::load(bytes)?;
         Ok(Docx { display_list, fonts, images, wants_cjk })
+    }
+
+    pub fn missing_cjk_fonts(&self) -> bool {
+        self.wants_cjk && self.fonts.cjk_fallback.is_none()
     }
 
     pub fn pages(&self) -> Vec<PageInfo> {

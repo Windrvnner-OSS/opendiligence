@@ -226,6 +226,9 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 Results::Calculated => text.note("Formulas show the app's own calculation, not Excel's saved results: the file has none for some of them, or asks to be calculated when it opens".into()),
                 Results::Unsettled => text.note("The app could not calculate this workbook, so formulas show what the file holds, which can be missing or out of date. Calculate and save it in Excel".into()),
             }
+            if xlsx::has_cell_images(bytes) {
+                text.note("In-cell pictures were not read. A #VALUE! error may represent a picture. Check the original workbook in Excel.".into());
+            }
             text.comments = comments::read(bytes).ok();
             let complete = each_export(&workbook, |content, more| text.workbook(content, more, numbers, results))?;
             // Saved results are the same on every day.
@@ -472,6 +475,10 @@ impl Text {
                     }
                 }
                 CommentsOmitted if self.comments.is_some() => {}
+                // The diagnostic names only the sheet. Its object records have the actual anchors.
+                ObjectPlaceholder if content.sheets.iter().any(|sheet| {
+                    Some(&sheet.anchor) == diagnostic.anchor.as_ref() && !sheet.objects.is_empty()
+                }) => {}
                 code => {
                     let message = match code {
                         CalculationFailure | FormulaResultMissing => "Some formula results could not be read",
@@ -510,6 +517,13 @@ impl Text {
                 XlsxAnchor::Sheet { sheet } => (sheet.index, sheet.name),
                 _ => continue,
             };
+            for object in sheet.objects {
+                let place = match object.anchor {
+                    Some(XlsxAnchor::Cell { a1, .. } | XlsxAnchor::Range { a1, .. }) => format!("{name}!{a1}"),
+                    _ => name.clone(),
+                };
+                self.omit("Drawing objects not read (anchors in the original)", place);
+            }
             let label = |at: (u32, u32)| {
                 let within = |spans: &[[u32; 2]], at| spans.iter().any(|&[first, last]| (first..=last).contains(&at));
                 let hidden_row = if within(&hidden_rows, at.0) { "[Hidden row] " } else { "" };
@@ -616,7 +630,9 @@ impl Text {
             let mut cells: Vec<Vec<Line>> = Vec::new();
             for cell in &row.cells {
                 let mut content = Vec::new();
-                self.blocks(&cell.blocks, prefix, count, &mut content);
+                // A short row shows only its first paragraph number, even for later cells.
+                let location = format!("{prefix}{place}, column {}, ", cell.column + 1);
+                self.blocks(&cell.blocks, &location, count, &mut content);
                 cells.push(content);
             }
             let size: usize = cells.iter().flatten().map(|line| line.text.len()).sum();

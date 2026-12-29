@@ -1,11 +1,12 @@
 //! Picks the worksheet, heading row and columns of a workbook for the Q&A log. Nothing is saved
 //! until the banker submits, and the server checks the choice against the workbook then.
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
 use opencode_kit::client::{Server, WORKBOOK_TIMEOUT};
-use opencode_kit::project::{HeadingRow, LogColumns, SelectedSheet, SheetCandidate};
+use opencode_kit::project::{HeadingRow, LogColumns, ProjectSelection, SheetCandidate};
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_search::query::percent_encode;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
@@ -16,7 +17,7 @@ use rune::{Align, Cx, El, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
 use serde_json::{Value, json};
 
-use super::{COPY, SettingsHost, active_project_id, project_meta, workbook};
+use super::{COPY, SettingsHost, active_project_id, workbook};
 use crate::QA_LOG_OVERLAY_ID;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::pages::{SelectSpec, select_with_highlight};
@@ -45,11 +46,11 @@ pub(super) enum Dialog {
     Saving(Choice),
 }
 
-/// A workbook, and the sheet of the saved log that the choice takes the place of.
+/// Keep the previous selection so a later change cannot be replaced without warning.
 #[derive(Clone)]
 pub(super) struct Target {
     pub(super) file: String,
-    pub(super) sheet: Option<String>,
+    pub(super) before: Arc<ProjectSelection>,
 }
 
 /// The workbook's sheets. Each keeps its heading row, and each row the columns chosen in it.
@@ -68,9 +69,9 @@ enum Pick {
     Column(&'static str, Option<String>),
 }
 
-enum Event<'a> {
+enum Event {
     Open { target: Target, attempt: u64 },
-    Loaded { attempt: u64, result: Result<Vec<SheetCandidate>, String>, saved: &'a [SelectedSheet] },
+    Loaded { attempt: u64, result: Result<Vec<SheetCandidate>, String> },
     Pick(Pick),
     Submit,
     /// The save came back, with why it failed.
@@ -79,13 +80,13 @@ enum Event<'a> {
 }
 
 impl Dialog {
-    /// Moves the dialog on. A submitted choice comes back as the log to save, with its attempt and target.
-    fn step(&mut self, event: Event<'_>) -> Option<(u64, Target, Value)> {
+    /// Moves the dialog on. A submitted choice comes back as the log to save, with its attempt.
+    fn step(&mut self, event: Event) -> Option<(u64, Value)> {
         let mut save = None;
         *self = match (std::mem::take(self), event) {
             (_, Event::Open { target, attempt }) => Self::Loading { target, attempt },
-            (Self::Loading { target, attempt: asked }, Event::Loaded { attempt, result, saved }) if asked == attempt => match result {
-                Ok(sheets) => Self::Choosing { choice: Choice::new(target, attempt, sheets, saved), error: None },
+            (Self::Loading { target, attempt: asked }, Event::Loaded { attempt, result }) if asked == attempt => match result {
+                Ok(sheets) => Self::Choosing { choice: Choice::new(target, attempt, sheets), error: None },
                 Err(message) => Self::Failed { target, message },
             },
             (Self::Choosing { mut choice, .. }, Event::Pick(pick)) => {
@@ -100,7 +101,7 @@ impl Dialog {
                     "create": false,
                     "columns": heading_row(sheet).map(|row| &row.columns),
                 });
-                save = Some((choice.attempt, choice.target.clone(), log));
+                save = Some((choice.attempt, log));
                 Self::Saving(choice)
             }
             (Self::Saving(choice), Event::Settled(Some(message))) => Self::Choosing { choice, error: Some(message) },
@@ -113,14 +114,15 @@ impl Dialog {
 
 impl Choice {
     /// Starts on the sheet of the log to change, else on the first other one the app can read as a log.
-    fn new(target: Target, attempt: u64, mut sheets: Vec<SheetCandidate>, saved: &[SelectedSheet]) -> Self {
+    fn new(target: Target, attempt: u64, mut sheets: Vec<SheetCandidate>) -> Self {
+        let saved = &target.before.experimental.qa;
         let log = |sheet: &SheetCandidate| saved.iter().find(|log| log.file == target.file && log.sheet == sheet.name);
         let current = (0..sheets.len())
             .min_by_key(|&i| {
                 let sheet = &sheets[i];
-                let other = target.sheet.as_ref() != Some(&sheet.name);
+                let other = saved.len() == 1 && log(sheet).is_none();
                 // Many logs start with a cover sheet, which has no likely heading row.
-                (other, !sheet.usable, log(sheet).is_some(), sheet.reason.is_some(), sheet.header.is_none())
+                (other, !sheet.usable, sheet.reason.is_some(), sheet.header.is_none())
             })
             .unwrap_or_default();
         for sheet in &mut sheets {
@@ -153,11 +155,12 @@ impl Choice {
     }
 }
 
-/// Fills in the saved columns on the row that still has the most of their headings, then those that only
-/// another list has. A column whose heading is gone stays open, because a guess could send answers to the
-/// wrong one.
+/// Fills in the saved columns on the row that still has the most of their headings. A column whose
+/// heading is gone stays open, because a guess could send answers to the wrong one.
 fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
     let header = sheet.header;
+    // The server ignores case, spaces and line breaks in headings too.
+    let same = |a: &str, b: &str| one_line(a).to_lowercase() == one_line(b).to_lowercase();
     let rows = sheet.rows.iter_mut().rev().map(|row| {
         let found = saved.iter().filter_map(|(field, heading)| {
             let Some(heading) = heading else { return Some((field.clone(), None)) };
@@ -170,46 +173,10 @@ fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
         let held = columns.values().any(Option::is_some);
         sheet.header = Some(row.row);
         row.columns = columns;
-        let others = elsewhere(sheet);
-        for (field, heading) in saved.iter().filter_map(|(field, heading)| Some((field, heading.as_ref()?))) {
-            if let Some((cell, _)) = others.iter().find(|(cell, _)| same(cell, heading))
-                && let Some(row) = sheet.rows.iter_mut().find(|row| Some(row.row) == sheet.header)
-            {
-                row.columns.entry(field.clone()).or_insert_with(|| Some(cell.clone()));
-            }
-        }
         if held {
             settle(sheet);
         }
     }
-}
-
-/// The server ignores case, spaces and line breaks in headings too.
-fn same(a: &str, b: &str) -> bool {
-    one_line(a).to_lowercase() == one_line(b).to_lowercase()
-}
-
-/// The headings that only other lists of the sheet have, with their row.
-fn elsewhere(sheet: &SheetCandidate) -> Vec<(String, u32)> {
-    let own = heading_row(sheet).map_or(&[][..], |row| &row.cells);
-    // By a name the app knows, or the one chosen for this list.
-    let has = |row: &HeadingRow, field: &str| {
-        matches!(row.columns.get(field), Some(Some(_)))
-            || matches!(chosen(sheet, field), Some(Some(heading)) if row.cells.iter().any(|cell| same(cell, heading)))
-    };
-    let lists = sheet.rows.iter().filter(|row| {
-        // Group headings can be directly above the headings.
-        sheet.header.is_some_and(|header| header.abs_diff(row.row) > 1)
-            && has(row, "question")
-            && (has(row, "answer") || has(row, "number"))
-    });
-    let mut out: Vec<(String, u32)> = Vec::new();
-    for (cell, row) in lists.flat_map(|row| row.cells.iter().map(|cell| (cell, row.row))) {
-        if !own.iter().chain(out.iter().map(|(cell, _)| cell)).any(|other| same(other, cell)) {
-            out.push((cell.clone(), row));
-        }
-    }
-    out
 }
 
 /// Two rows look like heading rows. A chosen column doesn't settle that, a chosen row does.
@@ -241,7 +208,7 @@ fn ready(sheet: &SheetCandidate) -> bool {
 }
 
 /// Runs `event` and keeps the overlay stack in step with the dialog.
-fn dispatch(s: &mut dyn SettingsHost, event: Event<'_>) -> Option<(u64, Target, Value)> {
+fn dispatch(s: &mut dyn SettingsHost, event: Event) -> Option<(u64, Value)> {
     let dialog = &mut s.settings_pages_mut().project.qa_dialog;
     let was_open = !matches!(dialog, Dialog::Closed);
     let save = dialog.step(event);
@@ -276,9 +243,11 @@ pub(crate) fn sheets_loaded(
         return;
     }
     tx.instant();
-    let selection = project_meta(id).selection;
-    let saved = selection.as_ref().map_or(&[][..], |selection| &selection.experimental.qa);
-    dispatch(s, Event::Loaded { attempt, result, saved });
+    let project = &mut s.settings_pages_mut().project;
+    if result.is_ok() && let Dialog::Loading { target, attempt: asked } = &project.qa_dialog && *asked == attempt {
+        project.workbook_issues.remove(&target.file);
+    }
+    dispatch(s, Event::Loaded { attempt, result });
 }
 
 /// A failed save shows in the dialog that asked for it, else as a toast.
@@ -312,9 +281,11 @@ fn retry(s: &mut dyn SettingsHost, tx: &mut Tx) {
 
 fn submit(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let Some((id, selection)) = workbook::target(s) else { return };
-    let Some((attempt, target, log)) = dispatch(s, Event::Submit) else { return };
+    let Dialog::Choosing { choice, .. } = &s.settings_pages().project.qa_dialog else { return };
+    if choice.target.before != selection { return; }
+    let Some((attempt, log)) = dispatch(s, Event::Submit) else { return };
     tx.instant();
-    workbook::save_chosen(s, &id, &selection, &target, log, attempt, tx);
+    workbook::bind(s, &id, &selection, Some(log), Some(attempt), tx);
 }
 
 /// A labelled select that shows "Choose a column" until one of its `options` is `current`.
@@ -364,13 +335,19 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
         let title = match sheet.reason.as_deref().filter(|_| !sheet.usable) {
             None => sheet.name.clone(),
             Some(reason) => {
-                let mark = ["hidden", "no headings"].into_iter().find(|mark| reason.contains(mark));
-                format!("{} ({})", sheet.name, mark.unwrap_or("protected"))
+                let mark = ["hidden", "no headings", "protected"].into_iter().find(|mark| reason.contains(mark));
+                format!("{} ({})", sheet.name, mark.unwrap_or("unavailable"))
             }
         };
         (Pick::Sheet(i), title)
     });
     let mut out = vec![select(s, p, "Worksheet", sheets.collect(), Some(Pick::Sheet(choice.current)), on)];
+    let saved = &choice.target.before.experimental.qa;
+    if !matches!(saved.as_slice(), [log] if log.file == choice.target.file && log.sheet == sheet.name && !log.create)
+        && let Some(warning) = workbook::replacement(saved)
+    {
+        out.push(note(warning));
+    }
     let open = !sheet.usable || sheet.second.is_some() || !has_question(sheet);
     out.extend(sheet.reason.as_deref().filter(|_| open).map(note));
     if !sheet.usable {
@@ -379,14 +356,9 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
     let rows = sheet.rows.iter().map(|row| (Pick::Row(row.row), format!("Row {}", row.row)));
     out.push(select(s, p, "Heading row", rows.collect(), sheet.header.map(Pick::Row), on));
     let cells = heading_row(sheet).map_or(&[][..], |row| &row.cells);
-    let others = elsewhere(sheet);
     out.extend(FIELDS.iter().map(|&(field, label)| {
         let headings = cells.iter().map(|cell| (Pick::Column(field, Some(cell.clone())), one_line(cell)));
-        let others = others.iter().map(|(cell, row)| {
-            (Pick::Column(field, Some(cell.clone())), format!("{} (row {row})", one_line(cell)))
-        });
-        let none = (Pick::Column(field, None), "Not in this sheet".to_owned());
-        let options = std::iter::once(none).chain(headings).chain(others);
+        let options = std::iter::once((Pick::Column(field, None), "Not in this sheet".to_owned())).chain(headings);
         let current = chosen(sheet, field).map(|heading| Pick::Column(field, heading.clone()));
         select(s, p, label, options.collect(), current, on)
     }));
@@ -411,7 +383,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -
         Dialog::Choosing { choice, error } => (&choice.target, Some(choice), error.as_deref().map(failed)),
         Dialog::Saving(choice) => (&choice.target, Some(choice), None),
     };
-    let on = matches!(dialog, Dialog::Choosing { .. }) && workbook::target(s).is_some();
+    let current = workbook::target(s);
+    let changed = matches!(dialog, Dialog::Choosing { .. })
+        && current.as_ref().is_some_and(|(_, selection)| *selection != target.before);
+    let status = if changed { Some(failed("The selection changed. Cancel and review the current settings.")) } else { status };
+    let on = !changed && matches!(dialog, Dialog::Choosing { .. }) && current.is_some();
     let k = &kit(p);
     let title = "Q&A log";
     let header = row()

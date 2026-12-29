@@ -714,15 +714,26 @@ pub(super) fn saved_at(messages: &[opencode_kit::model::Message], (mi, pi): (usi
     Some((save["id"].as_str()?.to_owned(), save["file"].as_str()?.to_owned()))
 }
 
-/// Each workbook keeps its own last save, so a save to one log leaves the button of another.
+/// A legacy chat can contain saves to several workbooks. Keep the last position
+/// for each so selecting an older workbook can still expose its own Restore.
 fn note_save(messages: &[opencode_kit::model::Message], saves: &mut Vec<(usize, usize)>, at: (usize, usize)) {
     let Some((_, file)) = saved_at(messages, at) else { return };
     saves.retain(|&old| saved_at(messages, old).is_some_and(|(_, saved)| saved != file));
     saves.push(at);
 }
 
-pub(super) fn last_saves(s: &App, shown: &str) -> Vec<(usize, usize)> {
-    with_session_scan(s, shown, |e| e.last_saves.clone())
+pub(super) fn with_saved_workbook<R>(
+    s: &App,
+    shown: &str,
+    f: impl FnOnce(&str, &[(usize, usize)]) -> R,
+) -> Option<R> {
+    with_session_scan(s, shown, |e| {
+        if e.last_saves.is_empty() { return None; }
+        let project = s.project_for_session(s.session_untracked(shown)?)?;
+        let selection = opencode_kit::model::project_meta(&project.id).selection?;
+        let [log] = selection.experimental.qa.as_slice() else { return None };
+        (!log.create).then(|| f(&log.file, &e.last_saves))
+    })
 }
 
 /// Per-session `MediaStore` content stamp covering attachments, Markdown images/links/sources,

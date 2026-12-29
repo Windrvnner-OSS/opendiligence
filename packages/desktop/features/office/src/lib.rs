@@ -103,3 +103,12 @@ pub fn poll(app: &mut dyn OfficeHost, tx: &mut rune::Tx) -> bool {
     }
     changed || has_ui
 }
+
+fn with_notice(p: &opencode_ui::palette::Pal, preview: rune::El, notice: String) -> rune::El {
+    if notice.is_empty() {
+        return preview;
+    }
+    let label = rune::text(notice).font(rune::TextStyle::new(12.0, 400.0).lh(18.0)).color(p.muted).wrap();
+    let bar = rune::row().key("office-results").role("status").w_full().px(12.0).py(6.0).fill(p.layer1).child(label);
+    rune::col().w_full().grow(1.0).min_h(0.0).child(bar).child(preview)
+}

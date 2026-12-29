@@ -84,6 +84,16 @@ pub struct PageInfo {
     pub links: Vec<([f64; 4], String)>,
 }
 
+/// Known limitations of the active sheet preview. The reader can still extract
+/// comments and rotated cell text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetWarnings {
+    pub comments: bool,
+    pub drawings: bool,
+    pub charts: bool,
+    pub rotated: bool,
+}
+
 /// A sheet's extent, frozen panes, used range, merged cells, and hidden tracks. CSS px.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SheetLayout {
@@ -97,6 +107,8 @@ pub struct SheetLayout {
     pub merges: Vec<Range>,
     pub hidden_rows: Vec<[u32; 2]>,
     pub hidden_cols: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub warnings: SheetWarnings,
 }
 
 /// Row and column track offsets for a rendered spreadsheet viewport.
@@ -138,6 +150,10 @@ pub struct Opened {
     pub wants_cjk: bool,
     #[serde(default)]
     pub results: Results,
+    #[serde(default)]
+    pub check_objects: bool,
+    #[serde(default)]
+    pub missing_cjk_fonts: bool,
 }
 
 /// Requests sent from desktop (`features/office`) to `opencode-office-engine`.

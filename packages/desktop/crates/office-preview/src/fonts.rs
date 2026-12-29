@@ -134,7 +134,12 @@ impl FontPacks {
         {
             return Some(hit);
         }
-        let blob = Blob::from(handle.load().ok()?);
+        // An installed CJK pack can have a readable manifest but an unreadable face.
+        let blob = handle.load().ok().map(Blob::from).or_else(|| {
+            let script = cjk_script(&handle.family)?;
+            let fallback = crate::system_cjk::resolve_handle(&handle.family, script, handle.bold)?;
+            crate::system_cjk::load_blob_for_handle(&fallback)
+        })?;
         if let Ok(mut cache) = bundled_blobs().lock() {
             if let Some(existing) = cache.get(&key).and_then(WeakBlob::upgrade) {
                 return Some(existing);
@@ -197,6 +202,16 @@ impl FontProvider for Packs {
     /// bundled faces; `self.compiled` and `self.cjk` already enforce their own pack membership.
     fn bundled_packs(&self) -> Option<Vec<FontPack>> {
         None
+    }
+}
+
+pub(crate) fn cjk_script(family: &str) -> Option<&'static str> {
+    match family {
+        "Noto Sans SC" | "Noto Serif SC" => Some("cjk-sc"),
+        "Noto Sans TC" => Some("cjk-tc"),
+        "Noto Sans JP" => Some("cjk-jp"),
+        "Noto Sans KR" => Some("cjk-kr"),
+        _ => None,
     }
 }
 

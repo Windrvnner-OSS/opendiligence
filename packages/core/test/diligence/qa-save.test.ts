@@ -10,6 +10,7 @@ const input = Buffer.from(await Bun.stdin.arrayBuffer())
 const end = input.indexOf(10)
 const batch = JSON.parse(input.subarray(0, end).toString())
 const sheets = JSON.parse(input.subarray(end + 1).toString())
+if (batch?.changes.some(change => change.value === "Crash the workbook helper")) process.kill(process.pid, "SIGKILL")
 for (const change of batch?.changes ?? [])
   sheets.find((sheet) => sheet.name === batch.sheet).cells[change.cell] = change.value
 process.stdout.write(JSON.stringify(sheets))

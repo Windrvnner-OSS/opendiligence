@@ -125,9 +125,16 @@ await Effect.runPromise(
           WorkbookFiles.prepare(scope, pins, fs.readFileSync(path.join(root, name))),
         )
         const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + name), id: "call_" + name }
-        const headings = name === "pending" ? (["status"] as const) : undefined
+        // Simulate the pending record left by an older version that could add headings.
         const pending = yield* db.transaction(
-          () => WorkbookRestore.begin(kv, scope, call, staged, scope.logs[0], headings),
+          () =>
+            Effect.gen(function* () {
+              const current = yield* WorkbookRestore.begin(kv, scope, call, staged, scope.logs[0])
+              if (name !== "pending") return current
+              const legacy = { ...current, headings: ["status" as const] }
+              yield* kv.set(key, legacy)
+              return legacy
+            }),
           behavior,
         )
         if (name === "pending" && scenario === "before-replace") process.exit(42)

@@ -3,12 +3,16 @@ import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { Cause, Effect, Exit, Fiber, Schedule } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Schedule } from "effect"
+import { TestClock } from "effect/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Installation } from "@opencode/core/diligence/installation"
+import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
+import { Workbook } from "@opencode/core/diligence/qa/log"
+import { Template } from "@opencode/core/diligence/qa/template"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -35,7 +39,9 @@ import { Model } from "@opencode/schema/model"
 import type { Columns } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { AppProcess } from "@opencode/util/process"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { tmpdir } from "../fixture/tmpdir"
@@ -49,6 +55,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Agent.node,
+      AppProcess.node,
       SessionInbox.node,
       Bus.node,
       Database.node,
@@ -98,7 +105,7 @@ const book = (rows: Record<string, string | number>, change = {}) =>
   ])
 
 // A deal with one open request for each save a test makes, in a chat where the banker just asked for a save.
-const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "Deal") {
+const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "Deal", sheet = "Requests") {
   const projects = yield* Project.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
@@ -123,7 +130,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     fs.writeFileSync(workbook, log)
     fs.writeFileSync(path.join(project.canonical, "Notes.txt"), "notes")
   })
-  const qa = { file: path.posix.join(room, "Log.xlsx"), sheet: "Requests", create: false }
+  const qa = { file: path.posix.join(room, "Log.xlsx"), sheet, create: false }
   // Changing the selection pauses this chat instead of ending it, so Restore can be tried afterwards.
   const select = (files: string[], folders: string[]) =>
     projects.update({ projectID: project.id, selection: { files, folders } })
@@ -134,7 +141,10 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     projectID: project.id,
     selection: { files, folders, experimental: { qa: [qa] } },
   })
-  const { id: sessionID } = yield* sessions.create({ location })
+  const { id: sessionID } = yield* sessions.create({
+    location,
+    permissions: [{ action: "qa_write", resource: "*", effect: "allow" }],
+  })
   let messageID = SessionMessage.ID.create()
   const selected = yield* context.select(sessionID)
   // Another chat that is open while this one saves.
@@ -169,9 +179,11 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
           }
         }),
       )
-  const approve = permission.forSession(sessionID).pipe(
+  const pending = permission.forSession(sessionID).pipe(
     Effect.filterOrFail((requests) => requests.length > 0),
     Effect.retry(Schedule.spaced("5 millis")),
+  )
+  const approve = pending.pipe(
     Effect.flatMap(([request]) =>
       permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!)),
     ),
@@ -202,27 +214,23 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   })
   return {
     select,
+    pending,
+    approve,
+    reject: pending.pipe(Effect.flatMap(([request]) => permission.reply({ requestID: request!.id, reply: "reject" }))),
+    submit: (proposal: string) => call("qa_write", { proposal }),
     respond,
     draft,
     propose,
     // Approves the save after `change`, while the prompt is open.
     writeAfter: Effect.fnUntraced(function* (proposal: string, change: Effect.Effect<void>) {
-      yield* Effect.forkScoped(
-        permission.forSession(sessionID).pipe(
-          Effect.filterOrFail((requests) => requests.length > 0),
-          Effect.retry(Schedule.spaced("5 millis")),
-          Effect.andThen(change),
-          Effect.andThen(approve),
-        ),
-      )
+      yield* Effect.forkScoped(pending.pipe(Effect.andThen(change), Effect.andThen(approve)))
       return yield* call("qa_write", { proposal })
     }),
     write,
-    // Sets the project's logs, which differ from the first one in this way.
-    set: (...logs: Partial<typeof qa & { columns: Columns }>[]) =>
+    set: (log: Partial<typeof qa & { columns: Columns }>) =>
       projects.update({
         projectID: project.id,
-        selection: { files, folders, experimental: { qa: logs.map((log) => ({ ...qa, ...log })) } },
+        selection: { files, folders, experimental: { qa: [{ ...qa, ...log }] } },
       }),
     read: (path: string) =>
       other.tools
@@ -295,62 +303,27 @@ it.live("an open chat can list and read the Archive that a save creates beside a
   }),
 )
 
-it.live("each log of a project is read, saved and restored on its own", () =>
+it.live("older multiple bindings wait for an explicit choice and preserve the chosen log’s Restore", () =>
   Effect.gen(function* () {
-    const [sheet] = JSON.parse(requests)
-    const room = yield* dealWith(JSON.stringify([sheet, { ...sheet, name: "Tax" }]))
-    const second = path.join(room.folder, "Stone Peak.xlsx")
-    fs.writeFileSync(second, requests)
-    const logs = [
-      { file: "Deal/Log.xlsx", sheet: "Requests" },
-      { file: "Deal/Log.xlsx", sheet: "Tax" },
-      { file: "Deal/Stone Peak.xlsx", sheet: "Requests" },
-    ]
-    yield* room.set(...logs)
-    expect(yield* room.inspect({})).toEqual({ logs })
-    expect(yield* room.inspect({ file: logs[0]!.file })).toEqual({ logs: logs.slice(0, 2) })
-    const answers = () =>
-      [room.workbook, second].flatMap((file) =>
-        JSON.parse(fs.readFileSync(file, "utf8")).map((sheet: { cells: object }) => "C2" in sheet.cells),
-      )
-    const saves = yield* Effect.forEach(logs, (log) => room.propose({ edits: [{ cell: "C2", value: "First" }] }, log))
-    expect(saves.map(({ prompt }) => [prompt[0], prompt[1]!.split(" · ")[1]])).toEqual(
-      logs.map(({ file, sheet }) => [file, sheet]),
-    )
-    expect(answers()).toEqual([true, true, true])
-    // Restore puts back a workbook as it was before its latest save.
-    const results = yield* Effect.forEach(saves, (saved) => room.restore(saved.restore!.id))
-    expect(results).toEqual(["stale", "restored", "restored"])
-    expect(answers()).toEqual([true, false, false])
-    // Without its record, the last save of a log that is removed can't be restored.
-    const { restore } = yield* room.propose({ edits: [{ cell: "C2", value: "First" }] }, logs[2])
-    yield* room.set(logs[0]!, logs[1]!)
+    const kv = yield* KV.Service
+    const room = yield* deal
+    const { restore } = yield* room.save("C2", "First")
+    const { experimental, ...selection } = yield* room.selection
+    const log = experimental!.qa![0]!
+    const [saved] = yield* KV.scanAll(kv, '["qa.lastSave",')
+    const key = JSON.stringify(JSON.parse(saved!.key).slice(0, 3)).replace("qa.lastSave", "selection")
+    const logs = [{ ...log, sheet: "Tax", revision: "other" }, log]
+    yield* kv.set(key, { ...selection, logs })
+    for (const roles of [{}, { create: "Deal/New.xlsx" }])
+      expect(yield* room.inspect(roles).pipe(Effect.flip)).toMatchObject({ message: Diligence.chooseLog })
     expect(yield* room.restore(restore!.id)).toBe("stale")
-    expect(yield* room.inspect(logs[2]!).pipe(Effect.flip)).toMatchObject({
-      message: expect.stringContaining("This isn't one of the project's Q&A logs."),
-    })
-  }),
-)
-
-it.live("each list of questions in a sheet is read and saved on its own", () =>
-  Effect.gen(function* () {
-    const [sheet] = JSON.parse(requests)
-    const lower = Object.entries(sheet.cells).map(([cell, value]) => [
-      cell.replace(/\d+/, (row) => `${+row + 20}`),
-      value,
-    ])
-    const cells = { ...sheet.cells, ...Object.fromEntries(lower), A20: "Tax" }
-    const room = yield* dealWith(JSON.stringify([{ ...sheet, cells }]))
-    expect(yield* room.inspect({}).pipe(Effect.flip)).toMatchObject({
-      message: expect.stringContaining("headings in row 1 and “Tax” with headings in row 21"),
-    })
-    expect(yield* room.inspect({ list: 21 })).toMatchObject({
-      working: { header: 21, title: "Tax", otherLists: [{ header: 1 }] },
-    })
-    const { prompt } = yield* room.propose({ edits: [{ cell: "C22", value: "First" }] }, { list: 21 })
-    expect(prompt.join("\n")).toContain("List: “Tax” with headings in row 21")
-    const saved = JSON.parse(fs.readFileSync(room.workbook, "utf8"))[0].cells
-    expect([saved.C2, saved.C22]).toEqual([undefined, "First"])
+    expect((yield* room.selection).experimental?.qa).toEqual(logs)
+    expect(yield* room.inspect({ candidate: log.file })).toMatchObject({ sheets: [{ sheet: log.sheet }] })
+    yield* room.set({ file: log.file, sheet: log.sheet })
+    expect((yield* room.selection).experimental?.qa).toEqual([log])
+    expect((yield* room.inspect({})).working.rows[0][4]).toBe("First")
+    expect(yield* room.restore(restore!.id)).toBe("restored")
+    expect((yield* room.inspect({})).working.rows[0][4]).toBe("")
   }),
 )
 
@@ -596,22 +569,21 @@ const continued = () => {
   return dealWith(source("continued.xlsx", { cells, formulas }))
 }
 
-it.live("real log: new questions continue the formulas of the last one, also beside a table", () =>
+it.live("real log: new questions use values and leave earlier formulas alone", () =>
   Effect.gen(function* () {
     const room = yield* continued()
     const save = Effect.fnUntraced(function* (row: number, question: string) {
       const append = [{ question, raised: "2026-12-21" }]
       const { prompt } = yield* room.propose({ append })
       expect(prompt.slice(2)).toEqual([
-        `Requests!A${row}  "" → same formula as row ${row - 1}`,
-        `Requests!D${row}  "" → same formula as row ${row - 1}`,
+        `Requests!A${row}  "" → ${row - 1}`,
+        `Requests!D${row}  "" → "Open"`,
         `Requests!B${row}  "" → "${question}"`,
         `Requests!E${row}  "" → "2026-12-21"`,
       ])
     })
     yield* save(5, "Provide the 2025 tax return.")
-    // The stand-in component doesn't write formulas.
-    if (process.env.INSTALLED) yield* save(6, "Confirm the tax residence.")
+    yield* save(6, "Confirm the tax residence.")
   }),
 )
 
@@ -624,7 +596,7 @@ for (const { name, file, sheet, first, second } of [
     name: "new questions go into the prepared rows and keep their numbers",
     file: "prepared.xlsx",
     sheet: { cells: { ...rows, D3: "Open", A5: 3, D5: "New", A6: 5 } },
-    first: ['Requests!B5  "" → "Provide the 2025 tax return."  ·  keeps No. 3'],
+    first: ['Requests!B5  "" → "Provide the 2025 tax return."  ·  keeps No. 3 · keeps status New'],
     second: ['Requests!D6  "" → "Open"', 'Requests!B6  "" → "Confirm the tax residence."  ·  keeps No. 5'],
   },
   {
@@ -640,8 +612,8 @@ for (const { name, file, sheet, first, second } of [
         ["E2", "E4", "E5"],
       ],
     },
-    first: ['Requests!A4  "" → 3', 'Requests!B4  "" → "Provide the 2025 tax return."'],
-    second: ['Requests!A5  "" → 4', 'Requests!B5  "" → "Confirm the tax residence."'],
+    first: ['Requests!A4  "" → 3', 'Requests!B4  "" → "Provide the 2025 tax return."  ·  keeps status Open'],
+    second: ['Requests!A5  "" → 4', 'Requests!B5  "" → "Confirm the tax residence."  ·  keeps status Open'],
   },
 ])
   it.live(`real log: ${name}`, () =>
@@ -663,7 +635,7 @@ it.live("a question the banker dictates needs no search, also in a long log and 
     )
     const room = yield* dealWith(book(long))
     const { inspection, working, evidence } = yield* room.inspect({})
-    expect(working.next).toBeDefined()
+    expect(working.more).toBe(true)
     expect(evidence).toBeUndefined()
     yield* room.ask("Add: is there a parent guarantee?")
     const { changes } = yield* room.prepare({ inspection, append: [{ question: "Is there a parent guarantee?" }] })
@@ -684,6 +656,10 @@ it.live("real log: every save needs the banker's approval, including blanks, sta
     expect(yield* change("C2", "First")).toEqual({ line: 'Requests!C2  "Frist" → "First"', manual: true })
     expect(yield* change("B2", "Provide the signed schedule.")).toEqual({
       line: 'Requests!B2  "Provide the schedule." → "Provide the signed schedule."',
+      manual: true,
+    })
+    expect(yield* change("E2", "2026-12-03")).toEqual({
+      line: 'Requests!E2  "2026-12-04" → "2026-12-03"',
       manual: true,
     })
     expect(yield* change("D2", "Answered")).toEqual({ line: 'Requests!D2  "Open" → "Answered"', manual: true })
@@ -740,11 +716,11 @@ it.live("tells the banker both what the log and what the search left out", () =>
   }),
 )
 
-it.live("real log: copies the good replies from a return with few headings and no title", () =>
+it.live("real log: imports replies with edits and new questions under one approval", () =>
   Effect.gen(function* () {
     const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Replied", F1: "Folder" }
     const cells = {
-      ...{ A2: 1, B2: "Provide the schedule.", F2: "VDR 1", A3: 2, B3: "Provide the ledger.", F3: "VDR 2" },
+      ...{ A2: 1, B2: "Provide the schedule.", F2: "VDR 1", A3: 2, B3: "Provide the ledger.", F3: "VDR 2", D3: "Open" },
       ...{ A4: 3, B4: "Provide the leases.", F4: "VDR 3" },
     }
     const replies = {
@@ -760,7 +736,18 @@ it.live("real log: copies the good replies from a return with few headings and n
     const none = { raised: null, party: null, category: null, priority: null }
     const own = { number: "Number", question: "Question", answer: "Answer", status: "Status" }
     yield* room.set({ columns: { ...none, ...own, date: "Replied", reference: "Folder" } })
-    const { notes, prompt } = yield* room.propose({}, { returned: "Deal/Return.xlsx" })
+    const edits = [
+      { cell: "C3", value: "Uploaded." },
+      { cell: "D3", value: "Closed" },
+      { cell: "C4", value: "No change." },
+      { cell: "E4", value: "2026-12-20" },
+    ]
+    const append = [{ question: "Provide the annex." }]
+    const { notes, prompt, manual } = yield* room.propose(
+      { edits, append, importReplies: true },
+      { returned: "Deal/Return.xlsx" },
+    )
+    expect(manual).toBe(true)
     expect(notes).toEqual([
       "4 replies in the returned copy: 2 matched, 2 with no row in the log",
       "Deal not checked: the log or the returned copy doesn't name it",
@@ -774,7 +761,54 @@ it.live("real log: copies the good replies from a return with few headings and n
       'Requests!C3  "" → "Uploaded."  ·  Replies!B2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!E3  "" → "2026-12-18"  ·  Replies!C2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!C2  "" → "See VDR 1.4."  ·  Replies!B3 · No. 1 · Provide the schedule. · VDR 1 · date "18.12." left out',
+      'Requests!D3  "Open" → "Closed"  ·  Direct edit',
+      'Requests!C4  "" → "No change."  ·  Direct edit',
+      'Requests!E4  "" → "2026-12-20"  ·  Direct edit',
+      'Requests!A5  "" → 4',
+      'Requests!D5  "" → "Open"',
+      'Requests!B5  "" → "Provide the annex."',
     ])
+    const { working } = yield* room.inspect({})
+    expect(working.rows[1].slice(4)).toEqual(["Uploaded.", "2026-12-18", "Closed"])
+    expect(working.rows[2].slice(4, 6)).toEqual(["No change.", "2026-12-20"])
+    expect(working.rows[3][2]).toBe("Provide the annex.")
+    expect(fs.readdirSync(path.join(room.folder, "Archive"))).toHaveLength(1)
+    expect(fs.readFileSync(path.join(room.folder, "Return.xlsx"))).toEqual(Buffer.from(returned))
+  }),
+)
+
+it.live("a continuation keeps each workbook's headings and comparison alone imports nothing", () =>
+  Effect.gen(function* () {
+    const rows = (column: string, count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [column + (i + 2), `Request ${i}`]))
+    const room = yield* dealWith(book(rows("B", 71)))
+    const roles = { returned: "Deal/Buyer.xlsx", sent: "Deal/Sent.xlsx" }
+    const buyer = path.join(room.folder, "Buyer.xlsx")
+    fs.writeFileSync(buyer, book({ B1: "Reply", C1: "Request", B2: "Yes.", ...rows("C", 39) }))
+    fs.writeFileSync(path.join(room.folder, "Sent.xlsx"), book({ C1: "Response", ...rows("B", 36) }))
+    const first = yield* room.inspect(roles)
+    expect(first.continuation).toBeDefined()
+    const second = yield* room.inspect({ continuation: first.continuation })
+    const last = yield* room.inspect({ continuation: second.continuation })
+    for (const page of [first, second, last]) {
+      expect(page.working).toMatchObject({ headings: { B: "Question" }, columns: { question: "B" } })
+      expect(page.returned).toMatchObject({ headings: { B: "Reply" }, columns: { answer: "B", question: "C" } })
+      expect(page.sent).toMatchObject({ headings: { C: "Response" }, columns: { answer: "C" } })
+    }
+    expect(second.returned.rows).toHaveLength(4)
+    expect(second.sent.rows).toHaveLength(1)
+    expect(last.working.rows[0][0]).toBe(72)
+    expect(last.continuation).toBeUndefined()
+    const edits = [{ cell: "D2", value: "Open" }]
+    expect(String(yield* Effect.flip(room.prepare({ inspection: first.inspection, edits })))).toContain(
+      "no longer current",
+    )
+    const draft = yield* room.prepare({ inspection: last.inspection, edits })
+    expect(draft.changes.map(({ cell }: { cell: string }) => cell)).toEqual(["D2"])
+    expect(String(yield* Effect.flip(room.draft({ importReplies: true })))).toContain("returned")
+    const { continuation } = yield* room.inspect(roles)
+    fs.writeFileSync(buyer, book({}))
+    expect(String(yield* Effect.flip(room.inspect({ continuation })))).toContain("changed")
   }),
 )
 
@@ -811,7 +845,7 @@ it.live("asks the banker about the replies that the files leave open, before one
     const roles = { returned: "Deal/Return.xlsx" }
     yield* Effect.sync(() => save({ B2: lease, C2: "Uploaded.", B3: "Any audits?", C3: "None." }))
     const picking = yield* Effect.forkScoped(room.respond({ "row 2": "3" }))
-    const { prompt } = yield* room.propose({}, roles)
+    const { prompt } = yield* room.propose({ importReplies: true }, roles)
     expect(yield* Fiber.join(picking)).toMatchObject([
       {
         key: "row 2",
@@ -836,13 +870,13 @@ it.live("asks the banker about the replies that the files leave open, before one
     // Dismissing the question ends the step, as it does for the model's own questions.
     yield* Effect.sync(() => save({ B2: lease, C2: "Signed." }))
     yield* Effect.forkScoped(room.respond())
-    expect(Exit.isFailure(yield* Effect.exit(room.draft({}, roles)))).toBe(true)
+    expect(Exit.isFailure(yield* Effect.exit(room.draft({ importReplies: true }, roles)))).toBe(true)
     // The banker picks none of the rows. Without a change there is no approval, so the list is a question.
     yield* Effect.sync(() => save({ B2: lease, C2: "Signed.", B3: "Any audits?", C3: "None." }))
     const reading = yield* Effect.forkScoped(
       room.respond({ "row 2": "none" }).pipe(Effect.andThen(room.respond({ left: "ok" }))),
     )
-    const { changes, notes } = yield* room.draft({}, roles)
+    const { changes, notes } = yield* room.draft({ importReplies: true }, roles)
     expect(changes).toEqual([])
     expect(yield* Fiber.join(reading)).toMatchObject([
       {
@@ -854,8 +888,60 @@ it.live("asks the banker about the replies that the files leave open, before one
       },
     ])
     expect(notes[0]).toBe("2 replies in the returned copy: 1 already in the log, 1 with no row in the log")
-    const mixed = yield* Effect.flip(room.draft({ edits: [{ cell: "C2", value: "Yes." }] }, roles))
-    expect(String(mixed)).toContain("Replies are saved on their own.")
+    // The direct edit is distinct from the skipped reply even if the words are the same.
+    yield* Effect.forkScoped(room.respond({ "row 2": "none" }))
+    const mixed = yield* room.propose({ importReplies: true, edits: [{ cell: "C2", value: "Signed." }] }, roles)
+    expect(mixed.prompt.slice(3)).toEqual([...notes, 'Requests!C2  "" → "Signed."  ·  Direct edit'])
+  }),
+)
+
+it.live("a no-op, declined proposal or edit during approval leaves the previous save and archive intact", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const saved = yield* room.save("C2", "First")
+    const before = yield* room.left
+    expect(before).toMatchObject({ archived: 1, record: saved.restore!.id })
+    const original = fs.readFileSync(room.workbook)
+    const archive = path.join(room.folder, "Archive")
+    const copies = () => fs.readdirSync(archive).map((file) => fs.readFileSync(path.join(archive, file), "utf8"))
+    const next = { edits: [{ cell: "C3", value: "Second" }] }
+    const unchanged = yield* room.draft({ edits: [{ cell: "C2", value: "First" }] })
+    expect(unchanged.changes).toEqual([])
+    expect(unchanged.proposal).toBeUndefined()
+    const draft = yield* room.draft(next)
+    const writing = yield* Effect.forkScoped(Effect.exit(room.submit(draft.proposal)))
+    yield* room.reject
+    expect(Exit.isFailure(yield* Fiber.join(writing))).toBe(true)
+    expect(Exit.isFailure(yield* Effect.exit(room.submit(draft.proposal)))).toBe(true)
+    expect(yield* room.left).toEqual(before)
+    expect(fs.readFileSync(room.workbook)).toEqual(original)
+    expect(copies()).toEqual([requests])
+
+    const { proposal } = yield* room.draft(next)
+    const edited = book({ A2: 1, B2: "Provide the schedule.", C2: "Colleague" })
+    const change = Effect.sync(() => fs.writeFileSync(room.workbook, edited))
+    expect(String(yield* Effect.flip(room.writeAfter(proposal, change)))).toContain("changed")
+    expect(fs.readFileSync(room.workbook, "utf8")).toBe(edited)
+    expect(yield* room.left).toEqual({ ...before, answers: ["Colleague", undefined] })
+    expect(copies()).toEqual([requests])
+  }),
+)
+
+it.live("a disconnected share during lock lookup leaves Save and Restore unavailable", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const saved = yield* room.save("C2", "First")
+    const before = yield* room.left
+    const { proposal } = yield* room.draft({ edits: [{ cell: "C3", value: "Second" }] })
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spyOn(FSUtil, "resolveAsync").mockRejectedValue(Object.assign(new Error("offline"), { code: "EIO" })),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+    expect(String(yield* Effect.flip(room.submit(proposal)))).toContain("network share is unavailable")
+    expect(yield* room.restore(saved.restore!.id)).toBe("unavailable")
+    expect(yield* room.left).toEqual(before)
   }),
 )
 
@@ -1206,6 +1292,71 @@ for (const held of ["staging", "replacing"] as const)
   )
 
 const installed = process.env.INSTALLED ? it.live : it.live.skip
+installed("real log: 15 new questions, 10 answers and 5 status changes share one approval and one archive", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const original = Array.from({ length: 10 }, (_, i) => ({ question: `Provide agreement ${i + 1}.` }))
+    const initial = Workbook.prepare(
+      { working: Workbook.blank(), create: true },
+      { project: "Alder", append: original },
+      "2026-01-01",
+    )
+    const before = Buffer.from(yield* WorkbookEngine.run(proc, Template.bytes(), { ...initial, sheet: Template.sheet }))
+    const room = yield* dealWith(before, "Deal", Template.sheet)
+    const append = Array.from({ length: 15 }, (_, i) => ({ question: `Provide annex ${i + 1}.` }))
+    const answers = original.map((_, i) => ({ cell: `M${i + 6}`, value: `See file ${i + 1}.` }))
+    const statuses = Array.from({ length: 5 }, (_, i) => ({ cell: `I${i + 6}`, value: "Closed" }))
+    const { proposal, changes } = yield* room.draft({ edits: [...answers, ...statuses], append })
+    const archive = path.join(room.folder, "Archive")
+    const writing = yield* Effect.forkScoped(room.submit(proposal))
+    const pending = yield* room.pending
+    expect(pending).toHaveLength(1)
+    expect(pending[0]).toMatchObject({ action: "qa_write", metadata: { required: true } })
+    expect(writing.pollUnsafe()).toBeUndefined()
+    expect(fs.readFileSync(room.workbook)).toEqual(before)
+    expect(fs.existsSync(archive)).toBe(false)
+    const today = changes[1].value.date
+    expect(today).toMatch(/^\d{4}-\d\d-\d\d$/)
+    const expected = [
+      ...answers.flatMap(({ cell, value }, i) => [`Q&A!${cell}  "" → "${value}"`, `Q&A!L${i + 6}  "" → "${today}"`]),
+      ...statuses.map(({ cell }) => `Q&A!${cell}  "Open" → "Closed"`),
+      ...append.flatMap(({ question }, i) => [
+        `Q&A!E${i + 16}  "" → ${i + 11}`,
+        `Q&A!I${i + 16}  "" → "Open"`,
+        `Q&A!K${i + 16}  "" → "${question}"`,
+        `Q&A!F${i + 16}  "" → "${today}"`,
+      ]),
+    ]
+    expect(changes).toHaveLength(85)
+    expect(pending[0]!.resources.slice(3)).toEqual(expected)
+    yield* room.approve
+    const saved = yield* Fiber.join(writing)
+    expect(saved.data.changes).toEqual(expected)
+    const files = fs.readdirSync(archive)
+    expect(files).toHaveLength(1)
+    expect(fs.readFileSync(path.join(archive, files[0]!))).toEqual(before)
+    const { working } = yield* room.inspect({})
+    expect(working.columns.party).toBe("G")
+    expect(working.headings.G).toBe("Asking Party / Firm")
+    expect(working.rows).toEqual([
+      ...original.map(({ question }, i) => [
+        i + 6,
+        String(i + 1),
+        question,
+        "",
+        answers[i]!.value,
+        today,
+        i < 5 ? "Closed" : "Open",
+        "",
+      ]),
+      ...append.map(({ question }, i) => [i + 16, String(i + 11), question, "", "", "", "Open", ""]),
+    ])
+    expect(yield* room.restore(saved.restore!.id)).toBe("restored")
+    expect(fs.readFileSync(room.workbook)).toEqual(before)
+    expect(fs.readdirSync(archive)).toEqual(files)
+  }),
+)
+
 installed("real log: a save keeps every formula as it is and has Excel calculate them", () =>
   Effect.gen(function* () {
     const source = path.join(import.meta.dir, "formulas.xlsx")
@@ -1221,5 +1372,32 @@ installed("real log: a save keeps every formula as it is and has Excel calculate
       yield* room.save(cell, "Included.")
       expect(yield* read(room.workbook)).toEqual({ formulas, settings: '<calcPr calcId="124519" fullCalcOnLoad="1"/>' })
     }
+  }),
+)
+
+it.live("a workbook helper crash during a proposal leaves the log and archives untouched", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const error = yield* room.draft({ edits: [{ cell: "C2", value: "Crash the workbook helper" }] }).pipe(Effect.flip)
+    expect(error.message).toContain("stopped unexpectedly")
+    expect(fs.readFileSync(room.workbook, "utf8")).toBe(requests)
+    expect((yield* room.left).archived).toBe(0)
+  }),
+)
+
+testEffect(LayerNode.compile(AppProcess.node)).effect("a slow workbook helper reports a timeout", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const started = yield* Deferred.make<void>()
+    const run = () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+    const reading = yield* WorkbookEngine.run({ ...proc, run }, Buffer.from(requests)).pipe(
+      Effect.flip,
+      Effect.forkChild,
+    )
+    yield* Deferred.await(started)
+    yield* TestClock.adjust("60 seconds")
+    const error = yield* Fiber.join(reading)
+    expect(error.message).toContain("Reading the workbook took too long")
+    expect(error.message).not.toMatch(/missing|delete/i)
   }),
 )

@@ -6,28 +6,19 @@ import { Template } from "./template.js"
 
 type Log = ReturnType<typeof Workbook.log>
 type Change = ReturnType<typeof Workbook.prepare>["changes"][number]
-// One question of a file: its words, its value and cell in each column that identifies it, and the questions above and
-// below it, with whether the file has those only once.
 type Entry = {
   row: number
   words: string
-  each: Set<string>
   values: Record<string, string>
   at: Record<string, string>
-  beside: { words: string; once: boolean }[]
 }
+type Suggestion = { returned: number; working: number }
 // A question of the returned copy, as that copy and the sent one have it.
 type Asked = { row: number; reply: string; sides: Entry[] }
-type Pair = readonly [Asked, Entry]
 
 // "TBC" or "n/a" says nothing.
 const known = (text: string) => Workbook.normalize(text).replace(/^(n\/?a|tb[acd]|none|[^\p{L}\p{N}]+)$/u, "")
-// Punctuation doesn't make another question.
-const words = (text: string) =>
-  Workbook.normalize(text)
-    .match(/[\p{L}\p{M}\p{N}]+/gu)
-    ?.join(" ") ?? ""
-const squeeze = (name: string) => words(known(name)).replaceAll(" ", "")
+const squeeze = (name: string) => known(name).replace(/[^\p{L}\p{M}\p{N}]/gu, "")
 // Only spaces look blank in Excel.
 const content = ({ sheet }: Log, cell = "") => `${sheet.cells[cell] ?? sheet.hidden[cell] ?? ""}`.replace(/^\s+$/, "")
 // The other side still owes the answer. "None" and "n/a" aren't here, because they can be the answer.
@@ -78,14 +69,11 @@ function read(working: Log, file: Log, firm: (name: string) => string): Entry[] 
     }),
   )
   const place = (cell: string) => merged.get(cell) ?? cell
-  const asked = rows.map((row) => words(file.all.get("question", row)))
-  const times = Map.groupBy(asked, (text) => text)
-  return rows.map((row, i) => {
+  return rows.map((row) => {
     const own = (["question", "answer", "date"] as const).map((key) => [key, file.all.columns[key]] as const)
     return {
       row,
-      words: asked[i]!,
-      each: new Set(asked[i]!.split(" ")),
+      words: Workbook.normalize(file.all.get("question", row)),
       values: Object.fromEntries(
         columns.map(({ key, col }) => {
           const cell = place(col + row)
@@ -99,190 +87,83 @@ function read(working: Log, file: Log, firm: (name: string) => string): Entry[] 
           col ? [[key, place(col + row)]] : [],
         ),
       ),
-      // The order of two equal questions says nothing.
-      beside: [
-        asked.findLast((text, at) => at < i && text !== asked[i]),
-        asked.find((text, at) => at > i && text !== asked[i]),
-      ].map((text = "") => ({ words: text, once: times.get(text)?.length === 1 })),
     }
   })
 }
 
-// The other side often fills in or completes a reference: "VDR/4.2.1 Leases.pdf" completes "4.2 Leases", but "4.21
-// Leases" and "1.4.2 Leases" don't.
-function completes(a: string, b: string) {
-  const [one, two] = [a, b].map((text) => text.match(/([\p{L}\p{N}.]|(?<=\p{N})[-_](?=\p{N}))+/gu) ?? [])
-  const starts = (part: string, other = "") =>
-    other.startsWith(part) && !/^[\p{L}\p{N}]{2}/u.test(other.slice(part.length - 1))
-  const within = (short: string[], long: string[]) =>
-    long.some((_, at) => short.every((part, i) => starts(part, long[at + i])))
-  return within(one!, two!) || within(two!, one!)
-}
+const differs = (a = "", b = "") => !!a && !!b && a !== b
+const possible = ({ sides }: Asked, entry: Entry) =>
+  sides.every((side) => !differs(side.values.party, entry.values.party))
+const same = ({ sides }: Asked, entry: Entry) => sides.some((side) => side.words === entry.words)
+const identifies = ({ sides }: Asked, entry: Entry) =>
+  sides.some((side) => {
+    const key = side.values.reference ? "reference" : "number"
+    return side.values[key] && side.values[key] === entry.values[key]
+  })
 
-// 2 is the same value, 1 a completed one, 0 says nothing and -1 is another one.
-function compare(key: string, a = "", b = "") {
-  if (!a || !b) return 0
-  if (a === b) return 2
-  // A date in another format can be the same one.
-  if (Workbook.isExact(a) !== Workbook.isExact(b)) return 0
-  return key === "reference" && completes(a, b) ? 1 : -1
-}
-// A question that was added or left out can bring another one next to it, so the one above and the one below must agree.
-// One that the file has twice only shows a difference.
-const beside = (a: Entry, b: Entry) =>
-  a.beside.every((one, i) => one.words === b.beside[i]!.words) &&
-  a.beside.some((one, i) => one.once && b.beside[i]!.once)
-    ? 2
-    : 0
-
-// Either copy can show that it is the same question. Otherwise, a difference in one of them counts.
-function seen([{ sides }, entry]: Pair, key: string) {
-  const states = sides.map((side) =>
-    key === "beside" ? beside(side, entry) : compare(key, side.values[key], entry.values[key]),
-  )
-  return Math.max(...states) || Math.min(...states)
-}
-// Our side can reword a question after sending it, so one with other words can be the same if enough else agrees.
-function similar(pair: Pair, agrees: (key: string) => boolean) {
-  const compared = reworded(...pair)
-  if (compared.some(({ all }) => all)) return true
-  return ["reference", "number", "beside"].filter(agrees).length > (compared.some(({ half }) => half) ? 0 : 1)
-}
-
-const details = ["reference", "raised", "number", "beside"]
-
-// Finds the row of the log for each question of a copy. A returned copy is `derived` from the sent one.
-function match(asked: Asked[], entries: Entry[], derived = false) {
-  // Another firm's question is never the same one.
-  const possible = ([{ sides }, entry]: Pair) =>
-    sides.every((side) => compare("party", side.values.party, entry.values.party) >= 0)
+// Match only exact questions, unique in both directions. A running number can change when lists are
+// sorted. It can link a return to the sent copy, but can't by itself distinguish repeated questions in the log.
+function match(asked: Asked[], entries: Entry[], numbered: Map<string | undefined, Entry[]>, sent = false) {
   const listed = Map.groupBy(entries, (entry) => entry.words)
-  const equal = new Map(
+  const columns = Object.keys(entries[0]?.values ?? {}).filter((key) => key !== "priority")
+  const choices = new Map(
     asked.map((item) => {
-      const own = new Set(item.sides.flatMap((side) => listed.get(side.words) ?? []))
-      return [item, [...own].filter((entry) => possible([item, entry]))]
+      const rows = new Set(item.sides.flatMap((side) => listed.get(side.words) ?? []))
+      return [item, [...rows].filter((entry) => possible(item, entry))]
     }),
   )
-  const same = ([item, entry]: Pair) => equal.get(item)!.includes(entry)
-  const claimed = Map.groupBy([...equal.values()].flat(), (entry) => entry)
-  const once = [...equal].flatMap(([item, [entry, other]]) =>
-    entry && !other && claimed.get(entry)!.length === 1 ? [[item, entry] as const] : [],
-  )
-
-  const columns = Object.keys(entries[0]?.values ?? {})
-  // The questions that are in both files once show what the other side, or a change of the list, rewrote.
-  const moved = once.filter((pair) => seen(pair, "number") < 0)
-  const lastKept = Math.max(0, ...once.filter((pair) => seen(pair, "number") > 0).map(([, { row }]) => row))
-  // Another question's number that changed shows that they can't be compared. A row that was added or deleted also moves
-  // the numbers below it, so the number of a repeated question only counts if one below it stayed the same.
-  const numbered = ([item, entry]: Pair) =>
-    moved.every(([other]) => other === item) &&
-    (derived || (equal.get(item)!.length < 2 && (claimed.get(entry)?.length ?? 0) < 2) || entry.row < lastKept)
-  // The other side can rewrite a column with its replies, such as one for comments. If the sent copy has the other
-  // value too, our side changed it.
-  const replied = once.filter(([item]) => item.reply && item.sides.length < 2)
-  const rewritten = columns.filter(
-    (key) =>
-      key !== "number" &&
-      [once, ...(["raised", "category"].includes(key) ? [] : [replied])].some((pairs) => {
-        const states = pairs.map((pair) => seen(pair, key)).filter((state) => state !== 0)
-        const others = states.filter((state) => state < 0).length
-        return others > Math.max(key.startsWith("other") ? 1 : 2, states.length / 2)
-      }),
-  )
-  const references = new Set(entries.map((entry) => entry.values.reference).filter(Boolean))
-  const evidence = (pair: Pair, key: string) => {
-    if (key === "words") return same(pair) ? 2 : 0
-    if (key === "number" && !numbered(pair)) return 0
-    const state = Math.max(seen(pair, key), rewritten.includes(key) ? 0 : -1)
-    // A completed reference says as much as the same one, unless another row has exactly that one.
-    return state === 1 && !pair[0].sides.some((side) => references.has(side.values.reference)) ? 2 : state
-  }
-  const shown = (pair: Pair, keys: string[]) => keys.filter((key) => evidence(pair, key) > 0).length
-  // The columns that say it is another question. A priority can change.
-  const against = (...pair: Pair) =>
-    columns.filter((key) => {
-      const counts = key === "number" ? !moved.length : key !== "priority" && !rewritten.includes(key)
-      return counts && seen(pair, key) < 0
+  const keys = (entry: Entry) =>
+    columns.filter((key) => key !== "number" || sent || /\D/.test(entry.values.number ?? ""))
+  const against = ({ sides }: Asked, entry: Entry) =>
+    keys(entry).filter((key) => {
+      const ours = entry.values[key]
+      const values = sides.map((side) => side.values[key]).filter(Boolean)
+      return ours && values.length && !values.includes(ours)
     })
-
-  const likely = new Map(
-    [...equal].map(([item, own]) => [
-      item,
-      [
-        ...own,
-        ...entries.filter((entry) => {
-          const pair = [item, entry] as const
-          return !claimed.has(entry) && possible(pair) && similar(pair, (key) => evidence(pair, key) > 0)
-        }),
-      ],
-    ]),
+  const renumbered = [...choices].filter(
+    ([item, [entry, other]]) => entry && !other && differs(item.sides[0]!.values.number, entry.values.number),
   )
-  // Another reference or date can mean that the question was replaced by one with the same words.
-  const clear = (pair: Pair) => {
-    if (same(pair) && derived) return true
-    if (against(...pair).length) return false
-    if (same(pair)) return true
-    return reworded(...pair).some(({ all, half, named }) => half && shown(pair, details) > (all ? 1 : 3) && !named())
-  }
-
-  // One row fits better than another one if something says so and nothing says otherwise.
-  const every = ["words", ...columns, "beside"]
-  const over = (a: Pair, b: Pair) => {
-    const better = every.map((key) => evidence(a, key) - evidence(b, key))
-    // The questions beside it don't outweigh a number that stayed the same.
-    const placed = better.every((by, i) => by <= 0 || every[i] === "beside")
-    if (placed && seen(a, "number") < 0 && seen(b, "number") > 0) return false
-    return better.some((by) => by > 0) && better.every((by) => by >= 0)
-  }
-  // Pairs the questions that fit each other better than any other one, then does so again with what is left.
   const pairs = new Map<Asked, Entry>()
   const taken = new Set<Entry>()
-  const left = (item: Asked) => likely.get(item)!.filter((entry) => !taken.has(entry))
-  const rivals = Map.groupBy(
-    asked.flatMap((item) => left(item).map((entry) => [item, entry] as const)),
-    ([, entry]) => entry,
-  )
-  const next = () =>
-    asked
-      .filter((item) => !pairs.has(item))
-      .flatMap((item) => {
-        const choices = left(item).map((entry) => [item, entry] as const)
-        return choices.filter((pair) => choices.every((other) => other === pair || over(pair, other)))
+  // Resolve exact identifiers first. When a column was removed, use the remaining
+  // evidence only if it leaves a single question on each side.
+  for (const strict of [true, false]) {
+    const candidates = [...choices]
+      .filter(([item]) => !pairs.has(item))
+      .map(([item, rows]) => {
+        const left = rows.filter((entry) => !taken.has(entry))
+        const number = item.sides[0]!.values.number
+        const owners = number && numbered.get(number)?.filter((other) => possible(item, other))
+        const moved = !sent && renumbered.some(([other]) => other !== item)
+        const exact = left.filter((entry) => {
+          // Renumbering can explain a different number within one firm's list, never a change of firm.
+          if (
+            owners &&
+            differs(number, entry.values.number) &&
+            owners.some((other) => !moved || other.values.party !== entry.values.party)
+          )
+            return false
+          if (against(item, entry).length) return sent && rows.length === 1
+          if (strict) {
+            const known = keys(entry).filter((key) => item.sides.some((side) => side.values[key]))
+            return known.length && known.every((key) => entry.values[key])
+          }
+          return left.length === 1 && (rows.length === 1 || !differs(number, entry.values.number))
+        })
+        return [item, exact] as const
       })
-      .filter(
-        (pair) =>
-          clear(pair) &&
-          rivals.get(pair[1])!.every((rival) => rival[0] === pair[0] || pairs.has(rival[0]) || over(pair, rival)),
-      )
-  for (let found = next(); found.length; found = next())
-    for (const [item, entry] of found) {
+    const claimed = Map.groupBy(
+      candidates.flatMap(([, rows]) => rows),
+      (entry) => entry,
+    )
+    for (const [item, [entry, other]] of candidates) {
+      if (!entry || other || claimed.get(entry)!.length !== 1) continue
       pairs.set(item, entry)
       taken.add(entry)
     }
-
-  const total = (pair: Pair) => every.reduce((sum, key) => sum + evidence(pair, key), 0)
-  return {
-    pairs,
-    possible,
-    against,
-    rewritten,
-    left,
-    likelier: (item: Asked) => (a: Entry, b: Entry) => total([item, b]) - total([item, a]),
   }
+  return { pairs, choices, against }
 }
-
-// Whether a question has half of the words of another one, or all of them. A number or a single letter among the others,
-// such as "Site B", names something else.
-const reworded = ({ sides }: Asked, { each: theirs }: Entry) =>
-  sides.map(({ each: ours }) => {
-    const both = ours.intersection(theirs).size
-    return {
-      all: both === Math.min(ours.size, theirs.size),
-      half: both * 2 >= Math.max(ours.size, theirs.size),
-      named: () => [...ours.symmetricDifference(theirs)].some((word) => /\p{N}|^\p{L}$/u.test(word)),
-    }
-  })
 
 // Text from a workbook, as one line that the prompt doesn't format.
 const literal = (text: string) =>
@@ -320,12 +201,13 @@ export type Question = { key: string; text: string; options: { value: string; la
 export function prepare(
   { working, returned, sent }: { working: Log; returned: Log; sent?: Log },
   picked: Record<string, string> = {},
+  suggestions: readonly Suggestion[] = [],
 ) {
   const { sheet, header } = working
   if (!sheet.editable) throw new Error(Workbook.locked)
   if (!working.columns.answer)
     throw new Error(
-      "This log has no Answer column, so it can't take replies. Inspect the log without the return, add the heading, save, then compare again.",
+      "This log has no Answer column, so it can't take replies. Ask the banker to check the existing columns in Project Settings.",
     )
   const checked = deals(working, { returned, sent })
   // A copy of another deal can have questions for the banker too, so its names are above the first one.
@@ -344,14 +226,21 @@ export function prepare(
     const reply = content(returned, side.at.answer)
     return { row: side.row, reply: owed(reply) ? "" : reply, sides: [side] }
   })
-  const before = match(copied, originals, true).pairs
+  const numbered = Map.groupBy([...entries, ...originals], (entry) => entry.values.number)
+  const before = match(copied, originals, numbered, true).pairs
   const asked = copied.map((item): Asked => {
     const original = before.get(item)
     return { ...item, sides: original ? [...item.sides, original] : item.sides }
   })
   const answered = asked.filter(({ reply }) => reply)
-  const own = { header, own: Object.values(working.columns).map((col) => col + header), asked: [], append: 0 }
+  for (const row of suggestions) {
+    if (!answered.some((item) => item.row === row.returned) || !entries.some((entry) => entry.row === row.working))
+      throw new Error("Suggest only a returned row with a reply and a working row with a question.")
+  }
 
+  const suggested = Map.groupBy(suggestions, (row) => row.returned)
+  const offeredRow = (item: Asked, entry: Entry) =>
+    same(item, entry) || (suggested.get(item.row)?.some((row) => row.working === entry.row) ?? identifies(item, entry))
   const parties = Map.groupBy(entries, (entry) => entry.values.party ?? "")
   parties.delete("")
   const label = (names: string[]) => names.find(Boolean)
@@ -362,16 +251,14 @@ export function prepare(
   const firms = [...unknown].flatMap(([name, items]): Question[] => {
     if (!name || about(name) in picked) return []
     const listed = parties.get(name)
-    const lost = items.filter(({ sides }) => !listed?.some((entry) => sides.some((side) => side.words === entry.words)))
+    const lost = items.filter((item) => !listed?.some((entry) => same(item, entry)))
     const options = [...parties].flatMap(([other, rows]) => {
       if (other === name || offered.has(other) || about(other) in picked) return []
       const [one, two] = [name, other].map((text) => text.match(/\d+/g)?.join())
       if (one && two && one !== two) return []
       if (listed && !other.includes(name) && !name.includes(other)) return []
-      const alike = rows.filter((entry) =>
-        lost.some((item) => similar([item, entry], (key) => seen([item, entry], key) > 0)),
-      ).length
-      return alike ? [{ alike, value: other, label: label(rows.map((entry) => shown(working, entry.at.party)))! }] : []
+      const alike = rows.some((entry) => lost.some((item) => offeredRow(item, entry)))
+      return alike ? [{ value: other, label: label(rows.map((entry) => shown(working, entry.at.party)))! }] : []
     })
     if (!options.length) return []
     offered.add(name)
@@ -382,14 +269,11 @@ export function prepare(
       {
         key: about(name),
         text: `The returned copy has questions from “${literal(theirs!)}” that the log doesn't have from it. Others asked the same or similar ones.\n\nIs it one of these firms, spelled differently?`,
-        options: [
-          ...options.toSorted((a, b) => b.alike - a.alike).map(({ value, label }) => ({ value, label })),
-          { value: none, label: "No, it is another firm" },
-        ],
+        options: [...options, { value: none, label: "No, it is another firm" }],
       },
     ]
   })
-  if (firms.length) return { ...own, questions: below(differ, firms), changes: [], notes: [] }
+  if (firms.length) return { questions: below(differ, firms), changes: [], notes: [] }
 
   // With one firm, a copy without that column is usual. But one with an unknown heading can be for another firm.
   const names = headings(working).map(({ name }) => name)
@@ -398,7 +282,14 @@ export function prepare(
     several && answered.length && answered.every(({ sides }) => sides.every((side) => !side.values.party))
       ? ["The returned copy has no clear column with the firms, so they weren't compared"]
       : []
-  const { pairs, possible, against, rewritten, left, likelier } = match(asked, entries)
+  const { pairs, choices, against } = match(asked, entries, numbered)
+  // A suggestion that contradicts an exact match must still go to the banker.
+  for (const item of answered) if (suggested.has(item.row)) pairs.delete(item)
+  const taken = new Set(pairs.values())
+  // A shared ID, reference or an agent suggestion can offer a reworded row for the banker to pick.
+  // Neither the agent nor an ID alone can authorize a match.
+  const left = (item: Asked) =>
+    entries.filter((entry) => !taken.has(entry) && possible(item, entry) && offeredRow(item, entry))
   const open = answered.filter((item) => !pairs.has(item))
   const picks = Object.entries(picked).flatMap(([key, value]) => (key.startsWith("row ") ? [value] : []))
   const formulas = new Set(sheet.formulas.flat())
@@ -447,7 +338,7 @@ export function prepare(
       .filter(Boolean)
       .filter((number, i, all) => all.indexOf(number) === i)
     // Where the copy says something else than the log.
-    const differs = (key: string, name: string, own = "", theirs = `their ${name}`) => {
+    const difference = (key: string, name: string, own = "", theirs = `their ${name}`) => {
       const [text, other] = [ours(entry.at[key]), side!.at[key] ? their(side!.at[key]) : undefined]
       const cleared = key === "reference" && other === "" && text
       const same =
@@ -456,18 +347,17 @@ export function prepare(
       return same && !cleared ? [own + text] : [own + text, `${theirs}: ${cleared ? "none" : JSON.stringify(other)}`]
     }
     const others = Object.keys(entry.values).filter(
-      (key) =>
-        !["party", "reference", "number"].includes(key) && compare(key, side!.values[key], entry.values[key]) < 0,
+      (key) => !["party", "reference", "number"].includes(key) && differs(side!.values[key], entry.values[key]),
     )
     const source = (key: "answer" | "date", note?: string | false) =>
       [
         place(from, side!.at[key]!),
         Workbook.isHidden(sheet, to) && `hidden row ${to} of the log`,
         numbers.length && `No. ${numbers.join(" → ")}`,
-        ...differs("party", "firm"),
-        ...differs("question", "wording"),
-        ...differs("reference", "reference"),
-        ...others.flatMap((key) => differs(key, headed(key), `${headed(key)}: `, "theirs")),
+        ...difference("party", "firm"),
+        ...difference("question", "wording"),
+        ...difference("reference", "reference"),
+        ...others.flatMap((key) => difference(key, headed(key), `${headed(key)}: `, "theirs")),
         note,
       ]
         .filter(Boolean)
@@ -510,9 +400,9 @@ export function prepare(
     if (pick === none) return listed("with no row in the log", "none of the likely rows was picked")
     if (pick && picks.filter((other) => other === pick).length > 1)
       return listed("not copied", `row ${pick} was picked for more than one reply`)
-    const entry = pairs.get(item) ?? entries.find((entry) => `${entry.row}` === pick)
+    const entry = pairs.get(item) ?? (pick && left(item).find((entry) => `${entry.row}` === pick))
     if (entry) return result(write(item, entry))
-    const likely = left(item).toSorted(likelier(item))
+    const likely = left(item)
     const cells = likely.map((entry) => write(item, entry))
     if (cells.some((cells) => typeof cells !== "string" && cells.length))
       return { kind: "to pick", question: ask(item, likely) }
@@ -522,12 +412,12 @@ export function prepare(
     const settled = likely.every((entry, i) =>
       open.some((other) => other.reply === answers[i] && left(other).includes(entry)),
     )
-    if (recorded && (against(item, recorded).length || !settled))
+    if (recorded && (!same(item, recorded) || against(item, recorded).length || !settled))
       return listed("not copied", `row ${recorded.row} already has this reply, but can be another question`)
     if (likely.length) return result(recorded ? [] : cells[0]!)
     const twins = entries.filter((entry) => sides.some((side) => side.words === entry.words))
-    const taken = twins.find((entry) => possible([item, entry]))
-    if (taken) return listed("with no row in the log", `row ${taken.row} fits another question of the copy better`)
+    const [taken] = choices.get(item)!
+    if (taken) return listed("with no row in the log", `row ${taken.row} already matches another question of the copy`)
     const others = [...new Set(twins.map((entry) => shown(working, entry.at.party)))]
     if (!others.length) return listed("with no row in the log", "the log has no question with these words")
     const list = new Intl.ListFormat("en-GB").format(others)
@@ -563,10 +453,9 @@ export function prepare(
       ),
       `Reply: ${shown(returned, side.at.answer)}`,
     ]
-    const guess = likely.length > 1 && likelier(item)(likely[0]!, likely[1]!) < 0
     return {
       key: `row ${row}`,
-      text: `${text.map(literal).join("\n\n")}\n\nWhich row of the log does this reply answer?${guess ? " The best guess is first." : ""}`,
+      text: `${text.map(literal).join("\n\n")}\n\nWhich row of the log does this reply answer?`,
       options: [
         ...likely.map((entry) => ({
           value: `${entry.row}`,
@@ -647,14 +536,14 @@ export function prepare(
     const rows = Workbook.leftOut(log)
     return rows ? [`Left out of the ${name}, as a separate table: ${rows}`] : []
   })
-  const unread = returned.others.length
-    ? [
-        `Not compared: the returned copy also has the list ${returned.others.map(Workbook.listName).join(", and the list ")}`,
-      ]
-    : []
-  const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
+  const conflicts = answered.flatMap((item) => {
+    const [entry, other] = choices.get(item)!
+    return entry && !other ? against(item, entry) : []
+  })
+  const others = [...Map.groupBy(conflicts, (key) => key)]
+    .filter(([key, rows]) => key !== "number" && rows.length > 1)
+    .map(([key]) => `“${headed(key)}” is different in the copy for several replies`)
   return {
-    ...own,
     questions: below([total, ...differ], questions),
     changes: outcomes.flatMap(({ changes }) => changes ?? []),
     notes: [
@@ -662,9 +551,7 @@ export function prepare(
       ...checked.map(({ note }) => note),
       ...firmless,
       ...twice,
-      ...(working.others.length ? [`List: ${Workbook.listName(working)}`] : []),
       ...separate,
-      ...unread,
       ...others,
       ...compared,
       ...outcomes.flatMap(({ note }) => note ?? []),

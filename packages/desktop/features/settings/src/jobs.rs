@@ -5,14 +5,14 @@ use opencode_i18n::t;
 use opencode_kit::client::{PluginEndpoint, Server, WORKBOOK_TIMEOUT};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
-use opencode_kit::project::SheetCandidate;
+use opencode_kit::project::{ProjectSelection, SheetCandidate};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_search::query::percent_encode;
 use serde_json::{Value, json};
 
 use crate::pages::own_files::OwnFiles;
-use crate::pages::project::{access, allowed, qa_dialog};
+use crate::pages::project::{access, allowed, qa_dialog, workbook};
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
@@ -64,6 +64,7 @@ pub enum SettingsRequest {
     },
     CheckProjectLocation {
         dir: String,
+        selection: Option<std::sync::Arc<ProjectSelection>>,
     },
     LoadWorkbookSheets { id: String, file: String, attempt: u64 },
     SyncAllowed { dir: String, remove: Option<String> },
@@ -223,6 +224,7 @@ pub enum SettingsReply {
         lsps: Result<(bool, Vec<Lsp>), ()>,
     },
     ProjectLocationChecked {
+        issues: workbook::Issues,
         entries: Option<Vec<access::Entry>>,
         dir: String,
         /// `Some(true)` only on server-reported `LocationNotFoundError`; `None` leaves prior state intact.
@@ -411,7 +413,7 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             };
             SettingsReply::ProjectExtensionsLoaded { dir, plugins, skills, sources, lsps }
         }
-        SettingsRequest::CheckProjectLocation { dir } => {
+        SettingsRequest::CheckProjectLocation { dir, selection } => {
             let path = format!("/api/location{}", location_query(Some(&dir)));
             let missing = match srv.get_json_with(&path, |bytes| {
                 opencode_kit::json::from_slice::<opencode_kit::json::lenient::StrictIgnored>(bytes)
@@ -423,7 +425,12 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
                 Err(_) => None,
             };
-            SettingsReply::ProjectLocationChecked { entries: access::entries(srv, &dir), dir, missing }
+            let entries = access::entries(srv, &dir);
+            let issues = match (entries.as_ref(), selection.as_deref()) {
+                (Some(_), Some(selection)) => workbook::check(&dir, selection),
+                _ => workbook::Issues::new(),
+            };
+            SettingsReply::ProjectLocationChecked { entries, dir, issues, missing }
         }
         SettingsRequest::LoadWorkbookSheets { id, file, attempt } => {
             SettingsReply::WorkbookSheetsLoaded { result: qa_dialog::workbook_sheets(srv, &id, &file), id, attempt }
