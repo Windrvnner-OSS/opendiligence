@@ -342,7 +342,28 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         ));
         let connected = connected_row_frame(p, &pi, Some(i), None, trailing, false);
         let connected = if crate::rows_wrap() { connected.flex_wrap() } else { connected };
-        return page(p, "settings-providers-page", header, catalog(p, "connected-providers", vec![connected]));
+        let mut rows = vec![connected];
+        if i.id == "cohere-north" && let Some(install) = &i.installation {
+            let installation = install.id.clone();
+            let on = install.north_integrations;
+            let label = "Additional North integrations";
+            let control = crate::switch(p, "north-integrations", on).label(label)
+                .disabled(!s.can_write())
+                .on_press(move |s: &mut H, _: &mut Tx| {
+                    if require_writable(s) {
+                        let server = s.settings_pages().server.key.clone();
+                        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::NorthIntegrations {
+                            server, installation: installation.clone(), enabled: !on,
+                        }));
+                    }
+                });
+            rows.push(row().w_full().center_y().padding(16.0).gap(12.0)
+                .child(col().grow(1.0).shrink().gap(4.0)
+                    .child(text(label).font(NAME).color(p.text))
+                    .child(text("Allow this account’s connectors and external MCP tools across projects. My Files and Python stay available when off. Web access is set per project.").font(BODY).color(p.muted).wrap()))
+                .child(control));
+        }
+        return page(p, "settings-providers-page", header, catalog(p, "connected-providers", rows));
     }
     let integration = |pi: &ProviderRow| integrations.iter().find(|i| i.id == pi.integration.as_deref().unwrap_or(&pi.id)).map(std::sync::Arc::as_ref);
     let provider_rows = s.provider_rows(None);

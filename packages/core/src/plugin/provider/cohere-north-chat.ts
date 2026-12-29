@@ -87,7 +87,11 @@ export const Hosted = Schema.Struct({
   options: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
 })
 const decodeHosted = Schema.decodeUnknownOption(Schema.Array(Hosted))
-export type NorthOptions = { northTools: readonly (typeof Hosted.Type)[] }
+export type NorthOptions = {
+  northTools: readonly (typeof Hosted.Type)[]
+  northDiscoveryFailed?: boolean
+  northAdditional?: boolean
+}
 const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const decodeFailure = Schema.decodeUnknownOption(
@@ -110,10 +114,11 @@ const inlineImage = (media: Media.Asset) => {
 }
 
 // One request carries the whole context OpenCode prepared, in order. Nothing is filtered against an earlier request.
-const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Media.Asset) {
+const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Media.Asset, notice?: string) {
   const messages: object[] = []
-  if (request.system.length)
-    messages.push({ role: "system", content: request.system.map((part) => part.text).join("\n\n") })
+  const system = request.system.map((part) => part.text)
+  if (notice) system.push(notice)
+  if (system.length) messages.push({ role: "system", content: system.join("\n\n") })
   const sent = new Set<string>()
   for (const message of request.messages) {
     if (message.role === "tool") {
@@ -205,15 +210,30 @@ const chat = Effect.fn("North.chat")(function* (
   tools.push(...hosted.map((tool) => ({ type: "north_tool", north_tool: tool })))
   const required = choice?.type === "tool" || choice?.type === "required"
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
-  const input = yield* history(request, file?.media)
+  const missing = ["my_drive", "python_interpreter"].filter((name) => !hosted.some((tool) => tool.name === name))
+  const notice =
+    choice?.type === "none" ||
+    choice?.type === "tool" ||
+    (!request.native?.northDiscoveryFailed && request.native?.northAdditional === undefined)
+      ? undefined
+      : request.native.northDiscoveryFailed
+        ? "North tool discovery failed. Report this if it limits the answer and use available local evidence."
+        : [
+            missing.length ? `North did not offer ${missing.join(" or ")}.` : "",
+            request.native.northAdditional === false ? "Additional North integrations are off in Settings." : "",
+          ]
+            .filter(Boolean)
+            .join(" ")
+  const input = yield* history(request, file?.media, notice && notice + " Explain any material gaps.")
   // Every request stands alone: no conversation reference and no stateless flag.
   const body = {
     stream: false,
     visibility: "hidden",
     model: request.model.id,
     messages: input.messages,
-    // An empty list means no tools at all, and North's own agent may need one to open the file.
-    ...(file ? { file_ids: [file.id] } : { tools }),
+    // Omission inherits all tools from the default agent, including on a file request.
+    file_ids: file ? [file.id] : undefined,
+    tools,
     tool_choice: required ? "REQUIRED" : undefined,
     max_tokens: request.maxTokens,
     temperature: request.temperature,
@@ -293,10 +313,7 @@ const chat = Effect.fn("North.chat")(function* (
       `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,
     )
 
-  // What North's agent did to open a file is not part of its answer.
-  const messages = file
-    ? reply.messages.filter((m) => !m.tool_call_id).map((m) => ({ ...m, tool_calls: undefined }))
-    : reply.messages
+  const messages = reply.messages
   const events: StreamEvent[] = []
   const text = (value: string) => {
     const id = String(events.length)
@@ -347,7 +364,7 @@ const chat = Effect.fn("North.chat")(function* (
       if (call.state === "rejected") text("[North tool request rejected.]")
       else if (call.state === "pending_approval")
         text(
-          `[North needs your approval to use ${call.display_name || name}. In North, open Tools, then Connectors, choose Always allow for it and ask again.]`,
+          `[North needs your approval to use ${call.display_name || name}. Review the request in North. If this connector requires approval for each action, finish it there.]`,
         )
       else if (call.elicitations?.some((item) => item.state !== "accepted"))
         text(`[${call.display_name || name} asks for more input, which works only in North's own chat.]`)
@@ -426,7 +443,7 @@ const chat = Effect.fn("North.chat")(function* (
 
 const Uploaded = Schema.Struct({ id, status: Schema.String, status_details: optionalText })
 
-// North reads a PDF only as an uploaded file, named in a request that carries no tool list.
+// The page reader uses a temporary upload for its PDF excerpt.
 const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   request: LLMRequest,
   context: Api.Context,
@@ -480,12 +497,10 @@ const language = Api.make({
   name: "cohere-north",
   kind: "language",
   stream: (request, context) => {
-    const pdf = request.tools.length
-      ? undefined
-      : request.messages
-          .flatMap((message) => (message.role === "user" ? message.content : []))
-          .flatMap((part) => (part.type === "media" ? [part.media] : []))
-          .find((media) => media.mediaType === "application/pdf")
+    const pdf = request.messages
+      .flatMap((message) => (message.role === "user" ? message.content : []))
+      .flatMap((part) => (part.type === "media" ? [part.media] : []))
+      .find((media) => media.mediaType === "application/pdf")
     return Stream.unwrap(
       (pdf ? askAboutPdf(request, context, pdf) : chat(request, context)).pipe(Effect.map(Stream.fromIterable)),
     )

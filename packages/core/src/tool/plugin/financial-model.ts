@@ -209,7 +209,7 @@ export const Plugin = {
           options: { codemode: false },
           input: Input,
           description: [
-            "Calculate from numbers in the conversation or a selected input. No file is needed for chat figures. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
+            "Calculate from numbers in the conversation or a selected input. No file is needed for chat figures, including debt service or IRR. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
             "Optional source is a selected relative file. It arrives whole, up to 16 MiB of text. A workbook, PDF, Word or PowerPoint file has one cell, page, paragraph or slide per line. A CSV, JSON or other text file arrives as it is. The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
             "For workbooks (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlsb), numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
             "Estimates are returned as {source, approximate, partial, notice, result}. Label derived figures approximate and report any coverage notice.",
@@ -252,7 +252,7 @@ export const Plugin = {
           options: { codemode: false },
           input: RecalculateInput,
           description: [
-            "Work on private copies of selected Excel models with local LibreOffice Calc.",
+            "Inspect formulas, change assumptions and run sensitivities on private copies of selected Excel models with local LibreOffice Calc. Preserve the original. If recalculation fails or is unreliable, report why and withhold affected figures. Never rebuild the model or substitute results in Python.",
             "source is a selected relative .xlsx, .xlsm, .xltx or .xltm. Open or read with outputs like Sheet!A1 or Sheet!A1:C5 to see values and formulas. Omit outputs for a workbook overview.",
             "Use set with changes to recalculate typed assumptions. Use fractions for percentages and Excel serials for dates. Changes persist separately for each workbook in this conversation. Literal text stays text. Disclose replaced formulas. For multi-cell arrays supply the entire array. Reset or close discards only this workbook’s changes.",
             "For independent comparisons pass scenarios instead of changes. Each starts from the unchanged source and leaves the working copy alone. If the response contains a fragment, pass only source and the next token as continuation until complete. Join the fragments in order to read one JSON result.",

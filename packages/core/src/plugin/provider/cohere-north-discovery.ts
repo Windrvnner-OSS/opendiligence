@@ -1,8 +1,11 @@
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
+import { Hash } from "@opencode/util/hash"
+import { NorthTools } from "../../diligence/north-tools.js"
+import type { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
-import { Effect, Schema } from "effect"
-import { HttpClientRequest } from "effect/http"
+import { Effect, Result, Schema } from "effect"
+import { HttpClient, HttpClientRequest } from "effect/http"
 import { Hosted, Reply } from "./cohere-north-chat.js"
 import { send } from "./cohere-north-auth.js"
 
@@ -130,6 +133,39 @@ export const agentTools = Effect.fn("North.agentTools")(
     orElse: () => Effect.fail(new Error("North tool discovery timed out.")),
   }),
 )
+
+// Cache discovery, never the permission decision. A Settings change applies on the next request.
+export const chatTools = Effect.fn("North.chatTools")(function* (
+  baseURL: string,
+  id: string,
+  key: string,
+  kv: KV.Interface,
+  cache: SharedCache.Interface,
+  client: HttpClient.HttpClient,
+  web: boolean,
+) {
+  const at = `north.default-agent:${Hash.sha256(JSON.stringify([baseURL, id]))}`
+  const load = Effect.gen(function* () {
+    const known = yield* kv.get(at)
+    const agent = typeof known === "string" ? known : yield* defaultAgent(baseURL, key)
+    const tools = yield* agentTools(baseURL, key, agent).pipe(Effect.tapError(() => kv.remove(at)))
+    if (agent !== known) yield* kv.set(at, agent)
+    return tools
+  })
+  const found = yield* cache
+    .get({
+      key: `${northModelsKey(baseURL, id, key)}:tools`,
+      load: load.pipe(Effect.provideService(HttpClient.HttpClient, client)),
+      keep: () => false,
+    })
+    .pipe(Effect.result)
+  if (Result.isFailure(found)) return { northTools: [], northDiscoveryFailed: true }
+  const additional = yield* NorthTools.additional(kv)
+  return {
+    northTools: found.success.filter((tool) => NorthTools.permitted(tool.name, additional, web)),
+    northAdditional: additional,
+  }
+})
 
 /**
  * Checks a model ID the list could not confirm with one hidden, non-streaming `Reply OK`: no

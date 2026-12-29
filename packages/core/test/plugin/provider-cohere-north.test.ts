@@ -1,3 +1,4 @@
+import { DiligenceSend } from "@opencode/core/diligence/send"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelRetry } from "@opencode/core/model-retry"
 import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
@@ -393,6 +394,9 @@ testEffect(PluginTestLayer).effect(
     }),
 )
 
+const available = [{ name: "my_drive", options: { limit: 3 } }, { name: "python_interpreter" }]
+const defaults = available.map((north_tool) => ({ type: "north_tool", north_tool }))
+
 const askPdf = (...replies: (Response | Error)[]) =>
   Effect.gen(function* () {
     const model = yield* language()
@@ -402,7 +406,7 @@ const askPdf = (...replies: (Response | Error)[]) =>
       { type: "media", media: Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf") },
     ] as const
     const result = yield* ai
-      .generate({ model, messages: [Message.user(content)] })
+      .generate({ model, messages: [Message.user(content)], native: { northTools: available } })
       .pipe(
         Effect.provide(AI.layer),
         Effect.provide(log.http),
@@ -416,9 +420,9 @@ const askPdf = (...replies: (Response | Error)[]) =>
 const uploaded = (status: string, status_details?: string) =>
   Response.json({ id: "file-1", filename: "scan.pdf", bytes: 9, created_at: 1, status, status_details })
 
-it.effect("asks about a PDF in North's documented form: uploaded, processed, named without a tool list, deleted", () =>
+it.effect("asks about a PDF with explicit hosted tools, preserves their results and deletes the excerpt", () =>
   Effect.gen(function* () {
-    // North's own agent may look the file up. Only the answer counts.
+    // The hosted lookup and its result stay paired on a file request.
     const lookup = { tool_calls: [{ tool_call_id: "lookup", function: { name: "my_drive", arguments: "{}" } }] }
     const { log, result } = yield* askPdf(
       uploaded("uploaded"),
@@ -444,8 +448,92 @@ it.effect("asks about a PDF in North's documented form: uploaded, processed, nam
       visibility: "hidden",
       messages: [{ role: "user", content: "copy this" }],
       file_ids: ["file-1"],
+      tools: defaults,
     })
-    expect(Result.getOrThrow(Result.map(result, (reply) => Message.text(reply.message)))).toBe("hello")
+    const reply = Result.getOrThrow(result)
+    expect(Message.text(reply.message)).toBe("hello")
+    expect(reply.message.content[0]).toMatchObject({ type: "tool-call", name: "my_drive", providerExecuted: true })
+  }),
+)
+
+it.effect("the installed North guard requires an explicit list and enforces extras and web separately", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const valid = (tools?: object[], additional = false) =>
+      DiligenceSend.validBody(model, JSON.stringify({ model: model.id, file_ids: ["file"], tools }), additional)
+    expect(valid()).toBe(false)
+    expect(valid([])).toBe(true)
+    expect(valid(defaults)).toBe(true)
+    for (const name of ["gmail", "outlook", "sharepoint", "onedrive", "mcp.example", "my_drive.other"]) {
+      const extra = { type: "north_tool", north_tool: { name, display_name: "my_drive" } }
+      expect(valid([...defaults, extra])).toBe(false)
+      expect(valid([...defaults, extra], true)).toBe(true)
+    }
+    const web = { type: "north_tool", north_tool: { name: "web_tools" } }
+    const fetch = { type: "function", function: { name: "webfetch" } }
+    expect(valid([web], true)).toBe(false)
+    expect(valid([web, fetch])).toBe(false)
+    expect(valid([web, fetch], true)).toBe(true)
+  }),
+)
+
+it.effect("reports missing hosted capabilities and failed discovery separately while retaining app tools", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const [options, reason, expected] of [
+      [
+        { northTools: [available[0]], northAdditional: false },
+        "did not offer python_interpreter",
+        [local, defaults[0]],
+      ],
+      [{ northTools: [], northDiscoveryFailed: true }, "North tool discovery failed", [local]],
+    ] as const) {
+      const log = recording(Response.json(answer))
+      yield* ai
+        .generate({ model, tools: [double], native: options, prompt: "analyse" })
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({
+        tools: expected,
+        messages: [
+          { role: "system", content: expect.stringContaining(reason) },
+          { role: "user", content: "analyse" },
+        ],
+      })
+    }
+  }),
+)
+
+it.effect("a PDF keeps permitted app calls and their results across requests", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const media = Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf")
+    const round = (reply: object) => [uploaded("processed"), Response.json(reply), Response.json({ deleted: true })]
+    const log = recording(
+      ...round({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: [calls[0]] }] }),
+      ...round(answer),
+    )
+    const result = yield* ai
+      .collect(
+        ai.loop({
+          model,
+          messages: [
+            Message.user([
+              { type: "text", text: "calculate" },
+              { type: "media", media },
+            ]),
+          ],
+          tools: [double],
+          native: { northTools: available },
+        }),
+      )
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    expect(Message.text(result.message)).toBe("hello")
+    const chats = yield* Effect.promise(() =>
+      Promise.all(log.sent.filter((r) => r.url.endsWith("/chat")).map((r) => r.json())),
+    )
+    expect(chats).toHaveLength(2)
+    for (const chat of chats) expect(chat).toMatchObject({ file_ids: ["file-1"], tools: [local, ...defaults] })
+    expect(standalone(chats[1]).at(-1)).toMatchObject({ role: "tool", tool_call_id: "call-a", content: "8" })
   }),
 )
 
@@ -698,7 +786,8 @@ it.effect("a North server's tool can have a name its agent does not list, and sa
     expect(Message.text(found.message)).toBe("42")
     expect(found.message.content[0]).toMatchObject({ name: "example.prices", providerExecuted: true })
     const waiting = yield* run([{ tool_calls: [{ ...remote, state: "pending_approval", display_name: "Send email" }] }])
-    expect(Message.text(waiting.message)).toContain("approval to use Send email. In North, open Tools, then Connectors")
+    expect(Message.text(waiting.message)).toContain("approval to use Send email. Review the request in North")
+    expect(Message.text(waiting.message)).not.toContain("Always allow")
   }),
 )
 

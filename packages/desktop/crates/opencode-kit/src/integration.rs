@@ -15,6 +15,8 @@ pub struct Installation {
     /// The server has registered the installed connection’s model verification handler.
     #[serde(rename = "manualModels", default)]
     pub manual_models: bool,
+    #[serde(rename = "northIntegrations", default)]
+    pub north_integrations: bool,
     pub id: String,
     /// The sign-in the server waits for because North stopped accepting the saved token.
     #[serde(default)]

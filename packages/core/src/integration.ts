@@ -8,7 +8,8 @@ import { EffectFlock } from "@opencode/util/effect-flock"
 import { SharedCache } from "./shared-cache.js"
 import { accountModels, accountModelsKey } from "./plugin/provider/account-model-discovery.js"
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
-import { discover, northModelsKey, probe } from "./plugin/provider/cohere-north-discovery.js"
+import { chatTools, discover, northModelsKey, probe } from "./plugin/provider/cohere-north-discovery.js"
+import { NorthTools } from "./diligence/north-tools.js"
 import { ManualModels } from "./diligence/manual-models.js"
 import { Renewal } from "./diligence/renewal.js"
 import { KV } from "./kv.js"
@@ -244,6 +245,8 @@ export interface Interface extends State.Transformable<Editor> {
     readonly rejected: string
     readonly background?: boolean
   }) => Effect.Effect<string | undefined>
+  readonly northTools: (web: boolean) => Effect.Effect<Effect.Success<ReturnType<typeof chatTools>>>
+  readonly northIntegrations: Effect.Effect<boolean>
   readonly connection: {
     /** Returns the active connection for one integration. */
     readonly active: (id: ID) => Effect.Effect<IntegrationConnection.Info | undefined>
@@ -699,7 +702,12 @@ const layer = Layer.effect(
       return [...credentials, ...env]
     }
 
-    const project = (data: Data, entry: Entry, connections: IntegrationConnection.Info[]): Info => {
+    const project = (
+      data: Data,
+      entry: Entry,
+      connections: IntegrationConnection.Info[],
+      northIntegrations = false,
+    ): Info => {
       // A shared sign-in's credentials are listed with the identity's name, so none listed means nobody signed in.
       const required = sharedSignIns(entry).find(
         (identity) =>
@@ -719,7 +727,7 @@ const layer = Layer.effect(
         }),
         ...(required ? { experimental: { status: required } } : {}),
       })
-      return locked(entry.ref.id) ? Installation.project(info, !!data.checkSetup) : info
+      return locked(entry.ref.id) ? Installation.project(info, !!data.checkSetup, northIntegrations) : info
     }
 
     // An integration whose provider sends an identity's token offers only the identity's shared sign-in, or nothing for
@@ -1067,10 +1075,16 @@ const layer = Layer.effect(
         if (locked(id) && !Installation.permits("integration.connect", id)) return undefined
         if (!entry) return undefined
         const saved = yield* savedFor(id, entry)
-        return project(state.get(), entry, resolveConnections(entry, saved.own, saved.shared))
+        return project(
+          state.get(),
+          entry,
+          resolveConnections(entry, saved.own, saved.shared),
+          yield* service.northIntegrations,
+        )
       }),
       list: Effect.fn("Integration.list")(function* () {
         const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
+        const northIntegrations = yield* service.northIntegrations
         return sortedEntries()
           .filter((entry) => !locked(entry.ref.id) || Installation.permits("integration.connect", entry.ref.id))
           .map((entry) =>
@@ -1082,8 +1096,18 @@ const layer = Layer.effect(
                 saved.get(entry.ref.id) ?? [],
                 sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] })),
               ),
+              northIntegrations,
             ),
           )
+      }),
+      northIntegrations: NorthTools.additional(kv),
+      northTools: Effect.fn("Integration.northTools")(function* (web) {
+        const connection = yield* service.connection.active(ID.make("cohere-north"))
+        if (connection?.type !== "credential") return { northTools: [], northDiscoveryFailed: true }
+        const credential = yield* service.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined))
+        const base = Installation.base("cohere-north", credential?.metadata?.baseURL)
+        if (!base || credential?.type !== "key") return { northTools: [], northDiscoveryFailed: true }
+        return yield* chatTools(base, connection.id, credential.key, kv, cache, http, web)
       }),
       renew: Effect.fn("Integration.renew")(function* (input) {
         const read = Effect.gen(function* () {

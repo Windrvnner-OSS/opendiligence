@@ -6,13 +6,14 @@ import { Integration } from "../integration.js"
 import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
 import type { Provider } from "../provider.js"
+import { NorthTools } from "./north-tools.js"
 import { Installation } from "./installation.js"
 import { mcpTools, toolNames } from "./scope.js"
 
 // Keep only local function definitions in every wire format, including
 // definitions recovered from history. Hosted search and remote MCP run at
 // the provider, outside the local tool permission loop. North is the exception:
-// the tools of the user's own agent there are part of the connection.
+// only permitted definitions from the account’s agent may accompany local functions.
 const local = new Set<string>(toolNames)
 const name = Schema.String.check(Schema.makeFilter((name) => local.has(name) || mcpTools.has(name)))
 const tool = Schema.Union([
@@ -35,11 +36,29 @@ const request = <S extends Schema.Decoder<unknown>>(tool: S) =>
     ),
   )
 const decode = request(tool)
-const north = request(
-  Schema.Union([
-    tool,
-    Schema.Struct({ type: Schema.Literal("north_tool"), north_tool: Schema.Struct({ name: Schema.String }) }),
-  ]),
+// North inherits the entire default agent if tools is absent, even when the request carries file IDs.
+const north = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      model: Schema.String,
+      file_ids: Schema.optionalKey(Schema.Array(Schema.NonEmptyString.check(Schema.isTrimmed()))),
+      tools: Schema.Array(
+        Schema.Union([
+          Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name }) }),
+          Schema.Struct({
+            type: Schema.Literal("north_tool"),
+            north_tool: Schema.Struct({ name: Schema.NonEmptyString }),
+          }),
+        ]),
+      ),
+      agent: absent,
+      agent_id: absent,
+      web_search_options: absent,
+      mcp_servers: absent,
+      connectors: absent,
+      computer_use: absent,
+    }),
+  ),
 )
 
 // GenerateContent puts the model in the URL. Accept the native function declaration
@@ -100,10 +119,18 @@ const converse = Schema.decodeUnknownOption(
 
 type Catalog = { readonly info: Provider.Info; readonly models: readonly Model.Info[] } | undefined
 
-export function validBody(model: LanguageModel, body: string) {
+export function validBody(model: LanguageModel, body: string, northIntegrations = false) {
+  if (model.api.name === "cohere-north") {
+    const request = Option.getOrUndefined(north(body))
+    if (!request || request.model !== model.id) return false
+    const web = request.tools.some((tool) => tool.type === "function" && tool.function.name === "webfetch")
+    return request.tools.every(
+      (tool) => tool.type === "function" || NorthTools.permitted(tool.north_tool.name, northIntegrations, web),
+    )
+  }
   if (model.api.name === "generate-content") return Option.isSome(gemini(body))
   if (model.api.name === "converse") return Option.isSome(converse(body))
-  const request = Option.getOrUndefined(model.api.name === "cohere-north" ? north(body) : decode(body))
+  const request = Option.getOrUndefined(decode(body))
   if (request && inPath(model)) return request.model === undefined || request.model === model.id
   return request?.model === model.id
 }
@@ -212,7 +239,8 @@ export function guarded(
   })
   const authorized = Effect.gen(function* () {
     const token = yield* current
-    if (token && (yield* Effect.promise(Installation.verified))) return token
+    if (!token || !(yield* Effect.promise(Installation.verified))) return
+    return { token, additional: saved.providerID === "cohere-north" && (yield* integrations.northIntegrations) }
   })
   // Renewal replaces the installation marker, then the token. A request that lands in between waits for both.
   const read = <A, E>(check: Effect.Effect<A | undefined, E>, signal: AbortSignal) =>
@@ -239,11 +267,12 @@ export function guarded(
         : file
           ? await request.clone().arrayBuffer()
           : await request.clone().text()
-      if (typeof body === "string" && !validBody(model, body))
+      if (typeof body === "string" && model.api.name !== "cohere-north" && !validBody(model, body))
         throw new Error("Choose a model available on the saved connection.")
       const exchange = async (request: Request) => {
         login.throwIfAborted()
-        const token = await read(authorized, request.signal)
+        const auth = await read(authorized, request.signal)
+        const token = auth?.token
         login.throwIfAborted()
         const headers = request.headers
         // A renewal can replace the token this request was prepared with.
@@ -257,6 +286,8 @@ export function guarded(
           headers.has("chatgpt-account-id")
         )
           throw new Error(Installation.restore)
+        if (typeof body === "string" && model.api.name === "cohere-north" && !validBody(model, body, auth?.additional))
+          throw new Error("Check the available North tools in Settings.")
         issued.add("Bearer " + token)
         const signal = AbortSignal.any([login, request.signal])
         // Bun ends a request after five quiet minutes. OpenCode's own header and chunk timeouts decide instead.
