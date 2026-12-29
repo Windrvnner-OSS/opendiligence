@@ -1,3 +1,5 @@
+import { KV } from "@opencode/core/kv"
+import { SharedCache } from "@opencode/core/shared-cache"
 import { DiligenceSend } from "@opencode/core/diligence/send"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelRetry } from "@opencode/core/model-retry"
@@ -16,7 +18,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { DesktopProviders } from "@opencode/core/plugin/provider"
 import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
-import { agentTools, defaultAgent, discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
+import { agentTools, chatTools, defaultAgent, discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect"
@@ -477,27 +479,67 @@ it.effect("the installed North guard requires an explicit list and enforces extr
   }),
 )
 
-it.effect("reports missing hosted capabilities and failed discovery separately while retaining app tools", () =>
+it.effect(
+  "reports missing hosted capabilities and discovery failures separately while retaining app tools",
+  () =>
+    Effect.gen(function* () {
+      const model = yield* language()
+      for (const [agent, reason, expected] of [
+        [Response.json({ tools: [defaults[0], hosted] }), "did not offer python_interpreter", [local, defaults[0]]],
+        [new Response(null, { status: 403 }), "North tool discovery failed", [local]],
+      ] as const) {
+        const discovery = recording(Response.json(answer), Response.json({ agent_id: "agent" }), agent)
+        const client = yield* HttpClient.HttpClient.pipe(Effect.provide(discovery.http))
+        const options = yield* Effect.gen(function* () {
+          const kv = yield* KV.Service
+          const cache = yield* SharedCache.Service
+          return yield* chatTools("https://north.example/api", "connection", "synthetic", kv, cache, client, false)
+        }).pipe(Effect.provide(PluginTestLayer))
+        expect(discovery.sent).toHaveLength(3)
+        const log = recording(Response.json(answer))
+        yield* ai
+          .generate({ model, tools: [double], native: options, prompt: "analyse" })
+          .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+        expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({
+          tools: expected,
+          messages: [
+            { role: "system", content: expect.stringContaining(reason) },
+            { role: "user", content: "analyse" },
+          ],
+        })
+      }
+    }),
+)
+
+it.effect("PDF requests respect the current hosted tool selection and an explicit no-tools choice", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    for (const [options, reason, expected] of [
-      [
-        { northTools: [available[0]], northAdditional: false },
-        "did not offer python_interpreter",
-        [local, defaults[0]],
-      ],
-      [{ northTools: [], northDiscoveryFailed: true }, "North tool discovery failed", [local]],
+    const media = Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf")
+    for (const [additional, toolChoice] of [
+      [false, "auto"],
+      [true, "auto"],
+      [false, "auto"],
+      [true, "none"],
     ] as const) {
-      const log = recording(Response.json(answer))
+      const log = recording(uploaded("processed"), Response.json(answer), Response.json({ deleted: true }))
+      const options = { northAdditional: additional, northTools: additional ? [...available, lookup] : available }
       yield* ai
-        .generate({ model, tools: [double], native: options, prompt: "analyse" })
+        .generate({
+          model,
+          messages: [
+            Message.user([
+              { type: "text", text: "check" },
+              { type: "media", media },
+            ]),
+          ],
+          tools: [double],
+          native: options,
+          toolChoice,
+        })
         .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
-      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({
-        tools: expected,
-        messages: [
-          { role: "system", content: expect.stringContaining(reason) },
-          { role: "user", content: "analyse" },
-        ],
+      expect(yield* Effect.promise(() => log.sent[1].json())).toMatchObject({
+        file_ids: ["file-1"],
+        tools: toolChoice === "none" ? [] : [local, ...defaults, ...(additional ? [hosted] : [])],
       })
     }
   }),
