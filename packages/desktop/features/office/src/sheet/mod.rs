@@ -69,11 +69,12 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
     let gaps = snap.layout.as_ref().map(|layout| layout.warnings).unwrap_or_default();
     let notices = [
         notice,
+        snap.check_objects.then(|| opencode_i18n::t!("rune.office.preview.cellImages")),
         gaps.comments.then(|| opencode_i18n::t!("rune.office.preview.comments")),
         gaps.drawings.then(|| opencode_i18n::t!("rune.office.preview.drawings")),
         gaps.rotated.then(|| opencode_i18n::t!("rune.office.preview.rotated")),
         gaps.charts.then(|| opencode_i18n::t!("rune.office.preview.charts")),
-        (gaps != Default::default()).then(|| opencode_i18n::t!("rune.office.preview.original")),
+        (snap.check_objects || gaps != Default::default()).then(|| opencode_i18n::t!("rune.office.preview.original")),
     ];
     let interactive = super::with_notice(p, interactive, notices.into_iter().flatten().collect::<Vec<_>>().join(" "));
     // When a workbook opened during a first-time office-engine download, the plugin's document.sheets

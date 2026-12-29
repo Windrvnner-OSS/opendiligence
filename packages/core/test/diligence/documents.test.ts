@@ -1659,6 +1659,36 @@ office("distinguishes masked zeros from an empty formula in both number modes", 
   }),
 )
 
+office("warns about in-cell pictures without reinterpreting Excel errors", () =>
+  Effect.gen(function* () {
+    const error = '<c r="A1" t="e"><v>#VALUE!</v></c>'
+    const plain = yield* extractWorkbook("errors.xlsx", [["Plan", `<row r="1">${error}</row>`]])
+    expect(shown(plain, "Plan!A1")).toBe("#VALUE!")
+    expect(plain.notice).toBeUndefined()
+
+    const doc = yield* extractFile(
+      "pictures.xlsx",
+      workbook(
+        [["Plan", `<row r="1">${error}<c r="B1" t="e" vm="1"><v>#VALUE!</v></c></row>`]],
+        "",
+        "",
+        [],
+        [
+          [
+            "xl/richData/rdrichvaluestructure.xml",
+            '<rvStructures xmlns="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata" count="1"><s t="_localImage"><k n="_rvRel:LocalImageIdentifier" t="i"/></s></rvStructures>',
+          ],
+        ],
+      ),
+    )
+    expect(shown(doc, "Plan!A1")).toBe("#VALUE!")
+    expect(shown(doc, "Plan!B1")).toBe("#VALUE!")
+    expect(doc.notice).toContain(
+      "In-cell pictures were not read. A #VALUE! error may represent a picture. Check the original workbook in Excel.",
+    )
+  }),
+)
+
 office("locates an omitted Excel drawing by its anchor even outside the used cells", () =>
   Effect.gen(function* () {
     const doc = yield* extractFile(

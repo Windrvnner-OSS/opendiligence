@@ -226,6 +226,9 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 Results::Calculated => text.note("Formulas show the app's own calculation, not Excel's saved results: the file has none for some of them, or asks to be calculated when it opens".into()),
                 Results::Unsettled => text.note("The app could not calculate this workbook, so formulas show what the file holds, which can be missing or out of date. Calculate and save it in Excel".into()),
             }
+            if xlsx::has_cell_images(bytes) {
+                text.note("In-cell pictures were not read. A #VALUE! error may represent a picture. Check the original workbook in Excel.".into());
+            }
             text.comments = comments::read(bytes).ok();
             let complete = each_export(&workbook, |content, more| text.workbook(content, more, numbers, results))?;
             // Saved results are the same on every day.

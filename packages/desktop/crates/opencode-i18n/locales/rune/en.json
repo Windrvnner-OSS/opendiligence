@@ -707,6 +707,7 @@
   "rune.plugins.settingsError.description": "This settings page stopped after a script error. Reload the plugin to try again.",
   "rune.codemode.interrupted": "Tool execution interrupted",
   "rune.office.openFailed": "This file could not be shown.",
+  "rune.office.preview.cellImages": "This workbook contains in-cell pictures that may appear as #VALUE! errors.",
   "rune.office.preview.comments": "This preview omits comments and notes.",
   "rune.office.preview.drawings": "Pictures, shapes or text boxes may be missing.",
   "rune.office.preview.rotated": "Rotated or stacked text may be missing.",
