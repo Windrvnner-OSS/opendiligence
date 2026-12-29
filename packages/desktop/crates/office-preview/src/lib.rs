@@ -76,7 +76,7 @@ impl Document {
         match self {
             Document::Word(d) => d.images.check_objects,
             Document::PowerPoint(p) => p.deck.package().relationships.values().flatten()
-                .any(|r| media::check_object(&r.relationship_type, &r.target)),
+                .any(|r| media::check_object(&r.relationship_type, &r.target, r.resolved_target.is_none())),
             Document::Excel(_) => false, // reported for the active sheet in its layout
         }
     }

@@ -96,7 +96,7 @@ impl ImageRegistry {
         Ok(Self {
             check_objects: relationships.relationship_parts.iter()
                 .flat_map(|part| &part.relationships)
-                .any(|(_, r)| crate::media::check_object(&r.relationship_type, &r.target)),
+                .any(|(_, r)| crate::media::check_object(&r.relationship_type, &r.target, r.target_mode == Some(docx_parse::TargetMode::External))),
             encoded,
             cache: RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES)),
         })

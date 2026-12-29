@@ -181,6 +181,7 @@ pub(super) struct Open {
     pub(super) sheets: Vec<String>,
     pub(super) results: Results,
     pub(super) check_objects: bool,
+    pub(super) missing_cjk_fonts: bool,
 }
 
 impl Open {
@@ -199,6 +200,7 @@ impl Open {
             sheets: opened.sheets,
             results: opened.results,
             check_objects: opened.check_objects,
+            missing_cjk_fonts: opened.missing_cjk_fonts,
         }
     }
 
@@ -234,6 +236,7 @@ pub struct Snapshot {
     pub sheets: Vec<String>,
     pub results: Results,
     pub check_objects: bool,
+    pub missing_cjk_fonts: bool,
     pub active_sheet: usize,
     pub failed_pages: Vec<usize>,
     pub render_error: Option<String>,
@@ -339,6 +342,7 @@ pub fn snapshot(id: u64) -> Option<Snapshot> {
                 snap.sheets.clone_from(&open.sheets);
                 snap.results = open.results;
                 snap.check_objects = open.check_objects;
+                snap.missing_cjk_fonts = open.missing_cjk_fonts;
                 snap.active_sheet = open.sheet.index;
                 snap.failed_pages = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
                 snap.layout.clone_from(&open.sheet.layout);

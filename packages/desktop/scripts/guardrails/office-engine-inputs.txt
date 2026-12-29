@@ -16,12 +16,12 @@ e3986657363e6220446248575dc6e33e0908fc9a apps/office-engine/src/d3d_lane/mod.rs
 90e0c50c42cec10433bd234489f088a035684ac3 apps/office-engine/src/d3d_lane/win.rs
 9b96ed3d33fbeb8804b3088d9d9fc05142a413ff apps/office-engine/src/main.rs
 b94082d0e9ddfd2a0bd7357551ee2c5044b66539 apps/office-engine/src/raster.rs
-8f5a04bc9ddf75cbfcf538ed1bc56e81435d2059 apps/office-engine/src/worker.rs
+8f6843116d52c02bb85efcfb288ca21355150144 apps/office-engine/src/worker.rs
 46805084f72345cb0401f644c8ec2cd71276b878 crates/office-preview/Cargo.toml
 ef6a497dc359065d1c5bcfbc24e017b5bc4e127d crates/office-preview/src/cjk.rs
-da08abd316ac7ffd5984c85af06068a9e0c4073a crates/office-preview/src/docx/fonts.rs
-c3f975f600b8b8e70d110c5e6513fb0b445c4739 crates/office-preview/src/docx/images.rs
-b2607d40b799ee397885d8a15dcf52c89f547579 crates/office-preview/src/docx/mod.rs
+a28bec6f1f9fd8aced37f7b509aacbaf443ec1e0 crates/office-preview/src/docx/fonts.rs
+94966a54efb004b5655877e2d2ef529a74a68eb9 crates/office-preview/src/docx/images.rs
+742d65481bae7b126425c1f16a0798b1c2012c4d crates/office-preview/src/docx/mod.rs
 e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 9b1eaaca98dbbc6885233a656f3fc37a030ea8a7 crates/office-preview/src/docx/scene.rs
 64c56c8818917017d1db5e3f1162b72e0fa2fe2a crates/office-preview/src/extract.rs
@@ -30,8 +30,8 @@ e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 b8e8f47d38dcc47fcb2f99d1475739e0dd997225 crates/office-preview/src/extract/presentation.rs
 40e867ee679556c5db77dcfec60211d557235f4b crates/office-preview/src/extract/word.rs
 2859d59f6714761c0678c15c5feed0fa35587370 crates/office-preview/src/fonts.rs
-e28404fe2fe198a53e059b0a79762d97967527c5 crates/office-preview/src/lib.rs
-3beba613d7b4bde165e8dc771b2d7f985c72f5cc crates/office-preview/src/media.rs
+fe1776bf3231d4d799f1a6f913e1b1100e7eb1eb crates/office-preview/src/lib.rs
+765e67edde202b5ea6960d61e7f04b81977d2e60 crates/office-preview/src/media.rs
 74251768321847b62696ae811f73a2c85c5c34dd crates/office-preview/src/pptx/mod.rs
 9bda4d8447d0cc4e9ff5231e7703786c0aa3484e crates/office-preview/src/pptx/paint.rs
 59d9f607d7652e848586765711ecf13e3ff0b9b8 crates/office-preview/src/pptx/scene.rs
@@ -47,6 +47,6 @@ d894e9106b989b1e2e7dd4ed057aba6f1a3c3553 crates/office-preview/src/xlsx/copy.rs
 c8eec1131cda80fa73a858b13f6654dce7cc6c9e crates/office-protocol/Cargo.toml
 7166417ea861f8ac8f1e13ab69f53edbec92892e crates/office-protocol/src/cjk.rs
 8a919a2d91054750fbabd4da6d5670199a4e53be crates/office-protocol/src/gpu.rs
-572b5f7baec8218ca5747c4ce881b6215339a55e crates/office-protocol/src/lib.rs
+5ee9c8e180692b97d47fe533891766c6dbdfcadb crates/office-protocol/src/lib.rs
 84f63a7fbe17412c23bdd1156ce506f38744e206 crates/office-protocol/src/links.rs
 ef72fbcb6ca09986e18b730d855788e91797c38a crates/office-protocol/src/mach.rs

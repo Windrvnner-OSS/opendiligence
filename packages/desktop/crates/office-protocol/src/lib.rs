@@ -152,6 +152,8 @@ pub struct Opened {
     pub results: Results,
     #[serde(default)]
     pub check_objects: bool,
+    #[serde(default)]
+    pub missing_cjk_fonts: bool,
 }
 
 /// Requests sent from desktop (`features/office`) to `opencode-office-engine`.

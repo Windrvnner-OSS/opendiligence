@@ -194,10 +194,10 @@ impl DecodedImageCache {
 
 /// These Word and PowerPoint objects can be missing or misleading even when
 /// the page renders. Use the relationships the preview already loaded.
-pub fn check_object(kind: &str, target: &str) -> bool {
+pub fn check_object(kind: &str, target: &str, external: bool) -> bool {
     match kind.rsplit('/').next() {
         Some("chart" | "chartEx" | "diagramData" | "oleObject" | "package") => true,
-        Some("image") => target.rsplit_once('.').is_some_and(|(_, ext)| {
+        Some("image") => external || target.rsplit_once('.').is_some_and(|(_, ext)| {
             ["svg", "emf", "wmf"].iter().any(|format| ext.eq_ignore_ascii_case(format))
         }),
         _ => false,

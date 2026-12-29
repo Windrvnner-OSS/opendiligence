@@ -26,7 +26,7 @@ pub struct FontRegistry {
     /// reproduces identical `FontId` assignments without duplicating font bytes upfront.
     registered: Vec<(u32, Blob<u8>)>,
     store: OnceLock<Result<FontStore, String>>,
-    cjk_fallback: Option<u32>,
+    pub(super) cjk_fallback: Option<u32>,
     pub chains: FontChains,
     pub chain_ids: BTreeMap<String, Vec<u32>>,
 }

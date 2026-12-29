@@ -57,6 +57,10 @@ impl Docx {
         Ok(Docx { display_list, fonts, images, wants_cjk })
     }
 
+    pub fn missing_cjk_fonts(&self) -> bool {
+        self.wants_cjk && self.fonts.cjk_fallback.is_none()
+    }
+
     pub fn pages(&self) -> Vec<PageInfo> {
         let px = |n: &serde_json::Number| n.as_f64().unwrap_or(0.0);
         self.display_list.pages.iter().map(|p| {

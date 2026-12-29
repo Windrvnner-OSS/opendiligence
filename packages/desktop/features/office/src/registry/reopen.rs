@@ -70,6 +70,7 @@ pub(super) fn apply_reopened(
     open.sheets = opened.sheets;
     open.results = opened.results;
     open.check_objects = opened.check_objects;
+    open.missing_cjk_fonts = opened.missing_cjk_fonts;
     #[cfg(target_os = "macos")]
     if open.bitmaps.values().any(|s| {
         s.bitmap.as_ref().is_some_and(|b| {
