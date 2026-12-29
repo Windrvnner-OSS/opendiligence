@@ -1,4 +1,5 @@
-import { afterAll, describe, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
+import { Hash } from "@opencode/util/hash"
 import path from "node:path"
 import { install, installation, runInstalled } from "../fixture/installed"
 import { tmpdir } from "../fixture/tmpdir"
@@ -113,7 +114,13 @@ test("Google sends GenerateContent only for the chosen model and local tools", a
 test("North renews an expired browser sign-in and resends the message", async () => {
   await using app = await installation()
   await launchCore(app.file, "north-renewal")
+  // Prior releases stored the last token's fingerprint in the installation record.
+  const marker = await Bun.file(app.file).json()
+  marker.connection.identity = Hash.sha256("last")
+  const legacy = JSON.stringify(marker)
+  await Bun.write(app.file, legacy)
   await launchCore(app.file, "north-renewal-restart")
+  expect(await Bun.file(app.file).text()).toBe(legacy)
 }, 60000)
 
 async function northProfile(root: string) {

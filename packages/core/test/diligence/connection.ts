@@ -2335,6 +2335,9 @@ it.live("sidecar connection: " + scenario, () =>
 
       expire("first")
       yield* browser("first")
+      const installed = yield* Effect.promise(() => Bun.file(file).text())
+      const connection = Installation.current()!.connection!
+      expect(connection.northAccount).toBe(connection.identity)
       expect(yield* credentials.all()).toMatchObject([
         { value: { key: "first", metadata: { baseURL: base, authentication: "browser" } } },
       ])
@@ -2436,6 +2439,7 @@ it.live("sidecar connection: " + scenario, () =>
       expire("last")
       yield* browser("last")
       expect(yield* ask).toBe("done")
+      expect(yield* Effect.promise(() => Bun.file(file).text())).toBe(installed)
       expire()
       return
     }
@@ -2566,6 +2570,12 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* Effect.promise(Installation.verified)).toEqual(beforeFailure)
       expect(signal.aborted).toBeFalse()
       expect(yield* credentials.all()).toMatchObject([{ id, value: { key: "latest" } }])
+      const [available] = yield* eventually(models.available(), (xs) => xs.length > 0)
+      const usable = yield* resolver.resolveModel(available)
+      yield* ai
+        .generate({ model: usable.model, http: { fetch: usable.fetch }, prompt: "synthetic" })
+        .pipe(Effect.provide(AI.layer))
+      expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer latest")
       for (let index = 0; index < 12; index++) {
         const token = "replacement-" + index
         const old = Installation.loginSignal()
@@ -2574,10 +2584,8 @@ it.live("sidecar connection: " + scenario, () =>
         const rows = yield* credentials.all()
         expect(rows).toMatchObject([{ id, value: { key: token } }])
         expect(Installation.matches(north, id, rows[0].value)).toBeTrue()
-        expect((yield* Effect.promise(Installation.verified))?.connection).toEqual({
-          ...beforeFailure!.connection!,
-          identity: Installation.current()!.connection!.identity,
-        })
+        // The installation names the account, not its token, so signing in again leaves it alone.
+        expect(yield* Effect.promise(Installation.verified)).toEqual(beforeFailure)
       }
       expect(
         sent.every((r) =>
