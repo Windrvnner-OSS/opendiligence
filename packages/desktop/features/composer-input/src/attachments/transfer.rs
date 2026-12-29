@@ -11,7 +11,7 @@ use session_view::composer::attachments::audio;
 
 use super::{
     AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, UploadRun, from_path, head, mime_for,
-    name_of, native_mime_for, uploads,
+    name_of, native_mime, native_mime_for, uploads,
 };
 
 /// How often a moving body's progress reaches the window.
@@ -25,8 +25,8 @@ fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachme
 
 /// Attaches a file or directory from disk: directories attach by path on local servers
 /// (`application/x-directory`, `opencode#68426`) and are rejected on remote servers that require
-/// file uploads; files go inline when the model reads them natively and they fit, else by path,
-/// uploading a copy first when the server is on another machine.
+/// file uploads. Remote files go inline when the model reads them natively and they fit,
+/// otherwise the server gets an uploaded copy.
 pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
     host.on_draft_edited();
     let name = name_of(path);
@@ -76,9 +76,14 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
     }
     let size = meta.len() as usize;
     let local = host.live_server().is_none_or(|s| s.is_local());
-    // An image is sent as it is, like a pasted one. Other local files keep their path, so Core can check it
-    // against the session's current selection and the read tool can cite it.
-    if native_mime_for(path, host.attachment_input()).is_some_and(|mime| !local || mime.starts_with("image/")) && size <= MAX_BYTES {
+    // Keep local images like pasted ones. Send checks the model after any picker changes.
+    // Other local files keep their path for Core's scope check and read tool citations.
+    let inline = if local {
+        native_mime(path).is_some_and(|mime| mime.starts_with("image/"))
+    } else {
+        native_mime_for(path, host.attachment_input()).is_some()
+    };
+    if inline && size <= MAX_BYTES {
         match from_path(path) {
             // A mislabeled recording is still a file, not audio input for the model.
             Ok(a) if a.mime.starts_with("audio/") && !audio::has_magic(&a.mime, &a.bytes) => {}
