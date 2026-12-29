@@ -66,14 +66,16 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
         Results::Calculated => Some(opencode_i18n::t!("rune.office.results.calculated")),
         Results::Unsettled => Some(opencode_i18n::t!("rune.office.results.unsettled")),
     };
-    let interactive = match notice {
-        None => interactive,
-        Some(notice) => {
-            let notice = text(notice.to_owned()).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(p.muted).wrap();
-            let bar = row().key("office-results").role("status").w_full().px(12.0).py(6.0).fill(p.layer1).child(notice);
-            col().w_full().grow(1.0).min_h(0.0).child(bar).child(interactive)
-        }
-    };
+    let gaps = snap.layout.as_ref().map(|layout| layout.warnings).unwrap_or_default();
+    let notices = [
+        notice,
+        gaps.comments.then(|| opencode_i18n::t!("rune.office.preview.comments")),
+        gaps.drawings.then(|| opencode_i18n::t!("rune.office.preview.drawings")),
+        gaps.rotated.then(|| opencode_i18n::t!("rune.office.preview.rotated")),
+        gaps.charts.then(|| opencode_i18n::t!("rune.office.preview.charts")),
+        (gaps != Default::default()).then(|| opencode_i18n::t!("rune.office.preview.original")),
+    ];
+    let interactive = super::with_notice(p, interactive, notices.into_iter().flatten().collect::<Vec<_>>().join(" "));
     // When a workbook opened during a first-time office-engine download, the plugin's document.sheets
     // was empty at OpenAsync time; render the sheet tab strip here so every sheet is reachable.
     if labels.name.is_empty() && snap.sheets.len() > 1 {

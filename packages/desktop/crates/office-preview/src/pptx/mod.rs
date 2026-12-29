@@ -31,7 +31,7 @@ use crate::shared::PageScene;
 const EMU_PER_PX: f64 = 9525.0;
 
 pub struct Pptx {
-    deck: Presentation,
+    pub(crate) deck: Presentation,
     fonts: HashMap<u32, FontData>,
     /// Index from asset `part_path` into `self.deck.package().media` (zero encoded-byte copy).
     media_index: HashMap<String, usize>,

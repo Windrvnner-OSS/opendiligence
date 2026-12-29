@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, anyhow};
 use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, SheetId, Viewport, Workbook};
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
-use office_protocol::Results;
+use betteroffice_xlsx::{XlsxExportDiagnosticCode, XlsxObjectKind};
+use office_protocol::{Results, SheetWarnings};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
@@ -53,6 +54,7 @@ pub struct SheetLayout {
     /// Runs of hidden rows and columns, zero-based and inclusive (`parseSpans`).
     pub hidden_rows: Vec<[u32; 2]>,
     pub hidden_cols: Vec<[u32; 2]>,
+    pub warnings: SheetWarnings,
 }
 
 /// One cell as it shows, for a copy or a screen reader (`readCells`).
@@ -154,6 +156,7 @@ impl Xlsx {
         let options = XlsxExportOptions {
             scope: Some(vec![XlsxExportScope { sheet: sheet as u32, range: Some("A1:XFD1048576".into()) }]),
             max_cells: Some(1),
+            include_hidden_sheets: Some(true),
             include_defined_names: Some(false),
             ..XlsxExportOptions::default()
         };
@@ -164,6 +167,33 @@ impl Xlsx {
             layout.merges = exported.merges.iter().filter_map(|m| anchor_range(&m.anchor)).collect();
             layout.hidden_rows = spans(&exported.hidden_rows, false);
             layout.hidden_cols = spans(&exported.hidden_columns, true);
+            for object in exported.objects.iter().filter(|o| !o.hidden) {
+                match object.kind {
+                    XlsxObjectKind::Chart => layout.warnings.charts = true,
+                    _ => layout.warnings.drawings = true,
+                }
+            }
+            for note in &export.content.diagnostics {
+                match note.code {
+                    XlsxExportDiagnosticCode::CommentsOmitted => layout.warnings.comments = true,
+                    XlsxExportDiagnosticCode::UnreadableObject => layout.warnings.drawings = true,
+                    _ => {}
+                }
+            }
+        }
+        // The scene translator skips rotated and stacked text. Check populated cells only
+        // on sheets that could use such a style, so scrolling never changes the notice.
+        let model = self.workbook.model();
+        let rotated = |xf: &xlsx_model::styles::Xf| xf.alignment.as_ref().and_then(|a| a.text_rotation).unwrap_or(0) != 0;
+        if model.styles.cell_xfs.iter().any(rotated) {
+            let active = &model.sheets[sheet];
+            let mut styles = xlsx_model::workbook::ColumnDefaults::new(active);
+            layout.warnings.rotated = active.iter_cells().any(|(at, cell)| {
+                let index = styles.effective_style(at).unwrap_or(0);
+                model.styles.cell_xfs.get(index as usize).is_some_and(rotated)
+                    && cell.value != CellValue::Empty
+                    && !active.row_hidden(at.row) && !active.col_hidden(at.col)
+            });
         }
         Ok(layout)
     }

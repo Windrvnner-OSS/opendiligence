@@ -180,12 +180,13 @@ pub(super) struct Open {
     pub(super) sheet: Sheet,
     pub(super) sheets: Vec<String>,
     pub(super) results: Results,
+    pub(super) check_objects: bool,
 }
 
 impl Open {
-    fn new(pages: Vec<PageInfo>, sheets: Vec<String>, results: Results) -> Self {
+    fn new(opened: office_protocol::Opened) -> Self {
         Self {
-            pages,
+            pages: opened.pages,
             bitmaps: FxHashMap::default(),
             page_ticket: 0,
             anchor_page: None,
@@ -195,8 +196,9 @@ impl Open {
             page_scroll: None,
             page_ratio: 1.0,
             sheet: Sheet::default(),
-            sheets,
-            results,
+            sheets: opened.sheets,
+            results: opened.results,
+            check_objects: opened.check_objects,
         }
     }
 
@@ -231,6 +233,7 @@ pub struct Snapshot {
     pub pages: Vec<PageInfo>,
     pub sheets: Vec<String>,
     pub results: Results,
+    pub check_objects: bool,
     pub active_sheet: usize,
     pub failed_pages: Vec<usize>,
     pub render_error: Option<String>,
@@ -335,6 +338,7 @@ pub fn snapshot(id: u64) -> Option<Snapshot> {
                 snap.pages.clone_from(&open.pages);
                 snap.sheets.clone_from(&open.sheets);
                 snap.results = open.results;
+                snap.check_objects = open.check_objects;
                 snap.active_sheet = open.sheet.index;
                 snap.failed_pages = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
                 snap.layout.clone_from(&open.sheet.layout);

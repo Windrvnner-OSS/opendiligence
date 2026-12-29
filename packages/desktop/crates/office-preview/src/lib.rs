@@ -72,6 +72,15 @@ impl Document {
         })
     }
 
+    pub fn check_objects(&self) -> bool {
+        match self {
+            Document::Word(d) => d.images.check_objects,
+            Document::PowerPoint(p) => p.deck.package().relationships.values().flatten()
+                .any(|r| media::check_object(&r.relationship_type, &r.target)),
+            Document::Excel(_) => false, // reported for the active sheet in its layout
+        }
+    }
+
     pub fn kind(&self) -> Kind {
         match self {
             Document::Word(_) => Kind::Document,

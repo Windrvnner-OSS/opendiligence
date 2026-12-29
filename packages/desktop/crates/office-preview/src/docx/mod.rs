@@ -24,7 +24,7 @@ use crate::{PageInfo, cjk_requested};
 pub struct Docx {
     display_list: DisplayList,
     fonts: fonts::FontRegistry,
-    images: images::ImageRegistry,
+    pub(crate) images: images::ImageRegistry,
     /// A requirement named a Chinese, Japanese or Korean script.
     pub wants_cjk: bool,
 }
