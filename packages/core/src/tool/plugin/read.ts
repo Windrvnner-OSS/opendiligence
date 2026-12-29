@@ -102,7 +102,7 @@ export const Plugin = {
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: scoped
-            ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a full PDF on North, omit pages, offset and limit to use the whole supported file. Use pages for a specific range. OpenDiligence sends up to 10 visual pages per North range read and up to 100 per direct attachment on Claude and other providers. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
+            ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
             : description(false),
           input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
