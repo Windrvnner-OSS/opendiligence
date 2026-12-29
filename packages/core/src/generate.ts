@@ -165,6 +165,7 @@ export const layer = Layer.effect(
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
     const http = yield* AIHttpClient
+    const integrations = yield* Effect.serviceOption(Integration.Service)
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -177,6 +178,13 @@ export const layer = Layer.effect(
         .generate(
           ai.request({
             model: resolved.model,
+            // Page-reader excerpts use the same approved hosted definitions without session tools.
+            native:
+              input.file?.mediaType === "application/pdf" &&
+              resolved.ref.providerID === "cohere-north" &&
+              Option.isSome(integrations)
+                ? yield* integrations.value.northTools(false)
+                : undefined,
             messages: [
               Message.user([
                 { type: "text", text: input.prompt },
@@ -509,5 +517,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [App.node, ModelResolver.node, Model.node, aiClient, aiHttpClient],
+  deps: [App.node, ModelResolver.node, Model.node, Integration.node, aiClient, aiHttpClient],
 })

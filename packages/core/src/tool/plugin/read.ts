@@ -3,6 +3,7 @@ export * as ReadTool from "./read.js"
 import { AppProcess } from "@opencode/util/process"
 import { inArchive } from "../../diligence/archive.js"
 import { Documents } from "../../diligence/documents.js"
+import { NorthFiles } from "../../diligence/north-files.js"
 import { PageReader } from "../../diligence/page-reader.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { Diligence } from "../../diligence/scope.js"
@@ -101,7 +102,7 @@ export const Plugin = {
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: scoped
-            ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. Use pages for a range of PDF pages. Without offset or limit, a PDF read also attaches up to 100 pages that have more than text, such as scans and charts, for visual review. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
+            ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
             : description(false),
           input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
@@ -172,8 +173,18 @@ export const Plugin = {
                   info?.type === "file"
                     ? `${info.size} bytes, modified ${new Date(info.mtimeMs).toISOString()}`
                     : undefined
+                const model = info?.type === "file" && sessions && (yield* sessions.lastModel(context.sessionID))
+                const northDocument =
+                  model &&
+                  model.providerID === "cohere-north" &&
+                  NorthFiles.supports(resource) &&
+                  !ReadToolFileSystem.isExcerpt(input) &&
+                  !("pages" in input) &&
+                  !("vba" in input) &&
+                  !(yield* Documents.WholeText)
+                    ? resource
+                    : undefined
                 if (proc && info?.type === "file" && Documents.supports(resource)) {
-                  const model = sessions && (yield* sessions.lastModel(context.sessionID))
                   const doc = yield* Documents.read(
                     proc,
                     target.environment.files,
@@ -181,10 +192,14 @@ export const Plugin = {
                     resource,
                     input,
                     store && { store, deal: scope.projectId, removals },
-                    generate && model?.providerID === "cohere-north" ? PageReader.make(generate, model) : undefined,
-                  )
+                    northDocument
+                      ? "north"
+                      : generate && model && model.providerID === "cohere-north"
+                        ? PageReader.make(generate, model)
+                        : undefined,
+                  ).pipe(Effect.provideService(NorthFiles.ScanAccess, Effect.isSuccess(validate)))
                   yield* validate
-                  return { ...doc, path: resource, metadata }
+                  return { ...doc, path: resource, metadata, northDocument }
                 }
                 if (!root && info?.type !== "directory") {
                   const found = yield* Documents.readPlain(
@@ -194,7 +209,7 @@ export const Plugin = {
                     input,
                   )
                   yield* validate
-                  return { ...found, path: resource, metadata }
+                  return { ...found, path: resource, metadata, northDocument }
                 }
                 const missing: string[] = []
                 const links: string[] = []
@@ -362,6 +377,7 @@ export const Plugin = {
                           ] as const)
                         : body(content),
                   metadata: {
+                    ...("northDocument" in result && result.northDocument && { northDocument: result.northDocument }),
                     ...(notice && { extractionNotice: notice }),
                     ...(warning && { warning }),
                     truncated:

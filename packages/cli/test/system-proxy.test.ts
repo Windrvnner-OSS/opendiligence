@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import net from "node:net"
+import { once } from "node:events"
+import { SocksRelay } from "../src/socks-relay"
 import { Installation } from "@opencode/server/installation"
 import { SystemProxy } from "../src/system-proxy"
 import { failure } from "../../core/test/lib/failure"
@@ -295,6 +297,64 @@ test("looks for a setup script on the network once, and does without when there 
   expect(await failure(none("http://api.example.test/"))).not.toBeInstanceOf(Installation.ProxyError)
 })
 
+const listen = async (server: net.Server) => {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const listening = server.address()
+  return `127.0.0.1:${listening && typeof listening === "object" ? listening.port : 0}`
+}
+
+test("the local relay authenticates before opening SOCKS and drops late connections after cancellation", async () => {
+  const held = Promise.withResolvers<net.Socket>()
+  const established = Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+  const recovered = Promise.withResolvers<Buffer>()
+  let connections = 0
+  const socks = net.createServer((socket) => {
+    connections++
+    socket
+      .on("error", () => socket.destroy())
+      .once("data", () => {
+        socket
+          .once("data", () => {
+            if (connections === 1) return held.resolve(socket)
+            socket
+              .once("data", (data) => {
+                recovered.resolve(data)
+                socket.end()
+              })
+              .write(established)
+          })
+          .write(Buffer.from([5, 0]))
+      })
+  })
+  try {
+    const proxy = await SocksRelay.make()(`socks5://${await listen(socks)}`)
+    const relay = new URL(proxy)
+    const target = "https://api.example.test/"
+    for (const authorization of ["", "Proxy-Authorization: Basic d3Jvbmc=\r\n"]) {
+      const client = net.connect(Number(relay.port), relay.hostname)
+      client.write(`CONNECT api.example.test:443 HTTP/1.1\r\nHost: api.example.test\r\n${authorization}\r\n`)
+      const [reply] = await once(client, "data")
+      client.destroy()
+      expect(String(reply)).toMatch(/^HTTP\/1\.1 407 /)
+      expect(connections).toBe(0)
+    }
+    const controller = new AbortController()
+    const cancelled = failure(fetch(target, { proxy, signal: controller.signal }))
+    const late = await held.promise
+    controller.abort()
+    expect(await cancelled).toMatchObject({ name: "AbortError" })
+    const closed = once(late, "close")
+    late.write(established)
+    await closed
+    // The same relay can open a fresh tunnel after the cancelled handshake.
+    await failure(fetch(target, { proxy }))
+    expect((await recovered.promise).toString("latin1")).toMatch(/^\x16\x03[^]*api\.example\.test/)
+    expect(connections).toBe(2)
+  } finally {
+    socks.close()
+  }
+})
+
 test("connects through a SOCKS proxy", async () => {
   const asked: string[] = []
   const received: string[] = []
@@ -325,11 +385,6 @@ test("connects through a SOCKS proxy", async () => {
       })
   })
   const closed = net.createServer((socket) => socket.once("data", () => socket.end(Buffer.from([5, 255]))))
-  const listen = async (server: net.Server) => {
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-    const listening = server.address()
-    return `127.0.0.1:${listening && typeof listening === "object" ? listening.port : 0}`
-  }
   const [open, signIn] = [await listen(socks), await listen(closed)]
   const through = (socks: string) => SystemProxy.wrap(fetch, async () => ({ bypass: [], socks }))
 

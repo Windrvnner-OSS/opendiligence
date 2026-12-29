@@ -30,7 +30,8 @@ from verify import (ANSWER, CALCULATED_NOTE, EXPECTED_CELLS, QUESTION, SHEET, cr
 
 MODEL = "fixture-manual"
 PREFIX = "/synthetic/api"
-NORTH_TOOL = {"type": "north_tool", "north_tool": {"name": "fixture.prices"}}
+NORTH_TOOLS = [{"type": "north_tool", "north_tool": {"name": name}}
+               for name in ("my_drive", "python_interpreter", "fixture.prices")]
 INSTALLATION_SERVICE = "app.opendiligence.desktop"
 WORKBOOK = "synthetic-qa.xlsx"
 NOTES = "synthetic-notes.txt"
@@ -170,7 +171,7 @@ def provider(token, requests, notes):
             elif self.path == PREFIX + "/v1/conversations/fixture-default":
                 self.respond(200, {"id": "fixture-default", "agent_id": "fixture-agent", "messages": []})
             elif self.path == PREFIX + "/v1/agents/fixture-agent":
-                self.respond(200, {"id": "fixture-agent", "tools": [NORTH_TOOL]})
+                self.respond(200, {"id": "fixture-agent", "tools": NORTH_TOOLS})
             else:
                 self.respond(404, {})
 
@@ -205,9 +206,12 @@ def provider(token, requests, notes):
                 })
                 return
             requests.append("chat")
-            if NORTH_TOOL in body.get("tools", []):
-                requests.append("North tool")
             reply = conversation_reply(body, notes) if body.get("model") == MODEL else None
+            hosted = {tool["north_tool"]["name"] for tool in body.get("tools", []) if tool.get("type") == "north_tool"}
+            if reply and {"my_drive", "python_interpreter"} <= hosted:
+                requests.append("North defaults")
+            if "fixture.prices" in hosted:
+                requests.append("fixture.prices")
             self.respond(200 if reply else 422, reply or {})
 
         def log_message(self, *args):
@@ -459,8 +463,9 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
             return request(opener, origin, authorization, path, payload, method)
 
         check_chat(api, project, requests, notes, original, office, process)
-        require(requests.count("agent lookup") == 1 and "North tool" in requests,
-                "The installed chat did not offer the tools of the account's North agent")
+        require(requests.count("agent lookup") == 1, "Expected one lookup of the North agent")
+        require("North defaults" in requests, "Expected My Files and Python together in a North chat")
+        require("fixture.prices" not in requests, "The installed chat offered an extra North connector without opt-in")
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         logs = [output, *([profile / "data" / "opencode" / "log" / "opencode.log"] if receipt else [])]
         text = "".join(log.read_text(encoding="utf-8", errors="replace")[-2000:] for log in logs if log.is_file())

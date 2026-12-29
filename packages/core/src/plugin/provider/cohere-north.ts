@@ -1,15 +1,16 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Model } from "@opencode/schema/model"
 import { Hash } from "@opencode/util/hash"
-import { Effect, Option, Result, Schema } from "effect"
+import { Duration, Effect, Option, Result, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
+import { NorthTools } from "../../diligence/north-tools.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
-import { agentTools, defaultAgent, discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
+import { discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -17,6 +18,7 @@ export { model } from "./cohere-north-chat.js"
 
 const integrationID = Integration.ID.make(providerID)
 const name = "Cohere North"
+const retry = Duration.seconds(30)
 const Models = Schema.Array(Model.Info)
 const decodeModels = Schema.decodeUnknownOption(Models)
 const encodeModels = Schema.encodeEffect(Models)
@@ -113,6 +115,7 @@ export const CohereNorthPlugin = define({
           .get({
             key: northModelsKey(baseURL, connection.id, credential.key),
             ...options,
+            failureInterval: retry,
             load: discover(baseURL, credential.key).pipe(Effect.provideService(HttpClient.HttpClient, client)),
             keep: (error) => !ManualModels.unauthenticated(error),
           })
@@ -131,7 +134,8 @@ export const CohereNorthPlugin = define({
         const answer = known ? [...known] : Result.isSuccess(listed) ? listed.success : listed.failure
         const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
         if (answer instanceof Error && (!manual.length || ManualModels.unauthenticated(answer)))
-          return { connection, value: undefined }
+          // Only a cold, transient failure shortens the discovery timer. A failed refresh already kept its list.
+          return { connection, value: undefined, poll: "transient" in answer && answer.transient ? retry : undefined }
         const keys = Installation.desktop ? yield* ManualModels.northKeys(kv, answer, manual) : undefined
         const models =
           answer instanceof Error
@@ -144,28 +148,43 @@ export const CohereNorthPlugin = define({
       }),
     })
     if (Installation.desktop) yield* ProviderRefresh.onModelEdit(inventory.refresh)
-    // Chat uses the agent's own tools only if a request lists none, and ours always lists the app's. So add them to it.
+    if (Installation.desktop)
+      yield* ctx.rpc
+        .register(
+          {
+            id: "opendiligence.north",
+            methods: {
+              integrations: {
+                input: Schema.Struct({ installation: Schema.String, enabled: Schema.Boolean }),
+                output: Schema.Undefined,
+                errors: { unavailable: Schema.Undefined },
+              },
+            },
+            events: {},
+          },
+          {
+            integrations: (input, call) =>
+              Effect.gen(function* () {
+                const login = yield* Effect.promise(Installation.verified)
+                const active = yield* integrations.connection.active(integrationID)
+                const at = NorthTools.preference()
+                if (
+                  !at ||
+                  login?.id !== input.installation ||
+                  active?.type !== "credential" ||
+                  active.id !== login.connection?.credentialID
+                )
+                  return yield* Effect.fail(call.error("unavailable", Installation.restore))
+                yield* input.enabled ? kv.set(at, true) : kv.remove(at)
+              }),
+          },
+        )
+        .pipe(Effect.orDie)
     yield* ctx.session.hook(
       "context",
       (event) =>
         Effect.gen(function* () {
-          const { connection, credential } = yield* activeCredential(ctx, integrationID)
-          const baseURL = Installation.base(providerID, credential?.metadata?.baseURL)
-          if (connection?.type !== "credential" || credential?.type !== "key" || !baseURL) return
-          const at = `north.default-agent:${Hash.sha256(JSON.stringify([baseURL, connection.id]))}`
-          const load = Effect.gen(function* () {
-            const known = yield* kv.get(at)
-            const agent = typeof known === "string" ? known : yield* defaultAgent(baseURL, credential.key)
-            const tools = yield* agentTools(baseURL, credential.key, agent).pipe(Effect.tapError(() => kv.remove(at)))
-            if (agent !== known) yield* kv.set(at, agent)
-            return tools
-          })
-          event.options.northTools = yield* cache
-            .get({
-              key: `${northModelsKey(baseURL, connection.id, credential.key)}:tools`,
-              load: load.pipe(Effect.provideService(HttpClient.HttpClient, client)),
-            })
-            .pipe(Effect.orElseSucceed(() => []))
+          Object.assign(event.options, yield* integrations.northTools(Object.hasOwn(event.tools, "webfetch")))
         }),
       { providerID },
     )

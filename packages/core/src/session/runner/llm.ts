@@ -1,5 +1,7 @@
 export * as SessionRunnerLLM from "./llm.js"
 
+import { NorthFiles } from "../../diligence/north-files.js"
+import { KV } from "../../kv.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
@@ -64,6 +66,7 @@ const layer = Layer.effect(
     const context = yield* SessionContext.Service
     const modelTransport = yield* SessionModelTransport.Service
     const db = (yield* Database.Service).db
+    const kv = yield* KV.Service
     const inbox = yield* SessionInbox.Service
     const compaction = yield* SessionCompaction.Service
     const plugins = yield* Plugin.Service
@@ -396,7 +399,10 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               options: prepared.options,
-              context: prepared.context,
+              context:
+                Diligence.desktop && loaded.model.ref.providerID === "cohere-north"
+                  ? NorthFiles.context(prepared.context, kv, Diligence.check(db, sessionID), loaded.messages)
+                  : prepared.context,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),
@@ -630,5 +636,6 @@ export const node = makeLocationNode({
     CodeModeRepl.node,
     ToolOutput.node,
     Database.node,
+    KV.node,
   ],
 })

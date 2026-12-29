@@ -453,7 +453,7 @@ async function commit(next: NonNullable<ReturnType<typeof read>>) {
   marker = installed
 }
 
-export function project(info: Integration.Info, manualModels = false): Integration.Info {
+export function project(info: Integration.Info, manualModels = false, northIntegrations = false): Integration.Info {
   if (!desktop) return info
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
@@ -462,6 +462,7 @@ export function project(info: Integration.Info, manualModels = false): Integrati
   const installation = {
     id: marker?.id,
     ...(manualModels && { manualModels }),
+    ...(saved?.providerID === "cohere-north" && { northIntegrations }),
     state,
     baseURL: saved?.baseURL ?? (key && defaultEndpoint(key)) ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),

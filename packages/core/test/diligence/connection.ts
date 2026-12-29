@@ -41,6 +41,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
+import { Rpc } from "@opencode/core/rpc"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
@@ -198,6 +199,7 @@ const it = testEffect(
       Model.node,
       ModelResolver.node,
       Integration.node,
+      Rpc.node,
       Plugin.node,
       PluginSupervisor.node,
       Credential.node,
@@ -301,13 +303,14 @@ const it = testEffect(
           if (req.url === base + "/v1/conversations/default-chat")
             return Response.json({ id: "default-chat", agent_id: "default-agent", messages: [] })
           if (req.url === base + "/v1/agents/default-agent")
-            return Response.json({ id: "default-agent", tools: [prices] })
+            return Response.json({ id: "default-agent", tools: [...defaults, prices, web] })
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
             return new Response(null, { status: 401 })
           if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
             const file = req.method === "POST" && (await req.clone().formData()).get("file")
             uploads.push(file instanceof Blob ? (await file.text()).slice(0, 5) : req.method)
-            return Response.json({ id: "file-1", status: "processed" })
+            const id = file instanceof Blob ? "file-" + files.push(file) : req.url.split("/").at(-1)
+            return Response.json({ id, status: "processed" })
           }
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
@@ -722,13 +725,30 @@ it.live("sidecar connection: " + scenario, () =>
         expect(names(opening.turn)).toContain("read")
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
 
-        // Every question offers the default agent's own tools beside the app's. The agent is looked up only once.
+        // The settings worker changes consent without a new login or a discovery refresh.
+        const rpc = yield* Rpc.Service
+        const installation = Installation.current()!.id
+        const setExtras = (enabled: boolean, id = installation) =>
+          rpc.call("opendiligence.north", "integrations", { installation: id, enabled })
+        const settings = integrations
+          .get(Integration.ID.make("cohere-north"))
+          .pipe(Effect.map((info) => info?.metadata?.installation))
+        expect(yield* settings).toMatchObject({ northIntegrations: false })
+        expect((yield* setExtras(true, "other").pipe(Effect.result))._tag).toBe("Failure")
+        expect(opening.turn.tools).not.toContainEqual(prices)
+        expect(plain(opening.turn.messages[0].content)).toContain("Additional North integrations are off")
+        yield* setExtras(true)
+        expect(yield* settings).toMatchObject({ northIntegrations: true })
         const market = yield* sessions.create({ location, model, title: "Market" })
         const quote = yield* ask(market.id, "Use prices")
         expect(quote.made).toHaveLength(1)
         expect(quote.turn.tools).toContainEqual(prices)
         expect(names(quote.turn)).toContain("read")
+        expect(quote.turn.tools).not.toContainEqual(web)
+        yield* setExtras(false)
+        expect(yield* settings).toMatchObject({ northIntegrations: false })
         const later = yield* ask(market.id, "And now?")
+        expect(later.turn.tools).not.toContainEqual(prices)
         expect(later.last).toEqual([
           user("Use prices"),
           { role: "assistant", calls: ["price-1"] },
@@ -741,6 +761,22 @@ it.live("sidecar connection: " + scenario, () =>
         ])
         expect(lookups).toEqual([{ messages: [user("Reply OK")], tools: [], stream: false, visibility: "hidden" }])
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
+
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["a.txt", "b.txt"], folders: [], experimental: { web: true } },
+        })
+        const online = yield* ask(market.id, "Look online")
+        expect(names(online.turn)).toContain("webfetch")
+        expect(online.turn.tools).not.toContainEqual(web)
+        expect(online.turn.tools).not.toContainEqual(prices)
+        yield* setExtras(true)
+        expect((yield* ask(market.id, "Both enabled")).turn.tools).toContainEqual(web)
+        yield* setExtras(false)
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["a.txt", "b.txt"], folders: [], experimental: { web: false } },
+        })
 
         // Identical text is two inputs. Nothing deduplicates by content.
         const repeat = yield* sessions.create({ location, model, title: "Repeated" })
@@ -1370,7 +1406,12 @@ it.live("sidecar connection: " + scenario, () =>
         const side = turns.at(-1)!
         expect(plain(side.messages.at(-1)!.content)).toBe("Side question")
         expect(side.tools).toEqual([])
-        expect(side.messages[0]).toEqual(opening.messages[0])
+        expect(opening.messages[0]).toEqual({
+          ...side.messages[0],
+          content:
+            plain(side.messages[0].content) +
+            "\n\nAdditional North integrations are off in Settings. Explain any material gaps.",
+        })
         expect(plain(side.messages[0].content)).toContain("You assist the banker with deal diligence.")
         expect(JSON.stringify(side.messages)).toContain("Answer to Scoped opening")
         expect(yield* sessions.messages({ sessionID: scoped.id })).toEqual(chat)
@@ -1408,7 +1449,8 @@ it.live("sidecar connection: " + scenario, () =>
         expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
         expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
 
-        // The chat can't carry a scan. Its read uploads it, asks for the text and deletes it again.
+        // A deliberate page range is a temporary scan. Never reuse it as the complete document.
+        const beforeScan = uploads.length
         yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), pdfOf(1)))
         yield* projects.update({
           projectID: atlas.id,
@@ -1420,7 +1462,20 @@ it.live("sidecar connection: " + scenario, () =>
             role: "tool",
             content: expect.stringMatching(/1: Page 1: \[Read from the page's image by AI] Signed by Ada$/),
           })
-        expect(uploads).toEqual(["%PDF-", "file-1", "DELETE"])
+        expect(uploads.slice(beforeScan)).toEqual(["%PDF-", "file-" + files.length, "DELETE"])
+        const full = pdfOf(13)
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), full))
+        const beforeFull = files.length
+        const second = yield* sessions.create({ location, model, title: "Full scan" })
+        for (const id of [scan.id, second.id]) {
+          const result = yield* ask(id, "Read complete PDF")
+          expect(result.made).toHaveLength(2)
+          expect(result.turn).not.toHaveProperty("file_ids")
+          expect(result.made[1]?.file_ids).toEqual(["file-" + (beforeFull + 1)])
+          expect(result.last.at(-1)?.content).toContain("No readable text")
+        }
+        expect(files.length).toBe(beforeFull + 1)
+        expect(Buffer.from(yield* Effect.promise(() => files[beforeFull]!.arrayBuffer()))).toEqual(full)
         held.release()
         expect((yield* Fiber.await(generation))._tag).toBe("Success")
       }
@@ -1441,13 +1496,23 @@ it.live("sidecar connection: " + scenario, () =>
         // Updated instructions travel as a user message after the initial system prompt.
         expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
         expect(Array.isArray(body.tools)).toBe(true)
-        expect(body.tools.filter((t) => t.type !== "function")).toEqual(body.tools.length ? [prices] : [])
-        for (const key of ["agent", "file_ids"]) expect(body).not.toHaveProperty(key)
+        const extras = ["Use prices", "Both enabled"].includes(plain(body.messages.at(-1)?.content)) ? [prices] : []
+        const online = extras.length && names(body).includes("webfetch") ? [web] : []
+        expect(body.tools.filter((t) => t.type !== "function")).toEqual(
+          body.tools.length ? [...defaults, ...extras, ...online] : [],
+        )
+        expect(body).not.toHaveProperty("agent")
+        if (body.file_ids) expect(body.messages.at(-1)?.role).toBe("tool")
       }
       const lookup = ["/v1/conversations/default-chat", "/v1/agents/default-agent"]
-      const routes = ["/v1/users/me", "/v2/models", "/v1/chat", "/v1/files", "/v1/files/file-1", ...lookup].map(
-        (path) => base + path,
-      )
+      const routes = [
+        "/v1/users/me",
+        "/v2/models",
+        "/v1/chat",
+        "/v1/files",
+        ...files.map((_, i) => "/v1/files/file-" + (i + 1)),
+        ...lookup,
+      ].map((path) => base + path)
       expect(sent.every((r) => routes.includes(r.url))).toBe(true)
       return
     }
@@ -2817,6 +2882,12 @@ function checkDiligence(request: NorthRequest, agent: string) {
   expect(system).toMatch(/`read`.*`outputs`.*do not run macros.*change inputs.*reset the working copy/i)
   expect(system).toMatch(/`saved`.*`calculated`.*baseline.*`value`.*what-if/i)
   expect(system).toMatch(/missing or null baseline.*unverified/i)
+  expect(system).toMatch(/My Files.*clause.*chart.*cite/i)
+  expect(system).toMatch(/North Python.*CSV.*workbook/i)
+  expect(system).toMatch(/calculator.*debt service.*IRR.*no file/i)
+  expect(system).toMatch(/Excel.*cells.*formulas.*assumptions/i)
+  expect(system).toMatch(/financial_model.*sensitivity.*LibreOffice.*private/i)
+  expect(system).toMatch(/withhold.*never.*Python/i)
   const body = JSON.stringify(request)
   expect(body.match(/# Deal diligence/g)).toHaveLength(1)
   expect(body).not.toMatch(/codebase|coding agent|specific code|\*\.tsx?|shell commands|OPENCODE_TOOL_GUIDANCE/i)
@@ -2825,7 +2896,13 @@ function checkDiligence(request: NorthRequest, agent: string) {
 const turns: NorthRequest[] = []
 // What happened to an uploaded file, in order: how it starts, its ID when a question names it, and other calls on it.
 const uploads: string[] = []
+const files: Blob[] = []
 const lookups: unknown[] = []
+const defaults = [
+  { type: "north_tool", north_tool: { name: "my_drive", options: { limit: 2 } } },
+  { type: "north_tool", north_tool: { name: "python_interpreter" } },
+]
+const web = { type: "north_tool", north_tool: { name: "web_tools" } }
 // A tool that North runs for the account's default agent.
 const prices = { type: "north_tool", north_tool: { name: "mcp.example/prices" } }
 // The tools of a lead whose deal has no selected files.
@@ -2863,10 +2940,11 @@ function window(turn: NorthRequest) {
 // request, and can answer only from the messages in the request it is given.
 async function chat(req: Request, init?: BunFetchRequestInit) {
   const body: NorthRequest = JSON.parse(await req.text())
-  if (body.file_ids) {
+  const start = body.file_ids && /<<<\w+ Page/.exec(JSON.stringify(body.messages))?.[0]
+  if (body.file_ids && start) {
     uploads.push(...body.file_ids)
-    const start = /<<<\w+ Page/.exec(JSON.stringify(body.messages))?.[0]
-    const content = "tools" in body ? "I can't see a document." : `${start} 1>>>\nSigned by Ada`
+    if (JSON.stringify(body.tools) !== JSON.stringify(defaults)) violations.push("Unexpected scan tools")
+    const content = `${start} 1>>>\nSigned by Ada`
     return Response.json({ conversation_id: "file", finish_reason: "COMPLETE", messages: [{ content }] })
   }
   // The app's lookup of the account's default agent: no agent, no model and nothing from a chat.
@@ -3005,7 +3083,7 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       },
       "TOOL_CALL",
     )
-  if (["Read again", "Reuse call", "Read arrival", "Read scan"].includes(text))
+  if (["Read again", "Reuse call", "Read arrival", "Read scan", "Read complete PDF"].includes(text))
     return reply(
       {
         tool_calls: [
@@ -3016,7 +3094,13 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
             function: {
               name: "read",
               arguments: JSON.stringify({
-                path: text === "Read scan" ? "scan.pdf" : text === "Read arrival" ? "Fees/new.txt" : "a.txt",
+                ...(text === "Read scan" && { pages: "1" }),
+                path:
+                  text === "Read scan" || text === "Read complete PDF"
+                    ? "scan.pdf"
+                    : text === "Read arrival"
+                      ? "Fees/new.txt"
+                      : "a.txt",
               }),
             },
           },

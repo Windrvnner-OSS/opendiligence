@@ -108,7 +108,11 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   readonly load: (
     current: A,
     options: Options,
-  ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
+  ) => Effect.Effect<{
+    readonly connection: Connection
+    readonly value: A
+    readonly poll?: boolean | Duration.Duration
+  }>
   readonly reload: Effect.Effect<void>
   /** Whether a desktop switch only renewed the same account's login, so its value stays until the refresh answers. */
   readonly keep?: Effect.Effect<boolean>
@@ -117,28 +121,30 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
   const polling = yield* FiberHandle.make<void, never>()
-  const state = { current: input.initial }
+  const state = { current: input.initial, delay: interval }
   const load = (options: Options) => Effect.suspend(() => input.load(state.current, { interval, ...options }))
   const apply = (next: {
     readonly connection: Connection
     readonly value: A
-    readonly poll?: boolean
+    readonly poll?: boolean | Duration.Duration
   }): Effect.Effect<void> =>
     lock
       .withPermit(
         Effect.gen(function* () {
           if (IntegrationConnection.key(next.connection) !== IntegrationConnection.key(yield* input.active)) return
+          const delay = Duration.isDuration(next.poll) ? next.poll : interval
           yield* (next.poll ?? next.connection !== undefined)
             ? FiberHandle.run(
                 polling,
-                Effect.sleep(interval).pipe(
+                Effect.sleep(delay).pipe(
                   Effect.andThen(FiberHandle.run(loading, refresh, { onlyIfMissing: true })),
                   Effect.flatMap(Fiber.await),
                   Effect.forever,
                 ),
-                { onlyIfMissing: true },
+                { onlyIfMissing: delay === state.delay },
               )
             : FiberHandle.clear(polling)
+          state.delay = delay
           if (Equal.equals(next.value, state.current)) return
           state.current = next.value
           yield* input.reload

@@ -100,6 +100,11 @@ pub enum SettingsRequest {
         credential: String,
         label: String,
     },
+    NorthIntegrations {
+        server: ServerKey,
+        installation: String,
+        enabled: bool,
+    },
     AddModel {
         server: ServerKey,
         provider: String,
@@ -480,6 +485,12 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         }
         SettingsRequest::RenameAccount { server, credential, label } => {
             account_write(server, srv.credential_rename(&credential, &label), String::new(), String::new())
+        }
+        SettingsRequest::NorthIntegrations { server, installation, enabled } => {
+            let body = json!({ "input": { "installation": installation, "enabled": enabled } });
+            let result = srv.write("POST", "/api/rpc/opendiligence.north/integrations", Some(body))
+                .map(|_| ()).map_err(|error| format_wire_error(&error));
+            account_write(server, result, String::new(), String::new())
         }
         SettingsRequest::AddModel { provider, model, attempt, .. } => {
             let result = srv.model_add(&provider, None, &model).map_err(|r| r.message);

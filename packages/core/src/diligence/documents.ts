@@ -904,10 +904,11 @@ export const read = Effect.fn("Documents.read")(function* (
   resource: string,
   input: PageInput,
   saved?: Saved,
-  pageReader?: PageReader.Interface,
+  pageReader?: PageReader.Interface | "north",
 ) {
   const ext = path.extname(absolute).toLowerCase()
-  const reader = (yield* WholeText) ? undefined : pageReader
+  // A complete North read sends the original with the next chat request. Reserve page analysis for explicit ranges.
+  const reader = (yield* WholeText) || pageReader === "north" ? undefined : pageReader
   const range = yield* pageRange(input, ext)
   const inRange = (page: number) => !range || (page >= range.first && page <= range.last)
   const request = yield* Recalculation
@@ -925,7 +926,7 @@ export const read = Effect.fn("Documents.read")(function* (
       message: `${resource} has no pages ${input.pages}. The last page is ${extracted.pages}.`,
     })
   const excerpt = ReadToolFileSystem.isExcerpt(input)
-  const visual = excerpt ? [] : extracted.visual.filter(inRange)
+  const visual = excerpt || pageReader === "north" ? [] : extracted.visual.filter(inRange)
   const most = reader ? PageReader.limit : attachedPages
   const shown = visual.slice(0, most).toSorted((a, b) => a - b)
   const left = visual.slice(most).toSorted((a, b) => a - b)
@@ -941,6 +942,12 @@ export const read = Effect.fn("Documents.read")(function* (
   const problem =
     missing.length &&
     `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."} Tell the user.`
+  if (pageReader === "north" && !doc.lines.length) {
+    const output: ReadToolFileSystem.TextPage = { type: "text", content: "", offset: 1, lineCount: 0 }
+    const notice =
+      doc.notice ?? `No locally readable text in ${resource}. Verify the original or disclose missing coverage.`
+    return { output, notice, warning: DealSearch.partial(doc.warnings, [notice], false) }
+  }
   if (!doc.lines.length && (!doc.visual.length || excerpt || problem))
     return yield* new ToolFailure({ message: problem || (doc.notice ?? `No readable text in ${resource}.`) })
   // Without any text, the original below tells the modeling tool that this is no input for it.
