@@ -1154,3 +1154,28 @@ test("text of a workbook isn't formatted in a question", () => {
   )
   expect(Replies.list(["1 reply", "Not copied: *x*"])).toBe("1 reply\n\n- Not copied: \\*x\\*")
 })
+
+test("one proposal keeps the buyer's sources and date, and refuses conflicting direct edits", () => {
+  const first = { Question: lease }
+  const second = { Question: "Any audits?", Answer: "None." }
+  const working = log([first, second])
+  const Replied = "2026-12-18"
+  const returned = copy([{ ...first, Answer: "Uploaded.", Replied }, { ...second, Replied }])
+  const replies = Replies.prepare({ working, returned })
+  const batch = (...edits: { cell: string; value: string }[]) =>
+    Workbook.prepare({ working }, { edits }, "2026-12-22", replies)
+  const answer = { cell: "H3", value: "Uploaded." }
+  const date = { cell: "I3", value: Replied }
+  expect(replies.changes).toMatchObject([
+    { ...answer, source: expect.stringContaining("Return!H3") },
+    { cell: "I3", value: { date: Replied }, source: expect.stringContaining("Return!I3") },
+    { cell: "I4", value: { date: Replied }, source: expect.stringContaining("Return!I4") },
+  ])
+  expect(batch(answer).changes).toEqual(replies.changes)
+  expect(batch(date, answer).changes).toEqual(replies.changes)
+  expect(() => batch({ cell: "H3", value: "Other" })).toThrow("Q&A!H3")
+  expect(() => batch({ cell: "I3", value: "" })).toThrow("Q&A!I3")
+  expect(() => batch(answer, { cell: "I3", value: "2026-12-19" })).toThrow("Q&A!I3")
+  expect(() => batch({ cell: "H4", value: "" })).toThrow("Q&A!H4")
+  expect(() => batch({ cell: "G3", value: "Other question" })).toThrow("Q&A!G3")
+})

@@ -706,11 +706,11 @@ it.live("tells the banker both what the log and what the search left out", () =>
   }),
 )
 
-it.live("real log: copies the good replies from a return with few headings and no title", () =>
+it.live("real log: imports replies with edits and new questions under one approval", () =>
   Effect.gen(function* () {
     const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Replied", F1: "Folder" }
     const cells = {
-      ...{ A2: 1, B2: "Provide the schedule.", F2: "VDR 1", A3: 2, B3: "Provide the ledger.", F3: "VDR 2" },
+      ...{ A2: 1, B2: "Provide the schedule.", F2: "VDR 1", A3: 2, B3: "Provide the ledger.", F3: "VDR 2", D3: "Open" },
       ...{ A4: 3, B4: "Provide the leases.", F4: "VDR 3" },
     }
     const replies = {
@@ -726,7 +726,15 @@ it.live("real log: copies the good replies from a return with few headings and n
     const none = { raised: null, party: null, category: null, priority: null }
     const own = { number: "Number", question: "Question", answer: "Answer", status: "Status" }
     yield* room.set({ columns: { ...none, ...own, date: "Replied", reference: "Folder" } })
-    const { notes, prompt } = yield* room.propose({}, { returned: "Deal/Return.xlsx" })
+    const edits = [
+      { cell: "C3", value: "Uploaded." },
+      { cell: "D3", value: "Closed" },
+      { cell: "C4", value: "No change." },
+      { cell: "E4", value: "2026-12-20" },
+    ]
+    const append = [{ question: "Provide the annex." }]
+    const { notes, prompt, manual } = yield* room.propose({ edits, append }, { returned: "Deal/Return.xlsx" })
+    expect(manual).toBe(true)
     expect(notes).toEqual([
       "4 replies in the returned copy: 2 matched, 2 with no row in the log",
       "Deal not checked: the log or the returned copy doesn't name it",
@@ -740,7 +748,19 @@ it.live("real log: copies the good replies from a return with few headings and n
       'Requests!C3  "" → "Uploaded."  ·  Replies!B2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!E3  "" → "2026-12-18"  ·  Replies!C2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!C2  "" → "See VDR 1.4."  ·  Replies!B3 · No. 1 · Provide the schedule. · VDR 1 · date "18.12." left out',
+      'Requests!D3  "Open" → "Closed"',
+      'Requests!C4  "" → "No change."',
+      'Requests!E4  "" → "2026-12-20"',
+      'Requests!A5  "" → 4',
+      'Requests!D5  "" → "Open"',
+      'Requests!B5  "" → "Provide the annex."',
     ])
+    const { working } = yield* room.inspect({})
+    expect(working.rows[1].slice(4)).toEqual(["Uploaded.", "2026-12-18", "Closed"])
+    expect(working.rows[2].slice(4, 6)).toEqual(["No change.", "2026-12-20"])
+    expect(working.rows[3][2]).toBe("Provide the annex.")
+    expect(fs.readdirSync(path.join(room.folder, "Archive"))).toHaveLength(1)
+    expect(fs.readFileSync(path.join(room.folder, "Return.xlsx"))).toEqual(Buffer.from(returned))
   }),
 )
 
@@ -820,8 +840,10 @@ it.live("asks the banker about the replies that the files leave open, before one
       },
     ])
     expect(notes[0]).toBe("2 replies in the returned copy: 1 already in the log, 1 with no row in the log")
-    const mixed = yield* Effect.flip(room.draft({ edits: [{ cell: "C2", value: "Yes." }] }, roles))
-    expect(String(mixed)).toContain("Replies are saved on their own.")
+    // A direct edit still gives the banker the list in the approval, with no separate OK.
+    yield* Effect.forkScoped(room.respond({ "row 2": "none" }))
+    const mixed = yield* room.propose({ edits: [{ cell: "C2", value: "Yes." }] }, roles)
+    expect(mixed.prompt.slice(3)).toEqual([...notes, 'Requests!C2  "" → "Yes."'])
   }),
 )
 

@@ -350,7 +350,6 @@ export function prepare(
     return { ...item, sides: original ? [...item.sides, original] : item.sides }
   })
   const answered = asked.filter(({ reply }) => reply)
-  const own = { header, own: Object.values(working.columns).map((col) => col + header), asked: [], append: 0 }
 
   const parties = Map.groupBy(entries, (entry) => entry.values.party ?? "")
   parties.delete("")
@@ -389,7 +388,7 @@ export function prepare(
       },
     ]
   })
-  if (firms.length) return { ...own, questions: below(differ, firms), changes: [], notes: [] }
+  if (firms.length) return { questions: below(differ, firms), changes: [], notes: [] }
 
   // With one firm, a copy without that column is usual. But one with an unknown heading can be for another firm.
   const names = headings(working).map(({ name }) => name)
@@ -649,7 +648,6 @@ export function prepare(
   })
   const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
   return {
-    ...own,
     questions: below([total, ...differ], questions),
     changes: outcomes.flatMap(({ changes }) => changes ?? []),
     notes: [

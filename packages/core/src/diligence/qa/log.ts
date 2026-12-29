@@ -516,6 +516,7 @@ export function prepare(
   { working, create }: { working: Log; create?: boolean },
   input: typeof Proposal.Type,
   today: string,
+  replies?: { changes: Change[]; notes: string[] },
 ) {
   const { sheet, header } = working
   const cells = { ...sheet.cells, ...sheet.hidden }
@@ -524,14 +525,15 @@ export function prepare(
     .map(split)
     .filter(({ row }) => row >= header)
   // What is unusual about the batch, for the model and the approval prompt.
-  const notes: string[] = []
+  const notes = [...(replies?.notes ?? [])]
   if (hidden.length && input.append?.length) notes.push(`Hidden in this sheet: ${whereHidden(sheet, hidden)}`)
-  notes.push(...unread(working).map(capital))
-  const changes: Change[] = []
+  if (!replies) notes.push(...unread(working).map(capital))
+  const changes = [...(replies?.changes ?? [])]
+  const imported = new Map(changes.map((change) => [change.cell, change]))
   const appended: number[] = []
   const w = { ...working, ...access({ ...sheet, cells }, working.columns) }
   if (!sheet.editable) throw new Error(locked)
-  const targets = new Set<string>()
+  const targets = new Set(imported.keys())
   const dates = [w.columns.raised, w.columns.date]
   const fallback = input.undated ? undefined : today
   const add = (cell: string, value: string | number, source?: string) => {
@@ -570,9 +572,27 @@ export function prepare(
         `${edit.cell} is outside an existing request or supported heading. Confirm the sheet row and column.`,
       )
     if (field === "date" && edit.value) checkDate(edit.value, edit.cell)
+    const date = w.at("date", row)
+    const reply = imported.get(edit.cell)
+    if (reply) {
+      // The returned date belongs to the reply. Never replace it with today's automatic date.
+      const value = typeof reply.value === "object" ? reply.value.date : reply.value
+      if (edit.value === value) continue
+      throw new Error(
+        `${sheet.name}!${edit.cell}: the returned copy gives ${JSON.stringify(value)} and the edit gives ${JSON.stringify(edit.value)}. Ask the banker which to use before proposing the batch.`,
+      )
+    }
+    // A date alone can be imported when the answer already matches the returned copy.
+    if (
+      (field === "question" || field === "answer") &&
+      edit.value !== w.get(field, row) &&
+      (imported.has(w.at("answer", row)) || imported.has(date))
+    )
+      throw new Error(
+        `${sheet.name}!${edit.cell} would change the ${field} used to match the returned reply. Ask the banker which to keep before proposing the batch.`,
+      )
     const place = isHidden(sheet, row) ? `hidden row ${row}` : undefined
     add(edit.cell, edit.value, place)
-    const date = w.at("date", row)
     const own = edits.some((other) => other.cell === date)
     if (field === "answer" && !edit.value && w.get(field, row) && w.get("date", row) && !own)
       notes.push(`${edit.cell} is cleared, but its date in ${date} stays`)
@@ -652,7 +672,7 @@ export function prepare(
   const written = changes.filter(({ cell }) => split(cell).col === w.columns.question && split(cell).row > header)
   // Include prepared numbers that first gain a question in this proposal.
   const twice = repeated(working, appended)
-  if (twice) notes.push(capital(twice))
+  if (twice && (!replies || appended.length)) notes.push(capital(twice))
   for (const { cell, value } of written) asked.set(split(cell).row, String(value))
   for (const change of written.filter(({ value }) => value !== "")) {
     const { row } = split(change.cell)

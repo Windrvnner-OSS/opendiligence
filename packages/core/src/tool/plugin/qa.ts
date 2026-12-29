@@ -411,9 +411,6 @@ export const Plugin = {
         picked = { ...picked, ...(yield* ask(call, batch.questions)) }
         batch = yield* validate(() => Replies.prepare(logs, picked))
       }
-      // Without changes there is no approval prompt that shows what was left out.
-      if (!batch.changes.length)
-        yield* ask(call, [{ key: "left", text: Replies.list(batch.notes), options: [{ value: "ok", label: "OK" }] }])
       return batch
     })
     yield* ctx.tool
@@ -567,16 +564,16 @@ export const Plugin = {
           options: { codemode: false },
           input: Schema.Struct({ inspection: Schema.NonEmptyString, ...Workbook.Proposal.fields }),
           description:
-            "Prepare a private batch without saving. For a returned copy supply only inspection. The app matches every reply itself, asks the banker about the unclear ones and lists those it doesn't copy. For direct requests use edits at exact A1 cells or append questions. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change a filled question, answer, date or status only if the banker asks for it. An empty value clears the cell. The approval shows the old and the new value. A corrected or cleared answer keeps its date unless you change that too. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Use existing columns only. If a heading is missing, omit that field or ask the banker to check the mapping in Project Settings. Never add columns, move totals or rewrite formulas. If blocked, explain where to make room. Tell the banker what the notes and sources in the result say.",
+            "Prepare one private batch for the whole request without saving. Combine edits at exact A1 cells and append questions in the same call. Using an inspection with returned imports replies too. For comparison only, inspect again without returned before proposing edits. The app matches the replies itself, asks about unclear ones and lists those it skips. Do not retype imported replies. Ask the banker to resolve conflicts and explain any necessary split before saving. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change a filled question, answer, date or status only if the banker asks for it. An empty value clears the cell. The approval shows the old and the new value. A corrected or cleared answer keeps its date unless you change that too. New questions and direct answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Use existing columns only. If a heading is missing, omit that field or ask the banker to check the mapping in Project Settings. Never add columns, move totals or rewrite formulas. If blocked, explain where to make room. Tell the banker what the notes and sources in the result say.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
               if (state?.kind !== "inspected" || state.inspection !== input.inspection) return yield* failure(stale)
               const { pins, logs } = state
               const { scope, banker } = yield* active(call, state.scope, undefined, names(pins))
-              if (logs.returned && (logs.create || Object.keys(input).length > 1))
+              if (logs.returned && logs.create)
                 return yield* failure(
-                  "Replies are saved on their own. Supply only inspection, and propose anything else in another batch.",
+                  "A new log has no questions to match with replies. Explain that the questions must be saved first, then inspect with returned to import replies.",
                 )
               for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
               const replies = logs.returned && (yield* match(call, { ...logs, returned: logs.returned }))
@@ -584,10 +581,15 @@ export const Plugin = {
               const bytes = yield* attempt(() => WorkbookFiles.verifyInputs(scope, pins))
               const today = DateTime.formatIsoDate(DateTime.setZone(yield* DateTime.now, DateTime.zoneMakeLocal()))
               const batch = yield* validate(() => ({
-                ...(replies ?? Workbook.prepare(logs, input, today)),
+                ...Workbook.prepare(logs, input, today, replies),
                 sheet: logs.working.sheet.name,
               }))
               if (!batch.changes.length) {
+                // With no save prompt, show the banker what was left out here.
+                if (replies)
+                  yield* ask(call, [
+                    { key: "left", text: Replies.list(batch.notes), options: [{ value: "ok", label: "OK" }] },
+                  ])
                 if (pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
                 yield* active(call, scope, banker)
                 return response({ changes: [], notes: batch.notes })
