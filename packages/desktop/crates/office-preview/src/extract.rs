@@ -472,6 +472,10 @@ impl Text {
                     }
                 }
                 CommentsOmitted if self.comments.is_some() => {}
+                // The diagnostic names only the sheet. Its object records have the actual anchors.
+                ObjectPlaceholder if content.sheets.iter().any(|sheet| {
+                    Some(&sheet.anchor) == diagnostic.anchor.as_ref() && !sheet.objects.is_empty()
+                }) => {}
                 code => {
                     let message = match code {
                         CalculationFailure | FormulaResultMissing => "Some formula results could not be read",
@@ -510,6 +514,13 @@ impl Text {
                 XlsxAnchor::Sheet { sheet } => (sheet.index, sheet.name),
                 _ => continue,
             };
+            for object in sheet.objects {
+                let place = match object.anchor {
+                    Some(XlsxAnchor::Cell { a1, .. } | XlsxAnchor::Range { a1, .. }) => format!("{name}!{a1}"),
+                    _ => name.clone(),
+                };
+                self.omit("Drawing objects not read (anchors in the original)", place);
+            }
             let label = |at: (u32, u32)| {
                 let within = |spans: &[[u32; 2]], at| spans.iter().any(|&[first, last]| (first..=last).contains(&at));
                 let hidden_row = if within(&hidden_rows, at.0) { "[Hidden row] " } else { "" };
@@ -616,7 +627,9 @@ impl Text {
             let mut cells: Vec<Vec<Line>> = Vec::new();
             for cell in &row.cells {
                 let mut content = Vec::new();
-                self.blocks(&cell.blocks, prefix, count, &mut content);
+                // A short row shows only its first paragraph number, even for later cells.
+                let location = format!("{prefix}{place}, column {}, ", cell.column + 1);
+                self.blocks(&cell.blocks, &location, count, &mut content);
                 cells.push(content);
             }
             let size: usize = cells.iter().flatten().map(|line| line.text.len()).sum();

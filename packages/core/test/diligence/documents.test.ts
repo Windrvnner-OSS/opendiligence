@@ -684,7 +684,7 @@ it.live("replaces saved text from earlier reader revisions", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
     expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
-    for (const version of [17, 18, 19, 20, 21]) {
+    for (const version of [17, 18, 19, 20, 21, 22]) {
       const db = new Database(savedFile(data))
       db.run("UPDATE document_text SET stamp = ? || substr(stamp, instr(stamp, ':'))", [version])
       db.close()
@@ -1294,7 +1294,7 @@ office("reads clause numbers, fields, table rows and text boxes of a Word docume
           clause(1, `${run("Clause ")}${field("REF a", "1.1")}${run(" survives. See ")}${field("REF b")}${run(".")}`),
           table(
             row(true, cell("Tranche"), cell("Amount"), cell("Margin")),
-            row(false, cell("Term A"), cell(""), cell("4.5%") + cell("5% from 2027")),
+            row(false, cell("Term A"), cell(""), cell("4.5%") + paragraph(run("5% from 2027 ") + field("REF margin"))),
           ),
           paragraph(`${run("Signed")}${box("Subject to board approval")}`),
           table(row(false, clause(0, run("Indemnity")), cell(long), cell(""))),
@@ -1311,14 +1311,14 @@ office("reads clause numbers, fields, table rows and text boxes of a Word docume
       ["Paragraph 2", "1.1 Either party may terminate on notice."],
       ["Paragraph 3", "1.2 Clause 1.1 survives. See [field without saved text] ."],
       ["Paragraph 4 (table 1, row 1, header)", "Tranche | Amount | Margin"],
-      ["Paragraph 7 (table 1, row 2)", "Term A | | 4.5% / 5% from 2027"],
+      ["Paragraph 7 (table 1, row 2)", "Term A | | 4.5% / 5% from 2027 [field without saved text]"],
       ["Paragraph 11", "Signed [text box: Subject to board approval]"],
       // Whole clauses in a table keep a line each.
       ["Paragraph 12 (table 2, row 1, column 1)", "2. Indemnity"],
       ["Paragraph 13 (table 2, row 1, column 2)", long],
     ])
     expect(doc.notice).toBe(
-      "Partial review of contract.docx: Cross-references or other fields without saved text: Paragraph 3",
+      "Partial review of contract.docx: Cross-references or other fields without saved text: Paragraph 3, table 1, row 2, column 3, Paragraph 10",
     )
   }),
 )
@@ -1656,6 +1656,28 @@ office("distinguishes masked zeros from an empty formula in both number modes", 
       expect(shown(doc, "Model!D1")).toBe('[empty] [formula =IF(1=1,"","x"); verify result]')
       expect(shown(doc, "Model!E1")).toBe("42")
     }
+  }),
+)
+
+office("locates an omitted Excel drawing by its anchor even outside the used cells", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractFile(
+      "forecast.xlsx",
+      workbook(
+        [["Plan", '<row r="1"><c r="A1"><v>42</v></c></row>']],
+        "",
+        "",
+        [],
+        [
+          ["xl/worksheets/_rels/sheet1.xml.rels", links([["drawing", "../drawings/drawing1.xml"]])],
+          [
+            "xl/drawings/drawing1.xml",
+            '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1000000" cy="1000000"/><xdr:sp/><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>',
+          ],
+        ],
+      ),
+    )
+    expect(doc.notice).toContain("Drawing objects not read (anchors in the original): Plan!D6")
   }),
 )
 
