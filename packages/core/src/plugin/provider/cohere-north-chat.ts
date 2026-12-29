@@ -11,6 +11,8 @@ import {
 } from "@opencode/ai/effect"
 import { Effect, Option, Schedule, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import { NorthFiles } from "../../diligence/north-files.js"
+import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
 import { ModelRetry } from "../../model-retry.js"
 import { send } from "./cohere-north-auth.js"
@@ -120,6 +122,7 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
   if (notice) system.push(notice)
   if (system.length) messages.push({ role: "system", content: system.join("\n\n") })
   const sent = new Set<string>()
+  const reads = new Map<string, { content: string | object[] }>()
   for (const message of request.messages) {
     if (message.role === "tool") {
       for (const part of message.content) {
@@ -139,7 +142,9 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
             : typeof result.value === "string"
               ? result.value
               : JSON.stringify(result.value)
-        messages.push({ role: "tool", tool_call_id: part.id, content })
+        const entry = { role: "tool", tool_call_id: part.id, content }
+        if (part.name === "read") reads.set(part.id, entry)
+        messages.push(entry)
       }
       continue
     }
@@ -180,7 +185,7 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
       content: content.length === 1 && content[0].type === "text" ? content[0].text : content,
     })
   }
-  return { messages, sent }
+  return { messages, sent, reads }
 })
 
 const chat = Effect.fn("North.chat")(function* (
@@ -225,6 +230,27 @@ const chat = Effect.fn("North.chat")(function* (
             .filter(Boolean)
             .join(" ")
   const input = yield* history(request, file?.media, notice && notice + " Explain any material gaps.")
+  const selection = file || choice?.type === "none" ? undefined : yield* NorthFiles.Current
+  const documents = selection && (yield* NorthFiles.prepare(baseURL, context.apiKey, selection))
+  if (selection && documents) {
+    for (const [call, path] of selection.reads) {
+      const entry = input.reads.get(call)
+      if (!entry || typeof entry.content !== "string") continue
+      const warning = documents.notes.get(path)
+      if (warning === Diligence.removed) entry.content = warning
+      else if (warning)
+        entry.content = `[Original unavailable: ${warning} Use only available local results and explain material gaps.]\n${entry.content}`
+      else {
+        // The random upload name cannot identify the source. Keep the local citation labels and a short sample.
+        const source = `[My Files ID ${documents.attached.get(path)}. Cite the local file and location. Verify coverage.]`
+        const sample =
+          missing.includes("my_drive") || entry.content.length <= 4096
+            ? entry.content
+            : entry.content.slice(0, 4096) + "\n[Local excerpt shortened. Use My Files or read a specific range.]"
+        entry.content = source + "\n" + sample
+      }
+    }
+  }
   // Every request stands alone: no conversation reference and no stateless flag.
   const body = {
     stream: false,
@@ -232,7 +258,7 @@ const chat = Effect.fn("North.chat")(function* (
     model: request.model.id,
     messages: input.messages,
     // Omission inherits all tools from the default agent, including on a file request.
-    file_ids: file ? [file.id] : undefined,
+    file_ids: file ? [file.id] : documents?.ids.length ? documents.ids : undefined,
     tools,
     tool_choice: required ? "REQUIRED" : undefined,
     max_tokens: request.maxTokens,
@@ -441,8 +467,6 @@ const chat = Effect.fn("North.chat")(function* (
   return events
 })
 
-const Uploaded = Schema.Struct({ id, status: Schema.String, status_details: optionalText })
-
 // The page reader uses a temporary upload for its PDF excerpt.
 const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   request: LLMRequest,
@@ -455,7 +479,7 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   const call = (request: HttpClientRequest.HttpClientRequest, operation: string) =>
     send(baseURL, HttpClientRequest.bearerToken(request, context.apiKey!), {
       operation,
-      schema: Uploaded,
+      schema: NorthFiles.Uploaded,
       invalid: `Invalid North ${operation} reply.`,
     }).pipe(Effect.mapError((error) => failed(error.message)))
   const form = new FormData()
@@ -465,7 +489,7 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
     new Blob([Buffer.from(inline.base64, "base64")], { type: inline.mediaType }),
     `opendiligence-${crypto.randomUUID()}.pdf`,
   )
-  const path = (file: typeof Uploaded.Type) => `${baseURL}/v1/files/${encodeURIComponent(file.id)}`
+  const path = (file: typeof NorthFiles.Uploaded.Type) => `${baseURL}/v1/files/${encodeURIComponent(file.id)}`
   // Stopping the chat also stops an upload that is under way.
   const uploaded = yield* Effect.acquireRelease(
     call(HttpClientRequest.post(`${baseURL}/v1/files`).pipe(HttpClientRequest.bodyFormData(form)), "file upload"),
@@ -480,7 +504,7 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
       ),
     { interruptible: true },
   )
-  const settled = (file: typeof Uploaded.Type) => file.status === "processed" || file.status === "error"
+  const settled = (file: typeof NorthFiles.Uploaded.Type) => file.status === "processed" || file.status === "error"
   const file = settled(uploaded)
     ? uploaded
     : yield* call(HttpClientRequest.get(path(uploaded)), "file check").pipe(

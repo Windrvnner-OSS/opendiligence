@@ -1,0 +1,237 @@
+import { AI, ai, Message } from "@opencode/ai/effect"
+import { model } from "@opencode/core/plugin/provider/cohere-north-chat"
+import { expect } from "bun:test"
+import path from "node:path"
+import { Effect } from "effect"
+import { FetchHttpClient } from "effect/http"
+import { NorthFiles } from "@opencode/core/diligence/north-files"
+import { Diligence } from "@opencode/core/diligence/scope"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { KV } from "@opencode/core/kv"
+import { pdfOf } from "../fixture/pdf"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { testEffect } from "../lib/effect"
+
+const it = testEffect(AppNodeBuilder.build(KV.node))
+const base = "https://north.example/api"
+
+const fixture = Effect.gen(function* () {
+  const kv = yield* KV.Service
+  const tmp = yield* tmpdirScoped()
+  const account = crypto.randomUUID()
+  const root = tmp.path
+  const atlas = {
+    projectId: "Atlas",
+    root,
+    files: ["memo.docx", "scan.pdf", "data.csv"],
+    folders: [],
+    logs: [],
+    revision: "1",
+  }
+  const state = {
+    granted: true,
+    status: "processed",
+    error: 0,
+    quota: Infinity,
+    reject: "",
+    revoke: false,
+  }
+  const copies = new Map<string, File>()
+  const removed: string[] = []
+  const uploaded: File[] = []
+  const checks: string[] = []
+  const chats: unknown[] = []
+  const fetchFile = Object.assign(
+    async (url: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(String(url), init)
+      if (request.url === base + "/v1/chat") {
+        chats.push(await request.json())
+        return Response.json({ conversation_id: "reply", finish_reason: "COMPLETE", messages: [{ content: "done" }] })
+      }
+      if (request.method === "POST") {
+        if (state.reject || copies.size >= state.quota)
+          return Response.json(
+            { error_code: state.reject || "FILE_COUNT_LIMIT_EXCEEDED" },
+            { status: state.reject === "RATE_LIMIT" ? 429 : state.reject === "OUTAGE" ? 503 : 400 },
+          )
+        const file = (await request.formData()).get("file")
+        if (!(file instanceof File)) throw new Error("No file")
+        uploaded.push(file)
+        const id = "upload-" + uploaded.length
+        copies.set(id, file)
+        if (state.revoke) state.granted = false
+        return Response.json({ id, status: state.status })
+      }
+      const id = request.url.split("/").at(-1)!
+      if (!copies.has(id)) return new Response(null, { status: 404 })
+      if (request.method === "DELETE") {
+        removed.push(id)
+        return Response.json({ id, deleted: copies.delete(id) })
+      }
+      checks.push(id)
+      if (state.error) return new Response(null, { status: state.error })
+      return Response.json({ id, status: state.status })
+    },
+    { preconnect: fetch.preconnect },
+  )
+  const write = (file: string, bytes: string | Uint8Array) =>
+    Effect.promise(() => Bun.write(path.join(root, file), bytes))
+  const read = (file: string, options: { account?: string; base?: string; token?: string; project?: string } = {}) =>
+    NorthFiles.prepare(options.base ?? base, options.token ?? "synthetic", {
+      kv,
+      account: options.account ?? account,
+      scope: Effect.sync(() => ({
+        ...atlas,
+        projectId: options.project ?? atlas.projectId,
+        files: state.granted || options.project === "Beacon" ? atlas.files : [],
+      })),
+      reads: new Map([["read", file]]),
+    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, fetchFile))
+  const chat = (file: string, result: string) =>
+    ai
+      .generate({
+        model: model("command-r-plus", { baseURL: base, apiKey: "synthetic" }),
+        native: { northTools: [{ name: "my_drive" }] },
+        messages: [
+          Message.user("Review this file"),
+          Message.assistant({ type: "tool-call", id: "read", name: "read", input: { path: file } }),
+          Message.tool({ id: "read", name: "read", result }),
+        ],
+      })
+      .pipe(
+        Effect.provide(AI.layer),
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, fetchFile),
+        Effect.provideService(NorthFiles.Current, {
+          kv,
+          account,
+          scope: Effect.succeed(atlas),
+          reads: new Map([["read", file]]),
+        }),
+      )
+  return { read, write, state, copies, removed, uploaded, checks, chat, chats }
+})
+
+it.live("North uploads complete PDF and DOCX bytes once across concurrent reads, projects and renewed tokens", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    const pdf = pdfOf(13)
+    const docx = yield* Effect.promise(() => Bun.file(new URL("../fixtures/office/memo.docx", import.meta.url)).bytes())
+    yield* north.write("scan.pdf", pdf)
+    yield* north.write("memo.docx", docx)
+    const reads = yield* Effect.all(
+      Array.from({ length: 10 }, (_, i) =>
+        north.read("scan.pdf", {
+          token: i % 2 ? "renewed" : "first",
+          project: i % 2 ? "Beacon" : "Atlas",
+        }),
+      ),
+      { concurrency: "unbounded" },
+    )
+    expect(reads.map((r) => r.ids)).toEqual(Array(10).fill(["upload-1"]))
+    expect((yield* north.read("memo.docx")).ids).toEqual(["upload-2"])
+    expect(north.uploaded).toHaveLength(2)
+    for (const [index, bytes] of [pdf, docx].entries()) {
+      const file = north.uploaded[index]!
+      expect(file.name).toEndWith(index ? ".docx" : ".pdf")
+      expect(Buffer.from(yield* Effect.promise(() => file.arrayBuffer()))).toEqual(Buffer.from(bytes))
+    }
+    expect((yield* north.read("scan.pdf", { account: "other" })).ids).toEqual(["upload-3"])
+    expect((yield* north.read("scan.pdf", { base: "https://another.example/api" })).ids).toEqual(["upload-4"])
+    yield* north.write("scan.pdf", pdfOf(14))
+    expect((yield* north.read("scan.pdf")).ids).toEqual(["upload-5"])
+    north.copies.delete("upload-5")
+    expect((yield* north.read("scan.pdf")).ids).toEqual(["upload-6"])
+    expect(north.removed).toEqual([])
+  }),
+)
+
+it.live("North retains pending IDs and uses local results on unavailable indexing and transient failures", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    yield* north.write("scan.pdf", pdfOf(12))
+    north.state.status = "uploaded"
+    expect((yield* north.read("scan.pdf")).notes.get("scan.pdf")).toContain("still processing")
+    expect((yield* north.read("scan.pdf")).ids).toEqual([])
+    north.state.status = "error"
+    expect((yield* north.read("scan.pdf")).notes.get("scan.pdf")).toContain("Check My Files")
+    north.state.status = "processed"
+    for (const status of [403, 429, 503]) {
+      north.state.error = status
+      expect((yield* north.read("scan.pdf")).notes.get("scan.pdf")).toContain(`HTTP ${status}`)
+    }
+    north.state.error = 0
+    expect((yield* north.read("scan.pdf")).ids).toEqual(["upload-1"])
+    expect(north.uploaded).toHaveLength(1)
+    expect(north.removed).toEqual([])
+  }),
+)
+
+it.live("North withholds a file revoked during processing, retains the upload for another project", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    yield* north.write("scan.pdf", pdfOf(12))
+    north.state.revoke = true
+    expect((yield* north.read("scan.pdf")).ids).toEqual([])
+    expect((yield* north.read("scan.pdf")).notes.get("scan.pdf")).toBe(Diligence.removed)
+    expect(north.checks).toEqual([])
+    expect((yield* north.read("scan.pdf", { project: "Beacon" })).ids).toEqual(["upload-1"])
+    expect(north.uploaded).toHaveLength(1)
+    expect(north.removed).toEqual([])
+  }),
+)
+
+for (const limit of [100, 3]) {
+  it.live(`North evicts only its least recently used upload at ${limit} files`, () =>
+    Effect.gen(function* () {
+      const north = yield* fixture
+      north.state.quota = limit === 100 ? Infinity : limit
+      const read = Effect.fnUntraced(function* (n: number) {
+        yield* north.write("data.csv", `value\n${n}`)
+        return (yield* north.read("data.csv")).ids
+      })
+      for (let i = 1; i <= limit; i++) expect(yield* read(i)).toEqual(["upload-" + i])
+      expect(yield* read(1)).toEqual(["upload-1"])
+      for (const code of ["FILE_SIZE_LIMIT_EXCEEDED", "RATE_LIMIT", "OUTAGE"]) {
+        north.state.reject = code
+        expect(yield* read(limit + 1)).toEqual([])
+        expect(north.removed).toEqual([])
+        north.state.reject = ""
+      }
+      expect(yield* read(limit + 1)).toEqual(["upload-" + (limit + 1)])
+      expect(north.removed).toEqual(["upload-2"])
+      expect(north.copies.size).toBe(limit)
+    }),
+  )
+}
+
+it.live(
+  "North ordinary chat names the original with local citation labels and keeps local results if indexing fails",
+  () =>
+    Effect.gen(function* () {
+      const north = yield* fixture
+      const docx = yield* Effect.promise(() =>
+        Bun.file(new URL("../fixtures/office/memo.docx", import.meta.url)).bytes(),
+      )
+      yield* north.write("memo.docx", docx)
+      const result =
+        "Tracked changes unresolved.\nRead file memo.docx\n1: Paragraph 1: " + "Detail ".repeat(1000) + "Last clause"
+      yield* north.chat("memo.docx", result)
+      expect(north.chats[0]).toMatchObject({
+        file_ids: ["upload-1"],
+        tools: [{ type: "north_tool", north_tool: { name: "my_drive" } }],
+      })
+      const body = JSON.stringify(north.chats[0])
+      expect(body).toContain("My Files ID upload-1")
+      expect(body).toContain("Paragraph 1")
+      expect(body).toContain("Tracked changes unresolved")
+      expect(body).not.toContain("Last clause")
+      north.state.status = "error"
+      yield* north.chat("memo.docx", result)
+      expect(north.chats[1]).not.toHaveProperty("file_ids")
+      expect(JSON.stringify(north.chats[1])).toContain("Last clause")
+      expect(JSON.stringify(north.chats[1])).toContain("Check My Files")
+      expect(north.chats).toHaveLength(2)
+      expect(north.uploaded).toHaveLength(1)
+    }),
+)

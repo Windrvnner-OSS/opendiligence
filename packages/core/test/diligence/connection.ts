@@ -309,7 +309,8 @@ const it = testEffect(
           if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
             const file = req.method === "POST" && (await req.clone().formData()).get("file")
             uploads.push(file instanceof Blob ? (await file.text()).slice(0, 5) : req.method)
-            return Response.json({ id: "file-1", status: "processed" })
+            const id = file instanceof Blob ? "file-" + files.push(file) : req.url.split("/").at(-1)
+            return Response.json({ id, status: "processed" })
           }
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
@@ -1448,7 +1449,8 @@ it.live("sidecar connection: " + scenario, () =>
         expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
         expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
 
-        // The chat can't carry a scan. Its read uploads it, asks for the text and deletes it again.
+        // A deliberate page range is a temporary scan. Never reuse it as the complete document.
+        const beforeScan = uploads.length
         yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), pdfOf(1)))
         yield* projects.update({
           projectID: atlas.id,
@@ -1460,7 +1462,20 @@ it.live("sidecar connection: " + scenario, () =>
             role: "tool",
             content: expect.stringMatching(/1: Page 1: \[Read from the page's image by AI] Signed by Ada$/),
           })
-        expect(uploads).toEqual(["%PDF-", "file-1", "DELETE"])
+        expect(uploads.slice(beforeScan)).toEqual(["%PDF-", "file-" + files.length, "DELETE"])
+        const full = pdfOf(13)
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), full))
+        const beforeFull = files.length
+        const second = yield* sessions.create({ location, model, title: "Full scan" })
+        for (const id of [scan.id, second.id]) {
+          const result = yield* ask(id, "Read complete PDF")
+          expect(result.made).toHaveLength(2)
+          expect(result.turn).not.toHaveProperty("file_ids")
+          expect(result.made[1]?.file_ids).toEqual(["file-" + (beforeFull + 1)])
+          expect(result.last.at(-1)?.content).toContain("No readable text")
+        }
+        expect(files.length).toBe(beforeFull + 1)
+        expect(Buffer.from(yield* Effect.promise(() => files[beforeFull]!.arrayBuffer()))).toEqual(full)
         held.release()
         expect((yield* Fiber.await(generation))._tag).toBe("Success")
       }
@@ -1486,12 +1501,18 @@ it.live("sidecar connection: " + scenario, () =>
         expect(body.tools.filter((t) => t.type !== "function")).toEqual(
           body.tools.length ? [...defaults, ...extras, ...online] : [],
         )
-        for (const key of ["agent", "file_ids"]) expect(body).not.toHaveProperty(key)
+        expect(body).not.toHaveProperty("agent")
+        if (body.file_ids) expect(body.messages.at(-1)?.role).toBe("tool")
       }
       const lookup = ["/v1/conversations/default-chat", "/v1/agents/default-agent"]
-      const routes = ["/v1/users/me", "/v2/models", "/v1/chat", "/v1/files", "/v1/files/file-1", ...lookup].map(
-        (path) => base + path,
-      )
+      const routes = [
+        "/v1/users/me",
+        "/v2/models",
+        "/v1/chat",
+        "/v1/files",
+        ...files.map((_, i) => "/v1/files/file-" + (i + 1)),
+        ...lookup,
+      ].map((path) => base + path)
       expect(sent.every((r) => routes.includes(r.url))).toBe(true)
       return
     }
@@ -2875,6 +2896,7 @@ function checkDiligence(request: NorthRequest, agent: string) {
 const turns: NorthRequest[] = []
 // What happened to an uploaded file, in order: how it starts, its ID when a question names it, and other calls on it.
 const uploads: string[] = []
+const files: Blob[] = []
 const lookups: unknown[] = []
 const defaults = [
   { type: "north_tool", north_tool: { name: "my_drive", options: { limit: 2 } } },
@@ -2918,9 +2940,9 @@ function window(turn: NorthRequest) {
 // request, and can answer only from the messages in the request it is given.
 async function chat(req: Request, init?: BunFetchRequestInit) {
   const body: NorthRequest = JSON.parse(await req.text())
-  if (body.file_ids) {
+  const start = body.file_ids && /<<<\w+ Page/.exec(JSON.stringify(body.messages))?.[0]
+  if (body.file_ids && start) {
     uploads.push(...body.file_ids)
-    const start = /<<<\w+ Page/.exec(JSON.stringify(body.messages))?.[0]
     if (JSON.stringify(body.tools) !== JSON.stringify(defaults)) violations.push("Unexpected scan tools")
     const content = `${start} 1>>>\nSigned by Ada`
     return Response.json({ conversation_id: "file", finish_reason: "COMPLETE", messages: [{ content }] })
@@ -3061,7 +3083,7 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       },
       "TOOL_CALL",
     )
-  if (["Read again", "Reuse call", "Read arrival", "Read scan"].includes(text))
+  if (["Read again", "Reuse call", "Read arrival", "Read scan", "Read complete PDF"].includes(text))
     return reply(
       {
         tool_calls: [
@@ -3072,7 +3094,13 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
             function: {
               name: "read",
               arguments: JSON.stringify({
-                path: text === "Read scan" ? "scan.pdf" : text === "Read arrival" ? "Fees/new.txt" : "a.txt",
+                ...(text === "Read scan" && { pages: "1" }),
+                path:
+                  text === "Read scan" || text === "Read complete PDF"
+                    ? "scan.pdf"
+                    : text === "Read arrival"
+                      ? "Fees/new.txt"
+                      : "a.txt",
               }),
             },
           },
