@@ -67,7 +67,7 @@ export const discover = Effect.fn("North.discover")(
   },
   Effect.timeoutOrElse({
     duration: "20 seconds",
-    orElse: () => Effect.fail(new Error("North model discovery timed out.")),
+    orElse: () => Effect.fail(Object.assign(new Error("North model discovery timed out."), { transient: true })),
   }),
 )
 

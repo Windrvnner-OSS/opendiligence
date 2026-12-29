@@ -1,3 +1,4 @@
+import { SharedCache } from "../../shared-cache.js"
 import { Installation } from "../../diligence/installation.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -7,7 +8,8 @@ const User = Schema.Struct({ id: Schema.NonEmptyString.check(Schema.isTrimmed())
 
 function connectionError(operation: string, status: number) {
   const message = `North ${operation} failed (HTTP ${status}).`
-  const error = (text: string) => Object.assign(new Error(text), { status })
+  const error = (text: string) =>
+    Object.assign(new Error(text), { status, transient: SharedCache.transientStatus(status) })
   if (status === 401) return error(`${message} Check your credentials or renew your token.`)
   if (status === 403) return error(`${message} Your account lacks permission for this operation.`)
   if (status === 404) return error(`${message} Check the deployment URL and prefix.`)
@@ -27,7 +29,12 @@ export const send = Effect.fnUntraced(
         // The client for model requests fails on an error status instead of returning it.
         error.response
           ? connectionError(reply.operation, error.response.status)
-          : Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
+          : Object.assign(
+              Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
+              {
+                transient: error.reason._tag === "TransportError",
+              },
+            ),
       ),
     )
     if (response.status !== 200) return yield* Effect.fail(connectionError(reply.operation, response.status))

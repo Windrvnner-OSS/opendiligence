@@ -34,8 +34,12 @@ test.each(["committed", "uncommitted", "tampered", "invalid", "save-interrupted"
               writeFileSync(stage, scenario === "tampered" ? original : text)
 
             const failure = new Error("Credential store lost its response")
+            let locked = false
             const actual = await Installation.protect(file, {
-              read: async () => receipt,
+              read: async () => {
+                if (locked) throw new Error("The credential store is locked")
+                return receipt
+              },
               save: async (value) => {
                 assert.equal(scenario, "save-interrupted", "Recovery must never change the receipt")
                 receipt = value
@@ -47,6 +51,14 @@ test.each(["committed", "uncommitted", "tampered", "invalid", "save-interrupted"
             assert.deepEqual(await Installation.verified(), expected)
             assert.equal(readFileSync(file, "utf8"), scenario === "committed" ? text : original)
             assert.equal(existsSync(stage), scenario === "uncommitted" || rejected)
+
+            if (scenario === "committed") {
+              locked = true
+              assert.equal(await Installation.verified(), undefined)
+              await assert.rejects(Installation.reinstall(next.id), { message: Installation.restore })
+              locked = false
+              assert.deepEqual(await Installation.verified(), next)
+            }
 
             if (scenario === "save-interrupted") {
               await assert.rejects(Installation.reinstall(prior.id), failure)

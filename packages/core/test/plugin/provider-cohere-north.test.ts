@@ -1,7 +1,8 @@
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelRetry } from "@opencode/core/model-retry"
 import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
-import { advance } from "../lib/clock"
+import { TestClock } from "effect/testing"
+import { advance, drain } from "../lib/clock"
 import { it, testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { PluginTestLayer } from "./fixture"
@@ -321,6 +322,39 @@ it.effect("cancelling a North request interrupts the in-flight HTTP call, also a
     }
   }),
 )
+
+for (const status of [503, 502, 401, 403]) {
+  testEffect(PluginTestLayer).effect(`North retries only a transient cold discovery failure (${status})`, () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const models = yield* Model.Service
+      const plugin = yield* Plugin.Service
+      const baseURL = "https://north.example/api"
+      yield* credentials.create({
+        integrationID: Integration.ID.make("cohere-north"),
+        value: Credential.Key.make({ type: "key", key: "synthetic", metadata: { baseURL } }),
+      })
+      const log = recording(
+        new Response(null, { status }),
+        status === 502 ? new Error("still offline") : Response.json({ data: [listed] }),
+      )
+      yield* CohereNorthPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(Effect.provide(log.http))
+      yield* advance(() => log.sent.length > 0)
+      yield* drain
+      const requests = () => log.sent.map((request) => [request.method, request.url])
+      const list = ["GET", baseURL + "/v2/models"]
+      expect(requests()).toEqual([list])
+      expect(yield* models.available()).toEqual([])
+      yield* TestClock.adjust("30 seconds")
+      yield* drain
+      expect(requests()).toEqual(status >= 500 ? [list, list] : [list])
+      expect((yield* models.available()).map((model) => String(model.id))).toEqual(status === 503 ? [listed.id] : [])
+      yield* TestClock.adjust("30 seconds")
+      yield* drain
+      expect(requests()).toHaveLength(status === 502 ? 3 : status === 503 ? 2 : 1)
+    }),
+  )
+}
 
 testEffect(PluginTestLayer).effect(
   "Connect's North key form publishes only models bound to the active credential",

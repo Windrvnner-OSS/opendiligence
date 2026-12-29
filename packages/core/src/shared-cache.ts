@@ -18,6 +18,8 @@ export interface Input<A, E> {
    * from when its load finishes.
    */
   readonly interval?: Duration.Input
+  /** How long to cache a failure when no good result was kept. Defaults to the normal interval. */
+  readonly failureInterval?: Duration.Input
   /** Skips the age check, but still joins a running load. */
   readonly force?: boolean
   /**
@@ -42,13 +44,15 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Sh
 /** A short, one-way stand-in for a secret in a cache key, so a secret changed in place loads again. */
 export const fingerprint = (secret: string) => Hash.sha256(secret).slice(0, 16)
 
+export const transientStatus = (status: number) => [408, 429, 500, 502, 503, 504].includes(status)
+
 /** Network errors, timeouts and HTTP 408, 429, 500, 502, 503 or 504, as Effect's `HttpClient.retryTransient` counts them. */
 export const transient = (error: unknown) =>
   Cause.isTimeoutError(error) ||
   (HttpClientError.isHttpClientError(error) &&
     (error.reason._tag === "TransportError" ||
       (error.reason._tag === "StatusCodeError" &&
-        [408, 429, 500, 502, 503, 504].includes(error.reason.response.status))))
+        transientStatus(error.reason.response.status))))
 
 interface Entry {
   last?: { readonly exit: Exit.Exit<unknown, unknown>; readonly time: number }
@@ -95,14 +99,15 @@ const layer = Layer.effect(
         login = Installation.loginSignal()
       }
       const now = yield* Clock.currentTimeMillis
-      const age = Duration.toMillis(input.interval ?? interval)
       for (const [key, item] of entries) if (!item.loading && now - item.read > item.unread) entries.delete(key)
       const entry = entries.get(input.key) ?? { read: now, unread }
       entries.set(input.key, entry)
       entry.read = now
+      const last = entry.last
+      const failed = last && Exit.isFailure(last.exit)
+      const age = Duration.toMillis((failed ? input.failureInterval : undefined) ?? input.interval ?? interval)
       // A caller refreshing less often than daily must never find its entry dropped between two of its refreshes.
       if (Number.isFinite(age)) entry.unread = Math.max(entry.unread, 2 * age)
-      const last = entry.last
       // The key decides the value's type, so a stored or joined result under the same key has this caller's types.
       if (!input.force && last && now - last.time < age) return yield* last.exit as Exit.Exit<A, E>
       // Yield first so `entry.loading` is set before a synchronous load can finish and clear it.

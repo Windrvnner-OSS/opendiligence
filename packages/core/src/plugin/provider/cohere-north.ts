@@ -1,7 +1,7 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Model } from "@opencode/schema/model"
 import { Hash } from "@opencode/util/hash"
-import { Effect, Option, Result, Schema } from "effect"
+import { Duration, Effect, Option, Result, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
@@ -17,6 +17,7 @@ export { model } from "./cohere-north-chat.js"
 
 const integrationID = Integration.ID.make(providerID)
 const name = "Cohere North"
+const retry = Duration.seconds(30)
 const Models = Schema.Array(Model.Info)
 const decodeModels = Schema.decodeUnknownOption(Models)
 const encodeModels = Schema.encodeEffect(Models)
@@ -113,6 +114,7 @@ export const CohereNorthPlugin = define({
           .get({
             key: northModelsKey(baseURL, connection.id, credential.key),
             ...options,
+            failureInterval: retry,
             load: discover(baseURL, credential.key).pipe(Effect.provideService(HttpClient.HttpClient, client)),
             keep: (error) => !ManualModels.unauthenticated(error),
           })
@@ -131,7 +133,8 @@ export const CohereNorthPlugin = define({
         const answer = known ? [...known] : Result.isSuccess(listed) ? listed.success : listed.failure
         const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
         if (answer instanceof Error && (!manual.length || ManualModels.unauthenticated(answer)))
-          return { connection, value: undefined }
+          // Only a cold, transient failure shortens the discovery timer. A failed refresh already kept its list.
+          return { connection, value: undefined, poll: "transient" in answer && answer.transient ? retry : undefined }
         const keys = Installation.desktop ? yield* ManualModels.northKeys(kv, answer, manual) : undefined
         const models =
           answer instanceof Error
