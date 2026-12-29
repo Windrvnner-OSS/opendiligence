@@ -1,0 +1,49 @@
+name: Stage pinned LibreOffice build inputs
+
+on:
+  push:
+    branches: [od013-pass5]
+    paths: [.github/workflows/od013-libreoffice-upload.yml]
+
+permissions: {}
+
+jobs:
+  upload:
+    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/od013-pass5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Download and verify the three pinned files
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch() {
+            local url="$1" file="$2" bytes="$3" sha="$4"
+            curl --proto '=https' --fail --show-error --silent --location --retry 3 --retry-all-errors --max-time 300 --max-filesize "$bytes" -o "$file" "$url"
+            test "$(stat -c %s "$file")" = "$bytes"
+            printf '%s  %s\n' "$sha" "$file" | sha256sum --check
+          }
+          fetch https://download.documentfoundation.org/libreoffice/stable/26.8.4/deb/x86_64/LibreOffice_26.8.4_Linux_x86-64_deb.tar.gz \
+            LibreOffice_26.8.4.1_Linux_x86-64_deb.tar.gz 222768289 85f94dd96f82406b84270e3818666ef3a906a5963105fcf4c8e7724d3e6bff75
+          fetch https://download.documentfoundation.org/libreoffice/stable/26.8.4/win/x86_64/LibreOffice_26.8.4_Win_x86-64.msi \
+            LibreOffice_26.8.4.1_Win_x86-64.msi 376360960 ee44cbdb322e78eb730ccc4f6a3363443f71918b8ac7970dd3297a44da4588db
+          fetch https://download.documentfoundation.org/libreoffice/stable/26.8.4/mac/aarch64/LibreOffice_26.8.4_MacOS_aarch64.dmg \
+            LibreOffice_26.8.4.1_MacOS_aarch64.dmg 301958954 1629464ee5531ffc20f22a9136ec0161931de99d79ca0013e5cab547117dcf5d
+      - name: Upload only to the verified dependency draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=Windrvnner-OSS/opendiligence
+          gh api "repos/$repo/releases/503103790" | jq -e '
+            .id == 503103790 and .draft and .prerelease and
+            .tag_name == "libreoffice-26.8.4.1" and
+            .target_commitish == "3a5a5ed897200fe942c206f13bcbf73e80985c55" and
+            .assets == []'
+          gh release upload libreoffice-26.8.4.1 -R "$repo" \
+            LibreOffice_26.8.4.1_Linux_x86-64_deb.tar.gz \
+            LibreOffice_26.8.4.1_Win_x86-64.msi \
+            LibreOffice_26.8.4.1_MacOS_aarch64.dmg
