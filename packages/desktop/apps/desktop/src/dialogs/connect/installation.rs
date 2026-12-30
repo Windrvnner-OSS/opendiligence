@@ -16,9 +16,10 @@ pub(super) fn connection(s: &App) -> Option<(&Integration, &InstallationState)> 
         return None;
     }
     let id = crate::dirs::installation_id()?;
-    let provider = s.integrations(None)?.first()?;
-    let installation = provider.installation.as_ref()?;
-    (installation.id == id).then_some((provider, &installation.state))
+    s.integrations(None)?.iter().find_map(|provider| {
+        let installation = provider.installation.as_ref()?;
+        (installation.id == id).then_some((provider.as_ref(), &installation.state))
+    })
 }
 
 pub(crate) fn applies(s: &App) -> bool {
