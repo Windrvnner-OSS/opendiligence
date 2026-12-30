@@ -256,9 +256,7 @@ const layer = Layer.effect(
         const hint =
           scope.files.length || scope.folders.length
             ? "Use read on . to list the selected files and folders."
-            : scope.attachments?.length
-              ? "No project files are selected. Use read with the paths of documents attached to this conversation."
-              : "No files are selected. Ask the user to attach a document or select files or folders in Project Settings."
+            : "Use read for documents attached to this chat. For other files, ask the user to attach them or select them in Project Settings."
         const instructions = agent.info.instructions
         const system = [
           SessionSystemPrompt.make(tools.definitions.map((tool) => tool.name)),

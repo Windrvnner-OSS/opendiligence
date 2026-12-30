@@ -171,12 +171,7 @@ export const Plugin = {
                 const target = attached
                   ? yield* access.resolve({ path: absolute, kind: "file" })
                   : yield* access.authorizeRead(absolute, context)
-                if (attached)
-                  yield* permission.assertNotDenied({
-                    action: "read",
-                    resources: [target.resource],
-                    ...Permission.invocation(context),
-                  })
+                if (attached) yield* FileAccess.checkRead(permission, target, Permission.invocation(context))
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 const removals = store?.removals(scope.projectId)

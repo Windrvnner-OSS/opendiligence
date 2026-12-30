@@ -940,6 +940,7 @@ it.live("sent documents allow only this chat to read and model those files", () 
     const text = file("Cash flow.txt")
     const neighbor = file("Other.txt")
     const pdf = file("Terms.pdf")
+    const model = file("Forecast.xlsx")
     const fixture = (name: string) => path.join(import.meta.dir, "../fixtures", name)
     yield* Effect.promise(async () => {
       await fs.writeFile(text, "Cash 125")
@@ -980,14 +981,27 @@ it.live("sent documents allow only this chat to read and model those files", () 
     yield* sessions.cancelInbox({ sessionID, inboxID: removed.id })
     yield* send(text, pdf, file("denied.txt"))
     expect(yield* denied(text)).toBe(true)
+    const first = yield* context.select(sessionID)
+    expect((yield* readInitial(first.instructions)).text).toContain("Use read for documents attached to this chat")
     yield* inbox.promote(sessionID, "input")
-    expect(JSON.stringify((yield* read(text)).content)).toContain("Cash 125")
+    const initial = yield* first.tools.execute({
+      ...toolIdentity,
+      sessionID,
+      call: { type: "tool-call", name: "read", id: "read", input: { path: text } },
+    })
+    expect(JSON.stringify(initial.content)).toContain("Cash 125")
     expect(JSON.stringify((yield* call("read", { path: pdf, offset: 1 })).content).toLowerCase()).toContain("pineapple")
     const fork = yield* sessions.fork({ sessionID })
     const other = yield* sessions.create({ location })
     for (const id of [fork.id, other.id]) expect(yield* denied(text, id)).toBe(true)
     for (const name of [neighbor, downloads.path, file("denied.txt")]) expect(yield* denied(name)).toBe(true)
     expect((yield* send(downloads.path).pipe(Effect.result))._tag).toBe("Failure")
+    const external = (effect: "ask" | "deny") =>
+      sessions.setPermissions({ sessionID, permissions: [{ action: "external_directory", resource: "*", effect }] })
+    yield* external("deny")
+    expect(yield* denied(text)).toBe(true)
+    yield* external("ask")
+    expect(yield* denied(text)).toBe(false)
     expect((yield* context.select(sessionID)).tools.definitions.map((tool) => tool.name)).toEqual(
       [...withoutFiles, "financial_model"].toSorted(),
     )
@@ -1000,18 +1014,23 @@ it.live("sent documents allow only this chat to read and model those files", () 
     })
     yield* inbox.promote(sessionID, "input")
     expect(yield* denied(text)).toBe(true)
-    yield* sessions.prompt({
-      sessionID,
-      text: "Check again. Attached file: `" + neighbor + "`",
-      metadata: { documents: { sessionID, files: [neighbor] } },
-      resume: false,
-    })
+    const quote = (subject: string) =>
+      sessions.prompt({
+        sessionID,
+        text: "Check again. Attached file: `" + neighbor + "`",
+        metadata: {
+          comments: [{ type: "quote", text: "Cash", source: { icon: "file", subject } }],
+          documents: { sessionID, files: [neighbor] },
+        },
+        resume: false,
+      })
+    expect(yield* quote(neighbor).pipe(Effect.isFailure)).toBe(true)
+    yield* quote(text)
     yield* inbox.promote(sessionID, "input")
     expect(yield* denied(neighbor)).toBe(true)
     const computed = yield* call("calculator", { source: text, code: "return Number(input.split(' ')[1]) * 2" })
     expect(JSON.stringify(computed.content)).toContain("250")
     if (process.env.OPENDILIGENCE_OFFICE_ENGINE) {
-      const model = file("Forecast.xlsx")
       const bytes = yield* Effect.promise(() => Bun.file(fixture("xlsx/financial-model.xlsx")).bytes())
       yield* Effect.promise(async () => {
         await fs.writeFile(model, bytes)
@@ -1029,6 +1048,7 @@ it.live("sent documents allow only this chat to read and model those files", () 
           scenarios: [[{ cell: "Forecast!A1", value: 2000 }]],
         })
         expect(JSON.stringify(result.content)).toContain("4000")
+        yield* call("financial_model", { source: model, changes: [{ cell: "Forecast!A1", value: 2000 }] })
         expect(yield* Effect.promise(() => Bun.file(model).bytes())).toEqual(bytes)
       }
     }
@@ -1041,6 +1061,11 @@ it.live("sent documents allow only this chat to read and model those files", () 
     expect(JSON.stringify((yield* read(selected)).content)).toContain("Selected")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     expect(yield* denied(selected)).toBe(true)
+    if (process.env.OPENDILIGENCE_OFFICE_ENGINE && process.env.OPENDILIGENCE_CALC_DIR) {
+      const replay = yield* call("financial_model", { source: model, outputs: ["Forecast!A4"] })
+      const answer = replay.content[0]
+      expect(JSON.parse(answer?.type === "text" ? answer.text : "")).toMatchObject({ outputs: [{ value: 4000 }] })
+    }
     yield* Effect.promise(async () => {
       await fs.unlink(text)
       await fs.mkdir(text)

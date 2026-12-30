@@ -140,7 +140,9 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
         yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, ref.path), catch: denied })
       } else if (ref.type === "quote" && ref.source) {
         const file = ref.source.subject
-        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, file, "file"), catch: denied })
+        const shared = yield* Diligence.scopeFor(db, options.session.id, { file, reference: true })
+        if (!shared) return yield* denied()
+        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(shared, file, "file"), catch: denied })
       }
     }
     for (const file of input.files ?? []) {

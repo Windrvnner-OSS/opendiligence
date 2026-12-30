@@ -29,7 +29,7 @@ export const make = Effect.gen(function* () {
         input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))
       )
         return unavailable
-      const scope = yield* Diligence.scopeFor(db, sessionID, { file: input.file })
+      const scope = yield* Diligence.scopeFor(db, sessionID, { file: input.file, reference: true })
       if (!scope || (absolute && !scope.attachments?.includes(path.resolve(input.file)))) return unavailable
       const file = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, input.file, "file"))
       const access = yield* FileAccess.Service
@@ -41,12 +41,7 @@ export const make = Effect.gen(function* () {
       )
         return unavailable
       const permission = yield* Permission.Service
-      yield* permission.assertNotDenied({
-        sessionID,
-        agent: Agent.defaultID,
-        action: "read",
-        resources: [target.resource],
-      })
+      yield* FileAccess.checkRead(permission, target, { sessionID, agent: Agent.defaultID })
       const result = input.location
         ? yield* Documents.locate(proc, target.environment.files, target.absolute, input.location)
         : { status: "available" as const }

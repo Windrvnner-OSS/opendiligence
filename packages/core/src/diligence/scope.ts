@@ -103,7 +103,7 @@ export const update = Effect.fn("Scope.update")(function* (
   const value = { folders: [...input.folders], files: [...input.files], revision, logs, ...(web && { web }) }
   if (!existing.length && logs.length) yield* retireCreations(kv, project.id, project.canonical)
   yield* kv.set(key, value)
-  if (removed) {
+  if (removed && old) {
     yield* kv.remove(identityKey(project.id, project.canonical))
     // Removing an unrelated file must not silently reset a sensitivity. Replay still
     // requires a fresh authorized read and the exact workbook digest.
@@ -112,10 +112,12 @@ export const update = Effect.fn("Scope.update")(function* (
     ])
     for (const entry of yield* KV.scanAll(kv, "calc.session.")) {
       const record = Schema.decodeUnknownOption(model)(entry.value)
-      if (Option.isNone(record) || record.value.revision !== old?.revision) continue
-      const file = path.resolve(project.canonical, record.value.source)
-      if (includes({ ...input, root: project.canonical }, file)) yield* kv.set(entry.key, { ...record.value, revision })
-      else yield* kv.remove(entry.key)
+      if (Option.isNone(record) || record.value.revision !== old.revision) continue
+      const root = project.canonical
+      const file = path.resolve(root, record.value.source)
+      // An attachment that was never selected did not lose access.
+      if (includes({ ...old, root }, file) && !includes({ ...input, root }, file)) yield* kv.remove(entry.key)
+      else yield* kv.set(entry.key, { ...record.value, revision })
     }
   }
   // Keep Restore across unrelated source changes. Only removing or
@@ -172,7 +174,7 @@ export const bind = Effect.fn("Scope.bind")(function* (db: DB, id: Session.ID, p
 export const scopeFor = Effect.fn("Scope.scopeFor")(function* (
   db: DB,
   id: Session.ID,
-  read?: "attachments" | { file: string },
+  read?: "attachments" | { file: string; reference?: true },
 ): Effect.fn.Return<Scope | undefined> {
   const row = yield* db
     .select({ projectId: SessionTable.project_id, root: SessionTable.directory, workspace: SessionTable.workspace_id })
@@ -184,20 +186,22 @@ export const scopeFor = Effect.fn("Scope.scopeFor")(function* (
   const scope = yield* current(db, row.projectId, row.root)
   if (!read || (read !== "attachments" && includes(scope, path.resolve(scope.root, read.file)))) return scope
   // Only delivered user messages count. Forks copy history, so require the original chat too.
+  // A viewer click or quote is the user's own action even after a scheduled run.
+  const reference = read !== "attachments" && read.reference
   const files = yield* db
     .all<{ file: string }>(
       sql`
-      SELECT DISTINCT attachment.value AS file
-      FROM ${SessionMessageTable} AS message, json_each(message.data, '$.metadata.documents.files') AS attachment
-      WHERE message.session_id = ${id} AND message.type = 'user'
-        AND json_extract(message.data, '$.metadata.documents.sessionID') = ${id}
-        AND (
-          SELECT type FROM ${SessionMessageTable}
-          WHERE session_id = ${id} AND (type = 'user'
-            OR (type = 'synthetic' AND json_extract(data, '$.metadata.source') = 'automation'))
-          ORDER BY seq DESC LIMIT 1
-        ) = 'user'
-    `,
+        SELECT DISTINCT attachment.value AS file
+        FROM ${SessionMessageTable} AS message, json_each(message.data, '$.metadata.documents.files') AS attachment
+        WHERE message.session_id = ${id} AND message.type = 'user'
+          AND json_extract(message.data, '$.metadata.documents.sessionID') = ${id}
+          AND (${reference ? 1 : 0} OR (
+            SELECT type FROM ${SessionMessageTable}
+            WHERE session_id = ${id} AND (type = 'user'
+              OR (type = 'synthetic' AND json_extract(data, '$.metadata.source') = 'automation'))
+            ORDER BY seq DESC LIMIT 1
+          ) = 'user')
+      `,
     )
     .pipe(Effect.orDie)
   return { ...scope, attachments: files.map((entry) => entry.file) }
