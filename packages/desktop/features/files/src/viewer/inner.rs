@@ -177,7 +177,7 @@ pub(super) fn media_meta(s: &dyn FilesHost, ws: &SessionFiles, path: &str) -> Op
     picture
         .map(image::FileImage::meta)
         .or_else(|| evicted_picture.map(image::EvictedImage::meta))
-        .or_else(|| ws.pdfs.get(path).map(pdf::FilePdf::meta))
+        .or_else(|| ws.pdfs.get(path).map(|doc| doc.meta(path)))
 }
 
 #[inline(never)]
@@ -268,8 +268,12 @@ pub(super) fn code_area_inner(
         .min_h(0.0)
         .w_full();
     // A plugin's file viewer (`FileViewer`) shows the kinds of file it takes.
-    let plugin_view =
-        s.plugin_file_viewer(p, session_id, &links::link_directory(s, session_id), path);
+    // Don't start the Office renderer while the local service is preparing the Word preview.
+    let plugin_view = if s.live_server().is_some_and(|server| pdf::word_preview(server, path)) {
+        None
+    } else {
+        s.plugin_file_viewer(p, session_id, &links::link_directory(s, session_id), path)
+    };
     // `artifact-view-machine.ts` at 9ca3daec38: ordinary text has fixed source mode.
     // It shares the artifact toolbar's content actions with switchable previews.
     let loaded = doc.is_some_and(|d| d.content().has_content());

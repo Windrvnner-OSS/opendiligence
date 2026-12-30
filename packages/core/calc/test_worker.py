@@ -29,11 +29,37 @@ def workbook(formula, *, link=False, iterate=True, extra=""):
 
 
 class Worker(unittest.TestCase):
-    def run_calc(self, book, outputs=(), changes=(), scenarios=(), followups=None):
+    def run_worker(self, args, payload):
         runtime = Path(os.environ["OPENDILIGENCE_CALC_DIR"]).resolve()
         manifest = json.loads((runtime / "manifest.json").read_text("utf-8"))
         program = runtime / manifest["program"]
-        args = [runtime / manifest["python"], "-I", "-S", "-B", runtime / "worker.py", ".xlsx"]
+        command = [runtime / manifest["python"], "-I", "-S", "-B", runtime / "worker.py", *args]
+        with tempfile.TemporaryDirectory() as root:
+            env = dict(HOME=root, TMPDIR=root, TEMP=root, TMP=root)
+            if sys.platform.startswith("linux"):
+                env["LD_LIBRARY_PATH"] = str(program)
+            if os.name == "nt":
+                env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=root)
+            result = subprocess.run(command, cwd=root, env=env, input=payload, capture_output=True, timeout=60)
+            self.assertFalse(list(Path(root).glob("calc-*")))
+            self.assertFalse(list(Path(root).glob("writer-*")))
+            return result
+
+    def test_word_preview(self):
+        memo = Path(__file__).resolve().parents[1] / "test/fixtures/office/memo.docx"
+        result = self.run_worker(["--word-preview"], memo.read_bytes())
+        result.check_returncode()
+        self.assertTrue(result.stdout.startswith(b"%PDF-"))
+        self.assertTrue(result.stdout.rstrip().endswith(b"%%EOF"))
+
+    def test_word_preview_rejects_other_formats(self):
+        for data in (b"not a document", workbook("A1*2")):
+            result = self.run_worker(["--word-preview"], data)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+
+    def run_calc(self, book, outputs=(), changes=(), scenarios=(), followups=None):
+        args = [".xlsx"]
         request = dict(changes=changes, scenarios=scenarios, outputs=outputs)
         if followups is not None:
             args.append("--session")
@@ -41,18 +67,11 @@ class Worker(unittest.TestCase):
         payload = json.dumps(request).encode() + b"\n" + book
         for refs, edits in followups or ():
             payload += json.dumps(dict(changes=edits, scenarios=[], outputs=refs)).encode() + b"\n"
-        with tempfile.TemporaryDirectory() as root:
-            env = dict(HOME=root, TMPDIR=root, TEMP=root, TMP=root)
-            if sys.platform.startswith("linux"):
-                env["LD_LIBRARY_PATH"] = str(program)
-            if os.name == "nt":
-                env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=root)
-            result = subprocess.run(args, cwd=root, env=env, input=payload,
-                                    capture_output=True, check=True, timeout=60)
-            self.assertFalse(list(Path(root).glob("calc-*")))
-            if followups is not None:
-                return [json.loads(line) for line in result.stdout.splitlines()]
-            return json.loads(result.stdout)
+        result = self.run_worker(args, payload)
+        result.check_returncode()
+        if followups is not None:
+            return [json.loads(line) for line in result.stdout.splitlines()]
+        return json.loads(result.stdout)
 
     def test_live_baseline_and_delta_edits(self):
         opened, read, updated, again = self.run_calc(

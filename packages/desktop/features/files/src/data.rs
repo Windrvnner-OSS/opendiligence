@@ -169,6 +169,8 @@ pub enum FilePayload {
     Image(Vec<u8>),
     /// A PDF document's bounded bytes (`pdf::is_pdf`).
     Pdf(Vec<u8>),
+    /// A Word document's original size and, when conversion succeeded, its PDF preview.
+    WordPreview { size: usize, pdf: Option<Vec<u8>> },
     /// A PDF document exceeding `pdf::MAX_PDF_BYTES`; carries its byte length for fallback UI.
     PdfTooLarge(usize),
     /// The path named a directory rather than a file (discovered after a 404 from `/api/fs/read/`).
@@ -305,11 +307,19 @@ pub fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> 
         (directory, path)
     };
     let url = format!("/api/fs/read/{}?{}", encode_fs_path(read_path), location(read_dir));
-    let res = match limit {
-        Some(max) => server.get_bytes_with_limit(&url, max),
-        None => server.get_bytes(&url),
+    let result = if super::pdf::word_preview(server, path) {
+        match server.get_pdf_preview(&url, super::pdf::MAX_PDF_BYTES as u64) {
+            Ok((size, pdf)) => FilePayload::WordPreview { size, pdf },
+            Err(e) => read_payload(read_path, Err(e)),
+        }
+    } else {
+        let res = match limit {
+            Some(max) => server.get_bytes_with_limit(&url, max),
+            None => server.get_bytes(&url),
+        };
+        read_payload(read_path, res)
     };
-    match read_payload(read_path, res) {
+    match result {
         FilePayload::Missing if is_live_directory(server, directory, path) => FilePayload::Directory,
         other => other,
     }

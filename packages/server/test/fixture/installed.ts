@@ -133,6 +133,20 @@ const chat = await Effect.gen(function* () {
     // Rune adds a deal folder with this request.
     assert.equal((await api(url)("experimental/project/open", "POST", { directory: room })).directory, room)
     await read("/api/location", room)
+    if (process.env.OPENDILIGENCE_CALC_DIR) {
+      const source = await Bun.file(new URL("../../../core/test/fixtures/office/memo.docm", import.meta.url)).bytes()
+      const target = new URL("/api/fs/read/Memo.DOCM", url)
+      target.searchParams.set("location[directory]", room)
+      await Bun.write(path.join(room, "Memo.DOCM"), source)
+      const preview = () => fetch(target, { headers: { ...auth, "x-opendiligence-preview": "pdf" } })
+      const response = await preview()
+      assert.equal(response.headers.get("x-source-length"), String(source.length))
+      assert.equal(response.headers.get("content-type"), "application/pdf")
+      assert.equal(Buffer.from(await response.arrayBuffer()).toString("ascii", 0, 5), "%PDF-")
+      assert.deepEqual(await (await fetch(target, { headers: auth })).bytes(), source)
+      await Bun.write(path.join(room, "Memo.DOCM"), "broken")
+      assert.equal((await preview()).status, 204)
+    }
     assert.deepEqual(
       (await read("/api/project")).map((project: { canonical: string }) => project.canonical),
       [room],

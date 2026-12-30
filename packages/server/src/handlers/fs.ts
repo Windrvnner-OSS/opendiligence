@@ -1,9 +1,12 @@
+import { Calc } from "@opencode/core/diligence/calc"
+import { Installation } from "@opencode/core/diligence/installation"
 import { Environment } from "@opencode/core/environment/index"
 import { FileSystem } from "@opencode/core/filesystem"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
 import { Location } from "@opencode/core/location"
 import { RelativePath } from "@opencode/core/schema"
 import { FileNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import { AppProcess } from "@opencode/util/process"
 import { Effect, Option, Stream } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -16,6 +19,7 @@ import { ByteRange } from "../range"
 export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handlers) =>
   Effect.gen(function* () {
     const fileWatch = yield* FileWatch.Service
+    const proc = yield* AppProcess.Service
     return handlers
       .handleRaw("fs.read", (ctx) =>
         Effect.gen(function* () {
@@ -28,6 +32,18 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
               "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
             }),
           )
+          if (
+            Installation.desktop &&
+            ctx.request.headers["x-opendiligence-preview"] === "pdf" &&
+            /\.doc[xm]$/i.test(path)
+          ) {
+            const pdf = yield* Calc.wordPreview(proc, file)
+            const headers = { "cache-control": "private, no-store", "x-source-length": String(file.size) }
+            if (!pdf) return HttpServerResponse.empty({ status: 204, headers })
+            return HttpServerResponse.uint8Array(pdf, {
+              headers: { ...ContentHeaders.download({ mime: "application/pdf" }), ...headers },
+            })
+          }
           return serveFile(ctx.request, file, ContentHeaders.download({ path, mime: file.mime }))
         }),
       )

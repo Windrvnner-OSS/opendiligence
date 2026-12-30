@@ -1,4 +1,4 @@
-"""One private Calc process per workbook. Only stdin contains user data."""
+"""One private LibreOffice process per document. Only stdin contains user data."""
 import contextlib
 import json
 import math
@@ -80,13 +80,17 @@ def office(root):
                 process.wait()
 
 
+def load(desktop, path, **options):
+    return desktop.loadComponentFromURL(path.as_uri(), "_blank", 0, properties(
+        Hidden=True, Silent=True, AsTemplate=False, **options,
+        MacroExecutionMode=uno.getConstantByName("com.sun.star.document.MacroExecMode.NEVER_EXECUTE"),
+        UpdateDocMode=uno.getConstantByName("com.sun.star.document.UpdateDocMode.NO_UPDATE")))
+
+
 @contextlib.contextmanager
 def opened(desktop, path, settings):
     # Calc ignores number format changes in read-only mode. This file is the temporary copy.
-    doc = desktop.loadComponentFromURL(path.as_uri(), "_blank", 0, properties(
-        Hidden=True, Silent=True, ReadOnly=False, AsTemplate=False,
-        MacroExecutionMode=uno.getConstantByName("com.sun.star.document.MacroExecMode.NEVER_EXECUTE"),
-        UpdateDocMode=uno.getConstantByName("com.sun.star.document.UpdateDocMode.NO_UPDATE")))
+    doc = load(desktop, path, ReadOnly=False)
     if not doc:
         raise Refused("Calc could not open the workbook. Check for encryption or damage.")
     try:
@@ -544,6 +548,26 @@ def respond(result):
     print(json.dumps(result, allow_nan=False, separators=(",", ":")), flush=True)
 
 
+def preview():
+    with tempfile.TemporaryDirectory(prefix="writer-") as folder:
+        root = Path(folder).resolve()
+        path = root / "input.docx"
+        with path.open("wb") as output:
+            shutil.copyfileobj(sys.stdin.buffer, output)
+        # DOCX and DOCM share the same OOXML reader. Don't auto-detect other formats.
+        with zipfile.ZipFile(path) as package:
+            package.getinfo("word/document.xml")
+        pdf = root / "preview.pdf"
+        with office(root) as desktop:
+            doc = load(desktop, path, ReadOnly=True, FilterName="Office Open XML Text")
+            try:
+                doc.storeToURL(pdf.as_uri(), properties(FilterName="writer_pdf_Export"))
+            finally:
+                doc.close(True)
+        with pdf.open("rb") as source:
+            shutil.copyfileobj(source, sys.stdout.buffer)
+
+
 def main():
     ext = sys.argv[1].lower().lstrip(".")
     if ext not in ("xlsx", "xlsm", "xltx", "xltm"):
@@ -573,6 +597,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--word-preview"]:
+        preview()
+        sys.exit(0)
     try:
         main()
     except Refused as error:
