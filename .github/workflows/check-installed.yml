@@ -59,6 +59,8 @@ jobs:
           OPENDILIGENCE_OFFICE_ENGINE: ${{ runner.temp }}/app/engines/office/OpenCode Office Engine/opencode-office-engine
           OPENDILIGENCE_CALC_DIR: ${{ runner.temp }}/app/engines/calc
         run: |
+          test -x "$OPENDILIGENCE_OFFICE_ENGINE"
+          test -f "$OPENDILIGENCE_CALC_DIR/manifest.json"
           OPENDILIGENCE_CALC_SHA256="$("$RUNNER_TEMP/app/opencode-cli" --calc-sha256)"
           [[ "$OPENDILIGENCE_CALC_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
           export OPENDILIGENCE_CALC_SHA256
