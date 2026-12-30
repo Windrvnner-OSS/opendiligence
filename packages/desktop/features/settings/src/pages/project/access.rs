@@ -5,6 +5,7 @@ use opencode_ui::widgets::button;
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::ButtonVariant;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::{COPY, Field, Project, SettingsHost, TITLE, patch, project_meta};
@@ -81,8 +82,15 @@ impl FilterState {
 pub struct Entry {
     name: String,
     folder: bool,
+    status: EntryStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryStatus {
+    Available,
     /// Core never follows links, because they can lead out of the deal.
-    link: bool,
+    Link,
+    Missing,
 }
 
 #[derive(Default)]
@@ -166,6 +174,8 @@ impl Access {
             *self = Self::ConfirmRemoval { items: std::mem::take(items), index, before: selection };
             return Effect::None;
         }
+        // A saved entry can be revoked even when it can no longer be granted.
+        if !removing && item.status != EntryStatus::Available { return Effect::None; }
         let selected = Arc::make_mut(&mut selection);
         let names = if item.folder { &mut selected.folders } else { &mut selected.files };
         if removing {
@@ -179,15 +189,29 @@ impl Access {
     }
 }
 
-pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
+pub fn entries(server: &Server, dir: &str, selection: Option<&ProjectSelection>) -> Option<Vec<Entry>> {
     if !server.is_local() { return None; }
+    let mut folders = HashSet::new();
+    let mut files = HashSet::new();
+    if let Some(selection) = selection {
+        folders.extend(selection.folders.iter().map(String::as_str));
+        files.extend(selection.files.iter().map(String::as_str));
+    }
     let mut items = Vec::new();
     for file in std::fs::read_dir(dir).ok()? {
         let file = file.ok()?;
         let kind = file.file_type().ok()?;
         if !kind.is_dir() && !kind.is_file() && !kind.is_symlink() { continue; }
         let Ok(name) = file.file_name().into_string() else { continue };
-        items.push(Entry { name, folder: kind.is_dir(), link: kind.is_symlink() });
+        let missing = if kind.is_dir() { &mut folders } else { &mut files };
+        missing.remove(name.as_str());
+        let status = if kind.is_symlink() { EntryStatus::Link } else { EntryStatus::Available };
+        items.push(Entry { name, folder: kind.is_dir(), status });
+    }
+    for (folder, missing) in [(true, folders), (false, files)] {
+        items.extend(missing.into_iter().map(|name| Entry {
+            name: name.to_owned(), folder, status: EntryStatus::Missing,
+        }));
     }
     items.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
     Some(items)
@@ -227,7 +251,8 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     };
     // Keep the original index so a filtered row still toggles the correct grant.
     let matches: Vec<_> = items.iter().enumerate().filter(|(_, item)| {
-        (!large || !selected_only || selected(item)) && (query.is_empty() || item.name.to_lowercase().contains(&query))
+        if (item.status == EntryStatus::Missing || (large && selected_only)) && !selected(item) { return false; }
+        query.is_empty() || item.name.to_lowercase().contains(&query)
     }).collect();
     let count = matches.len();
     let start = if offset < count { offset } else { 0 };
@@ -279,7 +304,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     }
     let access = body.children(matches[start..end].iter().map(|&(i, item)| {
         let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
-        if item.link && !selected(item) {
+        if item.status == EntryStatus::Link && !selected(item) {
             return row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
                 .child(text(name).font(COPY).color(p.muted).grow(1.0).truncate())
                 .child(text("Link, can’t be read. Add the original instead.").font(COPY).color(p.muted));
@@ -290,6 +315,11 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
         } else { control.disabled(true) };
         row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
             .child(text(name).font(COPY).color(p.text).grow(1.0).truncate())
+            .children(match item.status {
+                EntryStatus::Missing => Some(text("Missing").font(COPY).color(p.warning)),
+                EntryStatus::Link => Some(text("Link, can’t be read.").font(COPY).color(p.muted)),
+                EntryStatus::Available => None,
+            })
             .child(control)
     }));
     if cfg!(target_arch = "wasm32") || !s.is_live() {
@@ -299,6 +329,8 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
         "Saving access…"
     } else if settings.failed.contains(&Field::Access) {
         "Could not save file access. Retry before continuing."
+    } else if items.iter().any(|item| item.status == EntryStatus::Missing && selected(item)) {
+        "Some selections are missing. Restore them at their original paths or remove access."
     } else if selection.files.is_empty() && selection.folders.is_empty() {
         "No files shared. Turn on a file or folder to let the agent read it."
     } else {
