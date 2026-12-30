@@ -48,7 +48,7 @@ The Mac app is ad hoc signed without Apple Developer ID or notarization. The Win
 <details>
 <summary><strong>Build the desktop app from source</strong></summary>
 
-Build on the same operating system and processor type you plan to use. The [packaging script](https://github.com/Windrvnner-OSS/opendiligence/blob/{tag}/script/owner-test/build.py) builds the desktop app, its local service, the Excel workbook helper and both document engines. It downloads dependencies, fonts and browser components.
+Build on the same operating system and processor type you plan to use. The [packaging script](https://github.com/Windrvnner-OSS/opendiligence/blob/{tag}/script/owner-test/build.py) builds the desktop app, its local service, the Excel workbook helper and both document engines. It downloads LibreOffice, fonts, browser components and other dependencies.
 
 Install Git, Node.js 24, Bun 1.4.4, Python 3.11 or newer with setuptools, and rustup. Use the default Cargo target directories. Start with **one** of the two options below.
 
@@ -68,7 +68,7 @@ git clone --depth 1 --branch {tag} -c core.autocrlf=false -c core.longpaths=true
 cd opendiligence
 ```
 
-**For either option**, run these commands from the project root, then follow the instructions for your platform.
+**For either option**, run these commands from the project root, then follow the instructions for your platform. Each build needs a fresh `OD_ENGINES` path. The commands below create a temporary parent folder and leave the `engines` folder for the build to create.
 
 ```sh
 rustup toolchain install 1.99.1
@@ -82,20 +82,22 @@ export RUSTUP_TOOLCHAIN=1.99.1
 export GITHUB_SHA="$(git rev-parse HEAD)"
 export OD_TARGET=macos-arm64
 export OD_OUTPUT="$PWD/dist"
+export OD_ENGINES="$(mktemp -d /tmp/od.XXXXXXXX)/engines"
 python3 script/owner-test/build.py
 ```
 
-**Windows x64** — Use PowerShell 7.4 or newer with the x64 Visual Studio C++ developer environment, Windows SDK and CMake. Use a short checkout path.
+**Windows x64** — Use PowerShell 7.4 or newer with the x64 Visual Studio C++ developer environment, Windows SDK and CMake. Install 7-Zip and put `7z.exe` on `PATH`. Use a short checkout path.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "1.99.1"
 $env:GITHUB_SHA = git rev-parse HEAD
 $env:OD_TARGET = "windows-x64"
 $env:OD_OUTPUT = Join-Path $PWD.Path "dist"
+$env:OD_ENGINES = Join-Path ([IO.Directory]::CreateTempSubdirectory().FullName) "engines"
 python script/owner-test/build.py
 ```
 
-**Ubuntu 24.04 x64** — Install `build-essential` and `curl`. The first command below uses `sudo` to install the [Linux build dependencies](https://github.com/Windrvnner-OSS/opendiligence/blob/{tag}/script/owner-test/linux.sh).
+**Ubuntu 24.04 x64** — Install `build-essential`, `bzip2` and `curl`. The first command below uses `sudo` to install the [Linux build dependencies](https://github.com/Windrvnner-OSS/opendiligence/blob/{tag}/script/owner-test/linux.sh).
 
 ```sh
 bash script/owner-test/linux.sh setup
@@ -103,6 +105,7 @@ export RUSTUP_TOOLCHAIN=1.99.1
 export GITHUB_SHA="$(git rev-parse HEAD)"
 export OD_TARGET=linux-x64
 export OD_OUTPUT="$PWD/dist"
+export OD_ENGINES="$(mktemp -d /tmp/od.XXXXXXXX)/engines"
 bash script/owner-test/linux.sh run python3 script/owner-test/build.py
 ```
 

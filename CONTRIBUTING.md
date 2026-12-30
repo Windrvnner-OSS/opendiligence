@@ -23,7 +23,7 @@ The code that makes OpenDiligence different from OpenCode is mostly here:
 - `packages/desktop`: the desktop app (Rust). Read its [`AGENTS.md`](./packages/desktop/AGENTS.md) first and run its commands from that folder.
 - `script/owner-test`: building, testing and publishing the installers
 
-To build an installer, follow "Build the desktop app from source" in the notes of the [latest release](https://github.com/Windrvnner-OSS/opendiligence/releases). OpenCode's own development commands, such as `bun dev`, start OpenCode, not OpenDiligence.
+To build an installer from `dev`, follow [Build from source](./README.md#build-from-source). OpenCode's own development commands, such as `bun dev`, start OpenCode, not OpenDiligence.
 
 ## Check your change
 
