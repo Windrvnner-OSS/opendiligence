@@ -26,12 +26,48 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, xlsx: &Xlsx) -> R
     let mut tiles = PatternTiles::default();
     // The scene retains pixels even after the workbook LRU evicts them. Share them across placements.
     let mut images = HashMap::new();
-    for command in &display_list.commands {
-        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, &mut images, ratio, xlsx) {
-            skipped.record(command_kind(command), reason);
+    // BetterOffice emits each chart segment and marker separately. Allocating Vello tiles
+    // for a full chart clip per segment can exhaust the tile buffer and leave the old frame
+    // in the render target. Keep one clip around the run, preserving draw order.
+    let mut commands = display_list.commands.as_slice();
+    while let Some(first) = commands.first() {
+        let clip = match first {
+            DrawCmd::Line { clip, .. } | DrawCmd::Path { clip, .. } => *clip,
+            _ => None,
+        };
+        let count = clip.map_or(1, |clip| {
+            1 + commands[1..].iter().take_while(|cmd| shares_clip(cmd, clip)).count()
+        });
+        let (group, rest) = commands.split_at(count);
+        commands = rest;
+        let result = paint_clipped(&mut scene, clip.as_ref(), |scene| {
+            for command in group {
+                if let Err(reason) = translate_command(scene, command, &mut tiles, &mut images, ratio, xlsx) {
+                    skipped.record(command_kind(command), reason);
+                }
+            }
+        });
+        if let Err(reason) = result {
+            for command in group {
+                skipped.record(command_kind(command), reason.clone());
+            }
         }
     }
     Ok(PageScene { scene, width, height, skipped })
+}
+
+fn shares_clip(command: &DrawCmd, clip: DisplayRect) -> bool {
+    match command {
+        DrawCmd::Line { clip: next, .. } | DrawCmd::Path { clip: next, .. }
+        | DrawCmd::FillRect { clip: next, .. } => *next == Some(clip),
+        // A chart label between segments keeps its own narrower text clip.
+        DrawCmd::Text { chart: true, clip: label, .. } => {
+            label.x >= clip.x && label.y >= clip.y
+                && label.x + label.w <= clip.x + clip.w
+                && label.y + label.h <= clip.y + clip.h
+        }
+        _ => false,
+    }
 }
 
 /// One 8x8 tile per pattern and color pair, shared by every cell that uses it.
@@ -158,17 +194,18 @@ fn translate_command(
             color,
             style,
             rail,
-            clip,
+            clip: _,
         } => {
             let line =
                 PreparedLine::new(*x1, *y1, *x2, *y2, *width, color, style.as_deref(), *rail)?.snapped(ratio);
-            paint_clipped(scene, clip.as_ref(), |scene| line.paint(scene))
+            line.paint(scene);
+            Ok(())
         }
         DrawCmd::Path {
             commands,
             fill,
             stroke,
-            clip,
+            clip: _,
         } => {
             let path = build_path(commands)?;
             let fill = strict_color(fill)?;
@@ -181,12 +218,11 @@ fn translate_command(
                     ))
                 })
                 .transpose()?;
-            paint_clipped(scene, clip.as_ref(), |scene| {
-                scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &path);
-                if let Some((stroke, color)) = &stroke {
-                    scene.stroke(stroke, Affine::IDENTITY, *color, None, &path);
-                }
-            })
+            scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &path);
+            if let Some((stroke, color)) = &stroke {
+                scene.stroke(stroke, Affine::IDENTITY, *color, None, &path);
+            }
+            Ok(())
         }
         DrawCmd::Text {
             x,

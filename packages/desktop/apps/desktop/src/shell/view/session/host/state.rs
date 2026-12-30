@@ -566,7 +566,7 @@ pub(super) fn script_file_fallback<'a>(
                 if request_load {
                     pane.pin_script_doc(session, &key);
                 }
-                if ws.pdfs.contains_key(&key) {
+                if ws.pdfs.contains_key(&key) && opencode_feature_files::pdf::is_pdf(&key) {
                     ScriptFileFallback::Pdf
                 } else if ws.images.contains_key(&key)
                     || ws.has_evicted_image(&key)
