@@ -12,11 +12,11 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) const ERR_CLI_NOT_FOUND: &str =
     "The matching OpenDiligence service is missing or damaged. Repair the installation.";
-/// The service exits with this status when the OS credential store refuses access
+/// The service exits with this status for a missing or inaccessible OS credential
 /// (`CREDENTIAL_STORE_EXIT` in packages/cli/src/backend.ts).
 const CREDENTIAL_STORE_EXIT: i32 = 3;
-const ERR_CREDENTIAL_STORE: &str = "OpenDiligence cannot use the system credential store (Keychain on macOS). \
-    Unlock it, allow OpenDiligence access, then open OpenDiligence again.";
+const ERR_CREDENTIAL_STORE: &str = "OpenDiligence cannot access its installation record in the system credential store (Keychain on macOS). \
+    Make sure the store is unlocked and allows OpenDiligence access, then reopen the app.";
 const ERR_INSTALLATION: &str = "OpenDiligence cannot open its installation data. Close other OpenDiligence \
     windows and try again, or restore the .opendiligence folder in your home folder from a backup.";
 const ERR_TIMED_OUT: &str = "The OpenDiligence service did not answer within 30 seconds. A virus scanner may still be \

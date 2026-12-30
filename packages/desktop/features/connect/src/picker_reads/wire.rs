@@ -179,12 +179,16 @@ fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool
     }
 }
 
+fn local_default(server: &Server, dir: Option<&str>) -> bool {
+    cfg!(not(target_arch = "wasm32")) && server.is_local() && dir.is_none()
+}
+
 pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
     let path = list.path(dir.as_deref());
     let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
         // On cold start the first list can be empty and integration.updated can
         // precede the event subscription. Retry only that initial local catalog.
-        Ok(Some(ref p)) if cfg!(not(target_arch = "wasm32")) && server.is_local() && dir.is_none()
+        Ok(Some(ref p)) if local_default(server, dir.as_deref())
             && !matches!(read, PickerRead::Retry(3..))
             && matches!(&p.catalog, PreparsedCatalog::Integrations(items) if items.is_empty()) => (None, false),
         Ok(Some(preparsed)) => (Some(stash_preparsed(list, preparsed)), false),
@@ -219,7 +223,11 @@ pub(crate) fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>)
 /// Streams `/api/integration` directly into `Vec<Integration>` without building a root `Value` DOM.
 pub(crate) fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
     let path = format!("/api/integration{}", location_query(dir));
-    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).ok()
+    // A sync can finish after a newer picker read. Leave confirmation of an empty
+    // local startup catalog to the picker above instead of clearing the installation.
+    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only)
+        .ok()
+        .filter(|items| !items.is_empty() || !local_default(server, dir))
 }
 
 pub(crate) struct PickerReadReply {

@@ -20,7 +20,7 @@ const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENC
 const root = path.join(realpathSync(homedir()), ".opendiligence")
 const file = path.join(root, "installation.json")
 const key = { service: "app.opendiligence.desktop", name: "installation" }
-// The desktop tells a locked or refused credential store apart from missing installation data by
+// The desktop tells a missing or inaccessible credential apart from damaged installation data by
 // this exit status (packages/desktop/apps/desktop/src/workspace/servers/sidecar/cli.rs).
 const CREDENTIAL_STORE_EXIT = 3
 class CredentialStoreError extends Error {}
@@ -31,7 +31,11 @@ const secret = <T>(operation: Promise<T>) =>
 const store = {
   async read() {
     const value = await secret(Bun.secrets.get(key))
-    if (value === null) return
+    if (value === null) {
+      // An existing marker requires its OS receipt, even if the store returns no error.
+      if (existsSync(file)) throw new CredentialStoreError("Installation receipt unavailable")
+      return
+    }
     if (!value.startsWith(root + "\n")) throw new Error(Installation.restore)
     return value.slice(root.length + 1)
   },
@@ -240,7 +244,9 @@ async function main(args: string[]) {
 if (import.meta.main || (typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND))
   await main(process.argv.slice(2)).catch((cause: unknown) => {
     if (cause instanceof CredentialStoreError) {
-      console.error("OpenDiligence cannot use the system credential store. Unlock it and try again.")
+      console.error(
+        "OpenDiligence cannot access its installation record in the system credential store. Check access and try again.",
+      )
       process.exitCode = CREDENTIAL_STORE_EXIT
       return
     }

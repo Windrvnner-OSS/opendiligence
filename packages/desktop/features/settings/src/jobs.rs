@@ -253,7 +253,8 @@ pub enum SettingsReply {
     ProviderDisconnected {
         server: ServerKey,
         name: String,
-        result: Result<(), String>,
+        /// Whether the disconnected provider is the installation's sign-in.
+        result: Result<bool, String>,
     },
     AccountWriteSettled {
         server: ServerKey,
@@ -430,7 +431,7 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
                 Err(_) => None,
             };
-            let entries = access::entries(srv, &dir);
+            let entries = access::entries(srv, &dir, selection.as_deref());
             let issues = match (entries.as_ref(), selection.as_deref()) {
                 (Some(_), Some(selection)) => workbook::check(&dir, selection),
                 _ => workbook::Issues::new(),
@@ -459,7 +460,8 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 if creds.is_empty() {
                     return Err(t!("provider.disconnect.toast.noCredentials.description", provider = name));
                 }
-                creds.iter().try_for_each(|c| srv.credential_remove(c))
+                creds.iter().try_for_each(|c| srv.credential_remove(c))?;
+                Ok(i.installation.is_some())
             });
             SettingsReply::ProviderDisconnected { server, name, result }
         }
