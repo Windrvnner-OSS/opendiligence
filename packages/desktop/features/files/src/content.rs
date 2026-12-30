@@ -148,6 +148,7 @@ impl Body {
                 let data = (len <= super::pdf::MAX_PDF_BYTES).then(|| Arc::<[u8]>::from(bytes));
                 Body::Pdf { len, data }
             }
+            FilePayload::WordPreview { size, pdf } => Body::Pdf { len: size, data: pdf.map(Arc::from) },
             FilePayload::PdfTooLarge(len) => Body::Pdf { len, data: None },
             FilePayload::Directory => Body::Directory,
             FilePayload::Missing => Body::Missing,

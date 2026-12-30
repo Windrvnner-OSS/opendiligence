@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, readlink, realpath, rm } from "node:fs/prom
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
+import type { FileSystem } from "@opencode/core/filesystem"
 import type { Tool } from "@opencode/schema/tool"
 import { Hash } from "@opencode/util/hash"
 import type { AppProcess } from "@opencode/util/process"
@@ -35,11 +36,15 @@ async function runtime() {
   const manifest = decode(raw.toString("utf8"))
   // Extra modules on the interpreter's search path can run too. Check the whole tree,
   // including the framework symlinks, before starting Python.
-  const entries = await readdir(root, { recursive: true, withFileTypes: true })
+  // Bun's recursive readdir also lists files beneath directory symlinks as extra paths.
+  const entries = await readdir(root, { withFileTypes: true })
   const names = new Set([...Object.keys(manifest.files), ...Object.keys(manifest.links)])
   for (const entry of entries) {
-    if (entry.isDirectory()) continue
     const file = path.join(entry.parentPath, entry.name)
+    if (entry.isDirectory()) {
+      entries.push(...(await readdir(file, { withFileTypes: true })))
+      continue
+    }
     const name = path.relative(root, file).split(path.sep).join("/")
     if (name === "manifest.json" && entry.isFile()) continue
     if (!names.delete(name)) throw unavailable()
@@ -75,7 +80,7 @@ export type Request = {
 const failed = () => new ToolFailure({ message: "Calc could not complete the request. Check the workbook and retry." })
 const decodeResult = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))
 
-const launch = Effect.fnUntraced(function* (proc: AppProcess.Interface, ext: string, session: boolean) {
+const worker = Effect.gen(function* () {
   const engine = yield* Effect.tryPromise({ try: runtime, catch: unavailable })
   const cwd = yield* Effect.acquireRelease(
     Effect.tryPromise({ try: () => mkdtemp(path.join(tmpdir(), "od-calc-")), catch: unavailable }),
@@ -90,18 +95,41 @@ const launch = Effect.fnUntraced(function* (proc: AppProcess.Interface, ext: str
     ...(process.platform === "linux" && { LD_LIBRARY_PATH: engine.program }),
     ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, USERPROFILE: cwd }),
   }
-  const args = ["-I", "-S", "-B", path.join(engine.root, "worker.py"), ext]
+  const args = ["-I", "-S", "-B", path.join(engine.root, "worker.py")]
+  return { python: engine.python, args, options: { cwd, env, extendEnv: false, forceKillAfter: "2 seconds" } as const }
+})
+
+// Preview runs never enter a model session. Only the bounded copy from the authorized read
+// reaches Writer. The process and its private profile are gone before the viewer opens.
+const previewLimit = 512 * 1024 * 1024
+export const wordPreview = Effect.fn("Writer.preview")(
+  function* (proc: AppProcess.Interface, file: FileSystem.File) {
+    if (!file.size || file.size > previewLimit) return
+    const job = yield* worker
+    const command = ChildProcess.make(job.python, [...job.args, "--word-preview"], { ...job.options, stderr: "ignore" })
+    const result = yield* proc.run(command, {
+      stdin: file.stream({ bytesToRead: file.size }),
+      maxOutputBytes: previewLimit,
+      timeout: "90 seconds",
+    })
+    if (result.exitCode || result.stdoutTruncated || result.stdout.toString("ascii", 0, 5) !== "%PDF-") return
+    return result.stdout
+  },
+  Effect.scoped,
+  Effect.orElseSucceed(() => undefined),
+)
+
+const launch = Effect.fnUntraced(function* (proc: AppProcess.Interface, ext: string, session: boolean) {
+  const job = yield* worker
+  const args = [...job.args, ext]
   const input = yield* Queue.unbounded<Uint8Array, Cause.Done>()
   const handle = yield* proc
     .spawn(
-      ChildProcess.make(engine.python, session ? [...args, "--session"] : args, {
-        cwd,
-        env,
-        extendEnv: false,
+      ChildProcess.make(job.python, session ? [...args, "--session"] : args, {
+        ...job.options,
         stdin: { stream: Stream.fromQueue(input), endOnDone: true },
         stdout: "pipe",
         stderr: "ignore",
-        forceKillAfter: "2 seconds",
       }),
     )
     .pipe(Effect.mapError(failed))

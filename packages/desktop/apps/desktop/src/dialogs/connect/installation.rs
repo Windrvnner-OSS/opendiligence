@@ -16,9 +16,10 @@ pub(super) fn connection(s: &App) -> Option<(&Integration, &InstallationState)> 
         return None;
     }
     let id = crate::dirs::installation_id()?;
-    let provider = s.integrations(None)?.first()?;
-    let installation = provider.installation.as_ref()?;
-    (installation.id == id).then_some((provider, &installation.state))
+    s.integrations(None)?.iter().find_map(|provider| {
+        let installation = provider.installation.as_ref()?;
+        (installation.id == id).then_some((provider.as_ref(), &installation.state))
+    })
 }
 
 pub(crate) fn applies(s: &App) -> bool {
@@ -43,12 +44,14 @@ pub(crate) fn view(s: &App, p: &Pal) -> El {
             t!("session.error.signedOut.signIn"),
             Some(i.id.clone()),
         ),
-        _ if crate::dirs::installation_id().is_some() && s.integrations(None).is_none() && runtime::active(s).is_sidecar() => (
-            "Checking your connection",
-            "Waiting for the local service. Retry if the connection does not load.".to_owned(),
-            t!("common.retry"),
-            None,
-        ),
+        _ if crate::dirs::installation_id().is_some() && s.integrations(None).is_none() && runtime::active(s).is_sidecar() => {
+            let (title, description) = if launch::offline(s) && !launch::checking(s) {
+                ("Local service unavailable", "OpenDiligence could not connect to its local service. Select Retry to check again.")
+            } else {
+                ("Checking your connection", "Waiting for the local service. Retry if the connection does not load.")
+            };
+            (title, description.to_owned(), t!("common.retry"), None)
+        }
         _ => (
             "Connection unavailable",
             "OpenDiligence needs the local service and its original installation settings. Restore the settings and restart, or reinstall to set up a new connection.".to_owned(),

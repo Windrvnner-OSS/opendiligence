@@ -28,9 +28,9 @@ pub struct FilePdf {
 
 impl FilePdf {
     /// Toolbar metadata items (`PDF · 142 KB`), matching `image::FileImage::meta`.
-    pub fn meta(&self) -> Vec<String> {
+    pub fn meta(&self, path: &str) -> Vec<String> {
         vec![
-            opencode_i18n::t!("model.details.input.pdf").to_owned(),
+            source_kind(path).to_owned(),
             opencode_i18n::bytes(self.size as u64),
         ]
     }
@@ -54,6 +54,22 @@ pub fn is_pdf(path: &str) -> bool {
     opencode_kit::path::basename(path)
         .rsplit_once('.')
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("pdf"))
+}
+
+/// Keep the Office plugin for remote, virtual and browser documents.
+pub(crate) fn word_preview(server: &Server, path: &str) -> bool {
+    !cfg!(target_arch = "wasm32") && is_word(path) && !crate::data::is_virtual(path) && server.is_local()
+}
+
+pub fn is_word(path: &str) -> bool {
+    opencode_kit::path::basename(path).rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && (ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("docm"))
+    })
+}
+
+/// The toolbar and fallback identify the source, even when the viewer displays a PDF.
+pub fn source_kind(path: &str) -> &'static str {
+    if is_word(path) { "Word" } else { opencode_i18n::t!("model.details.input.pdf") }
 }
 
 /// Confinement decision for reading a `.pdf` file on the active server.
@@ -265,7 +281,7 @@ pub(crate) fn fallback_stage<H: FilesHost + 'static>(s: &H, p: &Pal, path: &str,
                     h.open_in_launch_current(&at, false, false);
                 })
         });
-    let kind = opencode_i18n::t!("model.details.input.pdf");
+    let kind = source_kind(path);
     unavailable_media_stage(
         s,
         p,

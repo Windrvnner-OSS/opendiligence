@@ -13,9 +13,10 @@ import { Pdf } from "@opencode/core/pdf"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Hash } from "@opencode/util/hash"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
-import { Deferred, Effect, Fiber } from "effect"
+import { Deferred, Effect, Fiber, Option, Stream } from "effect"
 import { withEnv } from "../fixture/env"
 import { keepDatabase } from "../fixture/keep-database"
 import { pdfOf } from "../fixture/pdf"
@@ -516,6 +517,49 @@ const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42", war
     })
   return { proc: { ...proc, run }, release: Deferred.succeed(release, undefined), state }
 })
+
+it.live("Word previews verify framework directory links without counting their contents twice", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    const current = path.join(root, "Versions/Current")
+    const manifest = yield* Effect.promise(async () => {
+      await Bun.write(path.join(root, "Versions/A/python"), "python")
+      await fs.symlink(path.join(root, "Versions/A"), current, "junction")
+      const json = JSON.stringify({
+        program: "Versions/Current",
+        python: "Versions/Current/python",
+        files: { "Versions/A/python": Hash.sha256("python") },
+        links: { "Versions/Current": await fs.readlink(current) },
+      })
+      await Bun.write(path.join(root, "manifest.json"), json)
+      return json
+    })
+    const engine = yield* slowEngine()
+    yield* engine.release
+    const preview = () =>
+      withEnv({ OPENDILIGENCE_CALC_DIR: root, OPENDILIGENCE_CALC_SHA256: Hash.sha256(manifest) }, () =>
+        Calc.wordPreview(engine.proc, {
+          mime: "application/msword",
+          size: 1,
+          mtime: Option.none(),
+          stream: () => Stream.make(new Uint8Array(1)),
+        }),
+      )
+    yield* preview()
+    expect(engine.state.runs).toBe(1)
+    yield* Effect.promise(() => Bun.write(path.join(root, "Versions/A/extra.py"), ""))
+    yield* preview()
+    expect(engine.state.runs).toBe(1)
+    yield* Effect.promise(async () => {
+      await fs.unlink(path.join(root, "Versions/A/extra.py"))
+      await fs.unlink(current)
+      await fs.mkdir(path.join(root, "Versions/B"))
+      await fs.symlink(path.join(root, "Versions/B"), current, "junction")
+    })
+    yield* preview()
+    expect(engine.state.runs).toBe(1)
+  }),
+)
 
 it.live("finishes and keeps a slow workbook after the search that started it gives up", () =>
   withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>

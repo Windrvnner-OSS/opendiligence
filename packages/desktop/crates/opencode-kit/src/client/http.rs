@@ -19,6 +19,7 @@ pub(crate) struct Answer {
     pub status: u16,
     pub content_type: String,
     pub location: Option<String>,
+    pub source_length: Option<usize>,
     pub body: Vec<u8>,
     /// When its headers were in.
     pub first_byte: Instant,
@@ -148,6 +149,7 @@ impl Server {
         let first_byte = Instant::now();
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (status, content_type, location) = (resp.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
+        let source_length = resp.headers().get("x-source-length").and_then(|v| v.to_str().ok()?.parse().ok());
         let retry_after = Answer::parse_retry_after(resp.headers());
         #[cfg(target_arch = "wasm32")]
         if matches!(status, 401 | 403) {
@@ -253,11 +255,12 @@ impl Server {
                 status,
                 content_type: "text/plain".to_owned(),
                 location,
+                source_length,
                 body: format!("Rate limited; retry after {secs}s").into_bytes(),
                 first_byte,
             });
         }
-        Ok(Answer { status, content_type, location, body, first_byte })
+        Ok(Answer { status, content_type, location, source_length, body, first_byte })
     }
 
     /// Reads a session message page with optional `media:` ref negotiation (`explicit_open`) and
@@ -371,6 +374,19 @@ impl Server {
             Duration::from_secs(60)
         };
         self.exchange_with_limit("GET", path, None, Some(timeout), &[], limit)?.bytes("GET", path)
+    }
+
+    /// Request a PDF representation of a local file. A 204 keeps the original file's
+    /// size and actions available when the service can't convert it.
+    pub fn get_pdf_preview(&self, path: &str, limit: u64) -> Result<(usize, Option<Vec<u8>>), WireError> {
+        let headers = [("x-opendiligence-preview", "pdf")];
+        let answer = self.exchange_with_limit("GET", path, None, Some(Duration::from_secs(300)), &headers, limit)?;
+        if let Some(error) = answer.refusal("GET", path) {
+            return Err(error);
+        }
+        let size = answer.source_length.unwrap_or(answer.body.len());
+        let pdf = (answer.content_type == "application/pdf" && answer.body.starts_with(b"%PDF-")).then_some(answer.body);
+        Ok((size, pdf))
     }
 
     pub(crate) fn dress<B>(&self, mut req: ureq::RequestBuilder<B>, headers: &[(&str, &str)], timeout: Option<Duration>) -> ureq::RequestBuilder<B> {
