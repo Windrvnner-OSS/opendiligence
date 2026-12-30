@@ -131,7 +131,7 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
 
 // As files that openpyxl and XlsxWriter write do: they hold no results, or 0 for each.
 fn asks_for_calculation(bytes: &[u8]) -> Result<bool> {
-    let parts = unzip_parts_where(bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part == "xl/workbook.xml").map_err(|e| anyhow!(e))?;
+    let parts = unzip_parts_where(bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part.eq_ignore_ascii_case("xl/workbook.xml")).map_err(|e| anyhow!(e))?;
     let Some((_, data)) = parts.first() else { return Ok(false) };
     let mut reader = Reader::from_reader(data.as_slice());
     loop {

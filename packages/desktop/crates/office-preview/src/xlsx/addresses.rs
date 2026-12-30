@@ -4,7 +4,9 @@ use std::borrow::Cow;
 
 use anyhow::{Context, Result, anyhow};
 use betteroffice_xlsx::CellRef;
-use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, rezip_parts_preserving, unzip_parts, unzip_parts_where};
+use ooxml_opc::{
+    MAX_TOTAL_UNCOMPRESSED_BYTES, rezip_parts_preserving, unzip_parts, unzip_parts_where,
+};
 use quick_xml::{Reader, events::Event};
 
 // BetterOffice resolves part names without regard to ASCII case. Keep the spelling stored in the ZIP.
@@ -33,9 +35,14 @@ pub fn add(file: &[u8]) -> Result<Cow<'_, [u8]>> {
     }
     let mut parts = unzip_parts(file).map_err(|e| anyhow!(e))?;
     for (part, data) in changed {
-        parts.iter_mut().filter(|(name, _)| *name == part).for_each(|(_, old)| old.clone_from(&data));
+        parts
+            .iter_mut()
+            .filter(|(name, _)| *name == part)
+            .for_each(|(_, old)| old.clone_from(&data));
     }
-    rezip_parts_preserving(&parts, file).map(Cow::Owned).map_err(|e| anyhow!(e))
+    rezip_parts_preserving(&parts, file)
+        .map(Cow::Owned)
+        .map_err(|e| anyhow!(e))
 }
 
 // Nothing if no address is missing.

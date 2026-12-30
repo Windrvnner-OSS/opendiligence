@@ -522,8 +522,6 @@ fn comparison(op: BinaryOp, lhs: &Expr, rhs: &Expr, cells: &Cells) -> Option<Exp
 }
 
 fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
-    // The text itself that a key with such signs finds.
-    let text = FOUND.replace(PLACES, "CELLS");
     if let Some(form) = one_by_one(function, args, cells) {
         return Some(form);
     }
@@ -579,12 +577,6 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
         ("MATCH", [key, table, mode]) if zero(mode) && cells.shape(table).is_some_and(|(rows, columns)| rows > 1 && columns == 1) => {
             let found = FOUND.replace(PLACES, "ROW(XFD1:INDEX(XFD1:XFD1048576,ROWS(CELLS)))");
             wildcards(key, &found, "MATCH(KEY,CELLS,0)", &[("CELLS", table)])
-        }
-        ("VLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
-            wildcards(key, &format!("VLOOKUP({text},TABLE,AT,FALSE)"), "VLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,0,1)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
-        }
-        ("HLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
-            wildcards(key, &format!("HLOOKUP({text},TABLE,AT,FALSE)"), "HLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,1,0)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
         }
         // A lookup to the left: VLOOKUP(key,CHOOSE({1,2},keys,values),2,0). Its table is written out already.
         ("VLOOKUP", [key, Expr::FuncCall { name, args, .. }, at, mode @ ..]) if bare(name) == "HSTACK" => {

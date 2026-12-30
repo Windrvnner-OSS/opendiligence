@@ -35,13 +35,13 @@ e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 74251768321847b62696ae811f73a2c85c5c34dd crates/office-preview/src/pptx/mod.rs
 9bda4d8447d0cc4e9ff5231e7703786c0aa3484e crates/office-preview/src/pptx/paint.rs
 59d9f607d7652e848586765711ecf13e3ff0b9b8 crates/office-preview/src/pptx/scene.rs
-2c305dd40adfeeaccf4e52de90b87b55f0588a38 crates/office-preview/src/rewrite.rs
+d38a7899f106f374f2f5553c284f6bbf2c3b5c9f crates/office-preview/src/rewrite.rs
 56789121523531e02da40ebb26b56b7484b15593 crates/office-preview/src/shared.rs
 fb44b0054ea3883d35846c1375a8ada1fa44e82b crates/office-preview/src/system_cjk.rs
-5776a0bbaf1b923ffc6874335c23e7a9b904200f crates/office-preview/src/xlsx/addresses.rs
+067c71f3dbfc73ff5397d1feb8641956f4b014b5 crates/office-preview/src/xlsx/addresses.rs
 d894e9106b989b1e2e7dd4ed057aba6f1a3c3553 crates/office-preview/src/xlsx/copy.rs
 50c91ed0b4cb712aa682901958c09056587eccbe crates/office-preview/src/xlsx/links.rs
-7fd27c4c4cc4f58ccdd1475ac222ee08df242e87 crates/office-preview/src/xlsx/mod.rs
+54474e253605123e2faca052c1e366a7fc9a307a crates/office-preview/src/xlsx/mod.rs
 b9126bf0e5a18e155c788bbd5e0184c8c449a85e crates/office-preview/src/xlsx/scene.rs
 8f67a4c5a99717e65159effe79a579ebc3bd4d46 crates/office-preview/src/xlsx/text.rs
 c8eec1131cda80fa73a858b13f6654dce7cc6c9e crates/office-protocol/Cargo.toml
