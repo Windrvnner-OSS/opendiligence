@@ -66,7 +66,7 @@ const keys = {
   separate: (deal: Deal) => JSON.stringify(["deal_separate", deal.id, deal.worktree]),
 }
 const decodeSeparate = Schema.decodeUnknownSync(Schema.Array(Project.ID))
-const decodeSave = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
+const decodeRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
 
 // For a file it just wrote to a share, a Mac can report its own guess at the times, a moment off.
 // Shares count in steps of 100 ns and that guess is finer, which tells the two apart.
@@ -271,7 +271,7 @@ export const make = Effect.gen(function* () {
             const saves = yield* Effect.forEach([from, to], (deal) =>
               KV.scanAll(kv, keys.save(deal, "").replace(/""\]$/, "")),
             )
-            const files = [...new Set(saves.flat().map(({ value }) => `${decodeSave(value).file}`))]
+            const files = [...new Set(saves.flat().map(({ value }) => `${decodeRecord(value).file}`))]
             const both = [from, to].flatMap((deal) => [
               keys.selection(deal),
               keys.identity(deal),
@@ -285,10 +285,19 @@ export const make = Effect.gen(function* () {
             const [kept, other] = changed(from) > changed(to) ? [from, to] : [to, from]
             const scope = yield* Diligence.current(db, kept.id, kept.worktree)
             const replaced = yield* Diligence.current(db, other.id, other.worktree)
+            // Chats survive from both addresses, so keep both sets of attachment revocations.
+            const selection = row(keys.selection(kept))
+            if (selection && replaced.revocations) {
+              const generation = Math.max(scope.revocations?.generation ?? 0, replaced.revocations.generation)
+              const paths = { ...scope.revocations?.paths }
+              for (const [file, at] of Object.entries(replaced.revocations.paths))
+                paths[file] = Math.max(paths[file] ?? 0, at)
+              selection.value = { ...decodeRecord(selection.value), revocations: { generation, paths } }
+            }
             // Restore can undo one save of a workbook. If both deals saved a kept log, only the later can still match it.
             const settled = files.map((file) => {
               const [own, theirs] = [row(keys.save(kept, file)), row(keys.save(other, file))]
-              const save = theirs && decodeSave(theirs.value)
+              const save = theirs && decodeRecord(theirs.value)
               const old = replaced.logs.find((log) => log.revision === save?.binding)
               const log = old && scope.logs.find((log) => Diligence.sameLog(log, old))
               if (!theirs || (own && (!log || own.time_updated >= theirs.time_updated)))
@@ -298,7 +307,7 @@ export const make = Effect.gen(function* () {
             })
             yield* db.delete(KVTable).where(inArray(KVTable.key, both)).run().pipe(Effect.orDie)
             const values = [
-              { key: keys.selection(to), source: row(keys.selection(kept)) },
+              { key: keys.selection(to), source: selection },
               { key: keys.identity(to), source: row(keys.identity(kept)) },
               ...settled.map(({ file, source }) => ({ key: keys.save(to, file), source })),
             ].flatMap(({ key, source }) => (source ? [{ ...source, key }] : []))
