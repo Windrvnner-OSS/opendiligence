@@ -922,6 +922,134 @@ function sparseTextPdf(fixture: string) {
   )
 }
 
+it.live("sent documents allow only this chat to read and model those files", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const projects = yield* Project.Service
+    const { db } = yield* Database.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const chat = yield* sessions.create({ location })
+    const sessionID = chat.id
+    const before = yield* Diligence.check(db, sessionID)
+    const downloads = yield* tmpdirScoped()
+    const file = (name: string) => path.join(downloads.path, name)
+    const text = file("Cash flow.txt")
+    const neighbor = file("Other.txt")
+    const pdf = file("Terms.pdf")
+    const fixture = (name: string) => path.join(import.meta.dir, "../fixtures", name)
+    yield* Effect.promise(async () => {
+      await fs.writeFile(text, "Cash 125")
+      await fs.writeFile(neighbor, "Private")
+      await fs.writeFile(file("denied.txt"), "Denied")
+      await fs.copyFile(fixture("pdf/plain.pdf"), pdf)
+    })
+    const send = (...files: string[]) =>
+      sessions.prompt({
+        sessionID,
+        text: ["Review", ...files.map((file) => "Attached file: `" + file + "`")].join("\n"),
+        metadata: {
+          displayText: "Review",
+          comments: [],
+          attachments: files.map((file) => ({
+            path: file,
+            name: path.basename(file),
+            mime: file.endsWith(".txt")
+              ? "text/plain"
+              : file.endsWith(".pdf")
+                ? "application/pdf"
+                : "application/octet-stream",
+          })),
+        },
+        resume: false,
+      })
+    const call = Effect.fnUntraced(function* (name: string, input: unknown, id = sessionID) {
+      const selected = yield* context.select(id)
+      return yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID: id,
+        call: { type: "tool-call", name, id: name, input },
+      })
+    })
+    const read = (path: string, id = sessionID) => call("read", { path }, id)
+    const denied = (path: string, id = sessionID) => read(path, id).pipe(Effect.isFailure)
+    const removed = yield* send(neighbor)
+    yield* sessions.cancelInbox({ sessionID, inboxID: removed.id })
+    yield* send(text, pdf, file("denied.txt"))
+    expect(yield* denied(text)).toBe(true)
+    yield* inbox.promote(sessionID, "input")
+    expect(JSON.stringify((yield* read(text)).content)).toContain("Cash 125")
+    expect(JSON.stringify((yield* call("read", { path: pdf, offset: 1 })).content).toLowerCase()).toContain("pineapple")
+    const fork = yield* sessions.fork({ sessionID })
+    const other = yield* sessions.create({ location })
+    for (const id of [fork.id, other.id]) expect(yield* denied(text, id)).toBe(true)
+    for (const name of [neighbor, downloads.path, file("denied.txt")]) expect(yield* denied(name)).toBe(true)
+    expect((yield* send(downloads.path).pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* context.select(sessionID)).tools.definitions.map((tool) => tool.name)).toEqual(
+      [...withoutFiles, "financial_model"].toSorted(),
+    )
+    yield* sessions.synthetic({
+      sessionID,
+      text,
+      description: "Scheduled",
+      metadata: { source: "automation" },
+      resume: false,
+    })
+    yield* inbox.promote(sessionID, "input")
+    expect(yield* denied(text)).toBe(true)
+    yield* sessions.prompt({
+      sessionID,
+      text: "Check again. Attached file: `" + neighbor + "`",
+      metadata: { documents: { sessionID, files: [neighbor] } },
+      resume: false,
+    })
+    yield* inbox.promote(sessionID, "input")
+    expect(yield* denied(neighbor)).toBe(true)
+    const computed = yield* call("calculator", { source: text, code: "return Number(input.split(' ')[1]) * 2" })
+    expect(JSON.stringify(computed.content)).toContain("250")
+    if (process.env.OPENDILIGENCE_OFFICE_ENGINE) {
+      const model = file("Forecast.xlsx")
+      const bytes = yield* Effect.promise(() => Bun.file(fixture("xlsx/financial-model.xlsx")).bytes())
+      yield* Effect.promise(async () => {
+        await fs.writeFile(model, bytes)
+        for (const name of ["memo.docx", "deck.pptx"]) await fs.copyFile(fixture("office/" + name), file(name))
+      })
+      yield* send(model, file("memo.docx"), file("deck.pptx"))
+      yield* inbox.promote(sessionID, "input")
+      expect(JSON.stringify((yield* read(file("memo.docx"))).content)).toContain("PINEAPPLE")
+      expect(JSON.stringify((yield* read(file("deck.pptx"))).content)).toContain("MANGO")
+      expect(JSON.stringify((yield* read(model)).content)).toContain("Forecast!A1")
+      if (process.env.OPENDILIGENCE_CALC_DIR) {
+        const result = yield* call("financial_model", {
+          source: model,
+          outputs: ["Forecast!A4"],
+          scenarios: [[{ cell: "Forecast!A1", value: 2000 }]],
+        })
+        expect(JSON.stringify(result.content)).toContain("4000")
+        expect(yield* Effect.promise(() => Bun.file(model).bytes())).toEqual(bytes)
+      }
+    }
+    expect(yield* Diligence.check(db, sessionID)).toEqual(before)
+    const selected = path.join(location.directory, "Sent", "selected.txt")
+    yield* Effect.promise(() => Bun.write(selected, "Selected"))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Sent"], files: [] } })
+    yield* send(selected)
+    yield* inbox.promote(sessionID, "input")
+    expect(JSON.stringify((yield* read(selected)).content)).toContain("Selected")
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    expect(yield* denied(selected)).toBe(true)
+    yield* Effect.promise(async () => {
+      await fs.unlink(text)
+      await fs.mkdir(text)
+      await fs.writeFile(path.join(text, "secret.txt"), "secret")
+    })
+    expect(yield* denied(text)).toBe(true)
+  }),
+)
+
 it.live("a queued screenshot can be edited only while attached to this chat", () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service

@@ -16,13 +16,13 @@ import { Effect, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
-import { SessionTable } from "../session/sql.js"
+import { SessionMessageTable, SessionTable } from "../session/sql.js"
 
 // The backend binds its installation before importing the service graph.
 export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
 type Selection = NonNullable<ReturnType<typeof storedSelection>>
-export type Scope = Selection & { projectId: string; root: string }
+export type Scope = Selection & { projectId: string; root: string; attachments?: readonly string[] }
 export const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
 // Keep the previous storage key so an upgrade can still recognise a moved deal.
 export const identityKey = (id: string, root: string) => JSON.stringify(["deal_changes", id, root])
@@ -169,7 +169,11 @@ export const bind = Effect.fn("Scope.bind")(function* (db: DB, id: Session.ID, p
 })
 
 /** What the chat's own deal has selected now. Look it up again after a wait, because a file can be removed meanwhile. */
-export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID) {
+export const scopeFor = Effect.fn("Scope.scopeFor")(function* (
+  db: DB,
+  id: Session.ID,
+  read?: "attachments" | { file: string },
+): Effect.fn.Return<Scope | undefined> {
   const row = yield* db
     .select({ projectId: SessionTable.project_id, root: SessionTable.directory, workspace: SessionTable.workspace_id })
     .from(SessionTable)
@@ -177,11 +181,30 @@ export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Sessi
     .get()
     .pipe(Effect.orDie)
   if (!row || row.workspace || !(yield* bound(db, id))) return
-  return yield* current(db, row.projectId, row.root)
+  const scope = yield* current(db, row.projectId, row.root)
+  if (!read || (read !== "attachments" && includes(scope, path.resolve(scope.root, read.file)))) return scope
+  // Only delivered user messages count. Forks copy history, so require the original chat too.
+  const files = yield* db
+    .all<{ file: string }>(
+      sql`
+      SELECT DISTINCT attachment.value AS file
+      FROM ${SessionMessageTable} AS message, json_each(message.data, '$.metadata.documents.files') AS attachment
+      WHERE message.session_id = ${id} AND message.type = 'user'
+        AND json_extract(message.data, '$.metadata.documents.sessionID') = ${id}
+        AND (
+          SELECT type FROM ${SessionMessageTable}
+          WHERE session_id = ${id} AND (type = 'user'
+            OR (type = 'synthetic' AND json_extract(data, '$.metadata.source') = 'automation'))
+          ORDER BY seq DESC LIMIT 1
+        ) = 'user'
+    `,
+    )
+    .pipe(Effect.orDie)
+  return { ...scope, attachments: files.map((entry) => entry.file) }
 })
 
-export const check = (db: DB, id: Session.ID) =>
-  scopeFor(db, id).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
+export const check = (db: DB, id: Session.ID, read?: "attachments" | { file: string }) =>
+  scopeFor(db, id, read).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
 
 export const removed = "This file was removed from the deal, or was never added to it."
 
@@ -201,14 +224,15 @@ export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const relative = path.relative(scope.root, absolute)
   const [first] = relative.split(path.sep)
   const folder = scope.folders.includes(first!)
-  if (!includes(scope, absolute)) throw new Error("Outside selection")
-  if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
+  const attached = scope.attachments?.includes(absolute)
+  if (!attached && (!includes(scope, absolute) || !relative || first === ".." || path.isAbsolute(relative)))
+    throw new Error("Outside selection")
   const stat = await fs.lstat(absolute)
   // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
   if (stat.isSymbolicLink() || comparablePathKey(await fs.realpath(absolute)) !== comparablePathKey(absolute))
     throw new LinkError("Links are not followed")
   if (
-    !(stat.isFile() || (kind !== "file" && stat.isDirectory())) ||
+    !(stat.isFile() || (!attached && kind !== "file" && stat.isDirectory())) ||
     (first === relative && stat.isDirectory() !== folder)
   )
     throw new Error("Outside selection")
@@ -390,7 +414,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(
     toolNames.filter((name) => {
-      // Without a selection, `read` opens only the files beside the user's skills.
+      if (name === "financial_model" && scope.attachments?.length) return true
       if (name === "skill" || name === "read" || name === "calculator") return true
       if (name === "question" || name === "subagent" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
@@ -405,5 +429,5 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
 export const access = Effect.gen(function* () {
   if (!desktop) return
   const db = Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db
-  return (id: Session.ID) => check(db, id)
+  return (id: Session.ID, file?: string) => check(db, id, file ? { file } : undefined)
 })

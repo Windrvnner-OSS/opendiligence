@@ -401,7 +401,12 @@ const layer = Layer.effect(
               options: prepared.options,
               context:
                 Diligence.desktop && loaded.model.ref.providerID === "cohere-north"
-                  ? NorthFiles.context(prepared.context, kv, Diligence.check(db, sessionID), loaded.messages)
+                  ? NorthFiles.context(
+                      prepared.context,
+                      kv,
+                      Diligence.check(db, sessionID, "attachments"),
+                      loaded.messages,
+                    )
                   : prepared.context,
               retry: prepared.retry,
               executeTool: prepared.executeTool,

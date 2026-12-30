@@ -1,5 +1,6 @@
 export * as SessionPrompt from "./prompt.js"
 
+import { Documents } from "../diligence/documents.js"
 import { Diligence } from "../diligence/scope.js"
 import { Base64, FileAttachment } from "@opencode/schema/prompt"
 import { PromptInput } from "@opencode/schema/prompt-input"
@@ -51,17 +52,37 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     metadata: structuredClone(request.input.metadata),
     delivery: request.input.delivery ?? "steer",
   })
-  const prompt = yield* materialize(event.prompt, { stage: true, session: request.session, metadata: event.metadata })
+  const { documents, ...prompt } = yield* materialize(event.prompt, {
+    stage: true,
+    session: request.session,
+    metadata: event.metadata,
+  })
+  // Never accept a caller-supplied grant. A cancelled queue item leaves no permission behind.
+  const metadata =
+    Diligence.desktop && event.metadata
+      ? {
+          ...event.metadata,
+          documents: documents.length ? { sessionID: request.session.id, files: documents } : undefined,
+        }
+      : event.metadata
   return {
     type: "user",
-    payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
+    payload: SessionInbox.UserPayload.make({ ...prompt, metadata }),
     delivery: event.delivery,
   } satisfies SessionInbox.Item
 })
 
 // Rune also puts path references and comments directly into the prompt text.
 export const References = Schema.Struct({
-  attachments: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String }))),
+  attachments: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        path: Schema.String,
+        name: Schema.optional(Schema.String),
+        mime: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
   comments: Schema.optional(
     Schema.Array(
       Schema.Union([
@@ -84,6 +105,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   options: { stage: boolean; session?: Session.Info; metadata?: unknown },
 ) {
   const db = (yield* Database.Service).db
+  const documents: string[] = []
   const scope = Diligence.desktop && options.session ? yield* Diligence.scopeFor(db, options.session.id) : undefined
   if (Diligence.desktop) {
     if (!scope || !options.session)
@@ -92,7 +114,28 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
         message: "This chat belongs to an earlier installation or sign-in. Start a new chat.",
       })
     const refs = yield* Schema.decodeUnknownEffect(References)(options.metadata ?? {}).pipe(Effect.mapError(denied))
-    for (const ref of [...(refs.attachments ?? []), ...(refs.comments ?? [])]) {
+    for (const ref of refs.attachments ?? []) {
+      const file = path.resolve(scope.root, ref.path)
+      // Already selected files continue to follow the project's revocation rules.
+      if (Diligence.includes(scope, file)) {
+        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, file), catch: denied })
+        continue
+      }
+      if (
+        options.session.parentID ||
+        !path.isAbsolute(ref.path) ||
+        ref.name !== path.basename(file) ||
+        !ref.mime ||
+        !Documents.acceptsAttachment(file, ref.mime)
+      )
+        return yield* denied()
+      yield* Effect.tryPromise({
+        try: () => Diligence.resolveRead({ ...scope, attachments: [file] }, file, "file"),
+        catch: denied,
+      })
+      documents.push(file)
+    }
+    for (const ref of refs.comments ?? []) {
       if ("path" in ref) {
         yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, ref.path), catch: denied })
       } else if (ref.type === "quote" && ref.source) {
@@ -143,7 +186,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
       }),
     )
   })
-  return { text: input.text, agents: input.agents, files, skills: selected?.length ? selected : undefined }
+  return { text: input.text, agents: input.agents, files, documents, skills: selected?.length ? selected : undefined }
 })
 
 const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(function* (

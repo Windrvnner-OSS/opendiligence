@@ -102,7 +102,7 @@ export const Plugin = {
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: scoped
-            ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
+            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
             : description(false),
           input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
@@ -140,10 +140,15 @@ export const Plugin = {
                   }
                 }
                 const root = absolute === scope.root
-                const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
+                const local = relative(scope.root, absolute)
+                const outside = isAbsolute(local) || local.startsWith(".." + path.sep)
+                const resource = (outside ? absolute : local).split(path.sep).join("/") || "."
                 // Looked up each time, because the file can be removed from the deal meanwhile.
                 const validate = Effect.gen(function* () {
-                  const latest = yield* scoped(context.sessionID)
+                  const latest = yield* scoped(
+                    context.sessionID,
+                    root || context.automation || context.codemode ? undefined : absolute,
+                  )
                   if (latest.root !== scope.root || (root && latest.revision !== scope.revision))
                     return yield* new ToolFailure({ message: Diligence.removed })
                   if (root) return latest
@@ -161,8 +166,17 @@ export const Plugin = {
                   })
                   return latest
                 })
-                yield* validate
-                const target = yield* access.authorizeRead(absolute, context)
+                const attached = (yield* validate).attachments?.includes(absolute)
+                // Sending the file authorizes only this read. Never ask for (or save) access to its folder.
+                const target = attached
+                  ? yield* access.resolve({ path: absolute, kind: "file" })
+                  : yield* access.authorizeRead(absolute, context)
+                if (attached)
+                  yield* permission.assertNotDenied({
+                    action: "read",
+                    resources: [target.resource],
+                    ...Permission.invocation(context),
+                  })
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 const removals = store?.removals(scope.projectId)

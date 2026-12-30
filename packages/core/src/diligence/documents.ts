@@ -41,6 +41,12 @@ export function plain(file: string) {
   return textFormats.has(path.extname(file).toLowerCase())
 }
 
+// Rune sniffs other text files, including those without a familiar extension.
+export function acceptsAttachment(file: string, mime: string) {
+  const ext = path.extname(file).toLowerCase()
+  return formats.has(ext) || plain(file) || (!unsupported.has(ext) && mime === "text/plain")
+}
+
 export function workbook(file: string) {
   return workbooks.has(path.extname(file).toLowerCase())
 }

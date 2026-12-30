@@ -194,7 +194,7 @@ const layer = Layer.effect(
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
 
-      const scope = Diligence.desktop ? yield* Diligence.check(db, session.id) : undefined
+      const scope = Diligence.desktop ? yield* Diligence.check(db, session.id, "attachments") : undefined
       yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
@@ -256,7 +256,9 @@ const layer = Layer.effect(
         const hint =
           scope.files.length || scope.folders.length
             ? "Use read on . to list the selected files and folders."
-            : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
+            : scope.attachments?.length
+              ? "No project files are selected. Use read with the paths of documents attached to this conversation."
+              : "No files are selected. Ask the user to attach a document or select files or folders in Project Settings."
         const instructions = agent.info.instructions
         const system = [
           SessionSystemPrompt.make(tools.definitions.map((tool) => tool.name)),
