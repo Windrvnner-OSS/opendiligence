@@ -101,6 +101,7 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "deepseek",
       "deepseek-restart",
       "google",
+      "mixed-routes",
     ],
     "https://zenmux.ai": ["zenmux"],
     "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only", "go-routes"],
@@ -187,6 +188,12 @@ const unpriced = {
     },
   },
 }
+// Most models on this provider require the AI SDK, but one has a native route of its own.
+const sdk = {
+  ...unpriced,
+  id: "sdk",
+  api: { responses: { base_url: "https://mixed.example", sdk: { aisdk: "fixture-ai-provider" } } },
+}
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -216,7 +223,7 @@ const it = testEffect(
     ]),
     [
       App.node.replace(App.configured({ channel: "latest" })),
-      ...(scenario === "unknown-price"
+      ...(scenario === "unknown-price" || scenario === "mixed-routes"
         ? [
             ModelsDev.node.replace(
               Layer.effect(
@@ -225,6 +232,13 @@ const it = testEffect(
                   const data = yield* ModelsDev.decodeSnapshot(
                     JSON.stringify({
                       opencode: { id: "opencode", name: "OpenCode", env: ["OPENCODE_API_KEY"], models: { unpriced } },
+                      unsupported: { id: "unsupported", name: "SDK", env: ["SDK_KEY"], models: { sdk } },
+                      mixed: {
+                        id: "mixed",
+                        name: "Mixed",
+                        env: ["MIXED_KEY"],
+                        models: { sdk, another: { ...sdk, id: "another" }, unpriced },
+                      },
                     }),
                   ).pipe(Effect.orDie)
                   return ModelsDev.Service.of({ get: () => Effect.succeed(data), refresh: () => Effect.void })
@@ -315,6 +329,8 @@ const it = testEffect(
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
+          if (req.url === gateway + "/models" && entitlement)
+            return Response.json({ data: entitlement.map((id) => ({ id })) })
           if (req.url === gateway + "/models")
             return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
           if (req.url === copilot + "/models")
@@ -2215,6 +2231,26 @@ it.live("sidecar connection: " + scenario, () =>
       yield* record(choice)
       expect(sent.at(-1)?.method).toBe("POST")
       expect(yield* Effect.promise(() => sent.at(-1)!.json())).toMatchObject({ model: free })
+      return
+    }
+    if (scenario === "mixed-routes") {
+      const integrationID = Integration.ID.make("mixed")
+      const key = (model?: string) =>
+        integrations.connection.key({ integrationID, key: "fixture-key", answer: { baseURL: gateway }, model })
+      entitlement = ["sdk", "outside"]
+      const error = yield* connect("unsupported", "fixture-key", { baseURL: gateway }).pipe(Effect.flip)
+      expect(error.message).toContain("Custom provider")
+      for (const model of [undefined, "sdk", "outside"]) {
+        expect((yield* key(model).pipe(Effect.result))._tag).toBe("Failure")
+        expect((yield* Effect.promise(Installation.verified))?.state).toBe("setup")
+        expect(yield* credentials.all()).toHaveLength(0)
+      }
+      expect(sent.every((r) => r.url === gateway + "/models")).toBeTrue()
+      entitlement.push("unpriced")
+      yield* key()
+      const choices = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "unpriced"))
+      yield* record(choices.find((m) => m.id === "unpriced")!)
+      expect(sent.at(-1)?.url).toBe(gateway + "/responses")
       return
     }
     if (scenario === "unknown-price") {

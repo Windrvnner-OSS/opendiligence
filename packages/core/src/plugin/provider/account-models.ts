@@ -195,8 +195,14 @@ export const AccountModelsPlugin = define({
             ].find((policy) => policy?.effect === "deny")
             if (denied) return yield* Effect.fail(new Error(denied.message))
             const free = candidate?.allowFreeModels === true
+            // Desktop's ModelResolver cannot send through AI SDK packages. A model can
+            // override its provider's route, while a new ID inherits the provider's.
+            const item = catalog.get(provider)
+            const native = (m?: Model.Info) => !Provider.isAISDK(m?.package ?? item?.info.package)
             if (model !== undefined) {
-              const known = catalog.get(provider)?.models.find((m) => m.id === model)
+              const known = item?.models.find((m) => m.id === model)
+              if (!native(known))
+                return yield* Effect.fail(new Error("OpenDiligence cannot use this model. Choose another connection."))
               if (known && ((known.modelID ?? known.id) !== model || !known.enabled || !Model.isChat(known)))
                 return yield* Effect.fail(new Error(`${model} is not an available chat model.`))
               // OpenCode needs a supported catalog route. Only known free models require consent.
@@ -212,7 +218,13 @@ export const AccountModelsPlugin = define({
             // North and ChatGPT validate their own native model lists.
             if (!ids) return
             if (provider === custom && Array.from(ids).some((id) => ManualModels.normalize(id) === id)) return
-            if (usable(provider, (model) => ids.has(model.modelID ?? model.id), free)) return
+            if (usable(provider, (m) => ids.has(m.modelID ?? m.id) && native(m), free)) return
+            if (!native() && !usable(provider, native, true))
+              return yield* Effect.fail(
+                new Error(
+                  "No supported chat route. Choose another provider, or use Custom provider for an OpenAI-compatible endpoint.",
+                ),
+              )
             const hint =
               provider === "opencode" && !free
                 ? "Check model access or select “Allow OpenCode free models”."
