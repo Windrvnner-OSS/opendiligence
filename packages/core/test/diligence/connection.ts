@@ -194,6 +194,13 @@ const sdk = {
   id: "sdk",
   api: { responses: { base_url: "https://mixed.example", sdk: { aisdk: "fixture-ai-provider" } } },
 }
+const decision = {
+  ...unpriced,
+  id: "decision",
+  type: "decision",
+  modalities: { input: ["text"], output: ["decision"] },
+  api: { systemone: { base_url: gateway, sdk: { opencodeai: "@opencode/ai/providers/typesafe-ai/decisions" } } },
+}
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -233,6 +240,7 @@ const it = testEffect(
                     JSON.stringify({
                       opencode: { id: "opencode", name: "OpenCode", env: ["OPENCODE_API_KEY"], models: { unpriced } },
                       unsupported: { id: "unsupported", name: "SDK", env: ["SDK_KEY"], models: { sdk } },
+                      decisions: { id: "decisions", name: "Decisions", env: ["DECISION_KEY"], models: { decision } },
                       mixed: {
                         id: "mixed",
                         name: "Mixed",
@@ -2234,20 +2242,23 @@ it.live("sidecar connection: " + scenario, () =>
       return
     }
     if (scenario === "mixed-routes") {
-      const integrationID = Integration.ID.make("mixed")
-      const key = (model?: string) =>
-        integrations.connection.key({ integrationID, key: "fixture-key", answer: { baseURL: gateway }, model })
+      const key = (id: string, model?: string) =>
+        integrations.connection.key({
+          integrationID: Integration.ID.make(id),
+          key: "fixture-key",
+          answer: { baseURL: gateway },
+          model,
+        })
       entitlement = ["sdk", "outside"]
-      const error = yield* connect("unsupported", "fixture-key", { baseURL: gateway }).pipe(Effect.flip)
-      expect(error.message).toContain("Custom provider")
-      for (const model of [undefined, "sdk", "outside"]) {
-        expect((yield* key(model).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* key("unsupported").pipe(Effect.flip)).message).toContain("Custom provider")
+      for (const attempt of [key("decisions", "outside"), key("mixed"), key("mixed", "sdk"), key("mixed", "outside")]) {
+        expect((yield* attempt.pipe(Effect.result))._tag).toBe("Failure")
         expect((yield* Effect.promise(Installation.verified))?.state).toBe("setup")
         expect(yield* credentials.all()).toHaveLength(0)
       }
       expect(sent.every((r) => r.url === gateway + "/models")).toBeTrue()
       entitlement.push("unpriced")
-      yield* key()
+      yield* key("mixed")
       const choices = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "unpriced"))
       yield* record(choices.find((m) => m.id === "unpriced")!)
       expect(sent.at(-1)?.url).toBe(gateway + "/responses")
