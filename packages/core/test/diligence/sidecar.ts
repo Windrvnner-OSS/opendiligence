@@ -18,6 +18,7 @@ import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Documents } from "@opencode/core/diligence/documents"
 import { Installation } from "@opencode/core/diligence/installation"
+import { NorthFiles } from "@opencode/core/diligence/north-files"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
@@ -1080,7 +1081,47 @@ it.live("sent documents allow only this chat to read and model those files", () 
     expect(JSON.stringify((yield* read(selected)).content)).toContain("Selected")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     expect(yield* denied(selected)).toBe(true)
-    if (process.env.OPENDILIGENCE_OFFICE_ENGINE && process.env.OPENDILIGENCE_CALC_DIR) {
+    // A later selection and removal also revokes earlier sends, including pending prompts.
+    const local = path.join(location.directory, path.basename(text))
+    const workbook = path.join(location.directory, "Sent", "Forecast.xlsx")
+    const calc = process.env.OPENDILIGENCE_OFFICE_ENGINE && process.env.OPENDILIGENCE_CALC_DIR
+    yield* Effect.promise(() => Bun.write(local, "Project copy"))
+    if (calc) yield* Effect.promise(() => fs.copyFile(model, workbook))
+    yield* send(selected, text, ...(calc ? [workbook] : []))
+    yield* inbox.promote(sessionID, "input")
+    expect(yield* denied(selected)).toBe(false)
+    if (calc) yield* call("financial_model", { source: workbook, changes: [{ cell: "Forecast!A1", value: 2000 }] })
+    const history = yield* sessions.messages({ sessionID })
+    yield* send(local, selected)
+    const selection = { folders: ["Sent"], files: [path.basename(local)] }
+    yield* projects.update({ projectID: project.id, selection })
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    expect(yield* sessions.messages({ sessionID })).toEqual(history)
+    yield* inbox.promote(sessionID, "input")
+    for (const target of [selected, local]) {
+      expect(yield* denied(target)).toBe(true)
+      expect(yield* quote(target).pipe(Effect.isFailure)).toBe(true)
+      expect(yield* lines(target).pipe(Effect.isFailure)).toBe(true)
+    }
+    const upload = yield* NorthFiles.prepare("https://north.example/api", "synthetic", {
+      kv: yield* KV.Service,
+      account: sessionID,
+      scope: Diligence.check(db, sessionID, "attachments"),
+      reads: new Map([["read", selected]]),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, web))
+    expect(upload.notes.get(selected)).toBe(Diligence.removed)
+    expect(upload.ids).toEqual([])
+    expect(yield* denied(text)).toBe(false)
+    const recalculate = call("financial_model", { source: workbook, outputs: ["Forecast!A4"] })
+    if (calc) expect(yield* recalculate.pipe(Effect.isFailure)).toBe(true)
+    yield* send(selected, ...(calc ? [workbook] : []))
+    expect(yield* denied(selected)).toBe(true)
+    yield* inbox.promote(sessionID, "input")
+    expect(yield* denied(selected)).toBe(false)
+    expect(yield* denied(local)).toBe(true)
+    if (calc) {
+      const fresh = (yield* recalculate).content[0]
+      expect(JSON.parse(fresh?.type === "text" ? fresh.text : "")).toMatchObject({ outputs: [{ value: 2469.2 }] })
       const replay = yield* call("financial_model", { source: model, outputs: ["Forecast!A4"] })
       const answer = replay.content[0]
       expect(JSON.parse(answer?.type === "text" ? answer.text : "")).toMatchObject({ outputs: [{ value: 4000 }] })

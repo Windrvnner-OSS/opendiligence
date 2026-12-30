@@ -75,6 +75,9 @@ export const StoredSelection = Schema.Struct({
   qa: optional(SavedLog),
   logs: optional(Schema.Array(SavedLog)),
   web: optional(Schema.Boolean),
+  revocations: optional(
+    Schema.Struct({ generation: NonNegativeInt, paths: Schema.Record(Schema.String, NonNegativeInt) }),
+  ),
   revision: Schema.String,
 })
 export const SavedSelection = Schema.Struct({

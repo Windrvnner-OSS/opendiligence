@@ -9,7 +9,7 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { fileURLToPath } from "node:url"
 import { Project } from "@opencode/schema/project"
-import { comparablePathKey } from "@opencode/util/path"
+import { comparablePathKey, containsDirectory } from "@opencode/util/path"
 import type { Session } from "@opencode/schema/session"
 import { eq, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
@@ -55,11 +55,13 @@ const storedSelection = (value: KV.Value | undefined) => {
 
 function selected(project: Project.Info, value: Selection | undefined): Project.Info {
   if (value === undefined) return project
-  const { logs, web, ...selection } = value
+  const { logs, web } = value
   return {
     ...project,
     selection: {
-      ...selection,
+      files: value.files,
+      folders: value.folders,
+      revision: value.revision,
       ...((logs.length || web) && { experimental: { ...(logs.length && { qa: logs }), ...(web && { web }) } }),
     },
   }
@@ -97,13 +99,26 @@ export const update = Effect.fn("Scope.update")(function* (
   const web = input.experimental?.web ?? old?.web ?? false
   if (same && isDeepStrictEqual(logs, old?.logs ?? []) && web === (old?.web ?? false)) return { project: saved }
   // A change to only the logs or web access does not change read access.
-  const removed =
-    old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
-  const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
-  const value = { folders: [...input.folders], files: [...input.files], revision, logs, ...(web && { web }) }
+  const removed = [
+    ...(old?.folders ?? []).filter((name) => !input.folders.includes(name)),
+    ...(old?.files ?? []).filter((name) => !input.files.includes(name)),
+  ]
+  const revision = removed.length ? crypto.randomUUID() : (old?.revision ?? key)
+  // Keep only the last removal of each path. Other attachments survive a selection revision.
+  const generation = (old?.revocations?.generation ?? 0) + (removed.length ? 1 : 0)
+  const paths = { ...old?.revocations?.paths }
+  for (const name of removed) paths[comparablePathKey(path.join(project.canonical, name))] = generation
+  const value = {
+    folders: [...input.folders],
+    files: [...input.files],
+    revision,
+    logs,
+    ...(generation && { revocations: { generation, paths } }),
+    ...(web && { web }),
+  }
   if (!existing.length && logs.length) yield* retireCreations(kv, project.id, project.canonical)
   yield* kv.set(key, value)
-  if (removed && old) {
+  if (removed.length && old) {
     yield* kv.remove(identityKey(project.id, project.canonical))
     // Removing an unrelated file must not silently reset a sensitivity. Replay still
     // requires a fresh authorized read and the exact workbook digest.
@@ -189,9 +204,9 @@ export const scopeFor = Effect.fn("Scope.scopeFor")(function* (
   // A viewer click or quote is the user's own action even after a scheduled run.
   const reference = read !== "attachments" && read.reference
   const files = yield* db
-    .all<{ file: string }>(
+    .all<{ file: string; generation: number }>(
       sql`
-        SELECT DISTINCT attachment.value AS file
+        SELECT attachment.value AS file, max(coalesce(json_extract(message.data, '$.metadata.documents.generation'), 0)) AS generation
         FROM ${SessionMessageTable} AS message, json_each(message.data, '$.metadata.documents.files') AS attachment
         WHERE message.session_id = ${id} AND message.type = 'user'
           AND json_extract(message.data, '$.metadata.documents.sessionID') = ${id}
@@ -201,10 +216,15 @@ export const scopeFor = Effect.fn("Scope.scopeFor")(function* (
               OR (type = 'synthetic' AND json_extract(data, '$.metadata.source') = 'automation'))
             ORDER BY seq DESC LIMIT 1
           ) = 'user')
+        GROUP BY attachment.value
       `,
     )
     .pipe(Effect.orDie)
-  return { ...scope, attachments: files.map((entry) => entry.file) }
+  const revoked = Object.entries(scope.revocations?.paths ?? {})
+  const attachments = files
+    .filter((entry) => !revoked.some(([root, at]) => at > entry.generation && containsDirectory(root, entry.file)))
+    .map((entry) => entry.file)
+  return { ...scope, attachments }
 })
 
 export const check = (db: DB, id: Session.ID, read?: "attachments" | { file: string }) =>

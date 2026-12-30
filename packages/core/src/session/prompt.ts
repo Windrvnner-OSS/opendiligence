@@ -61,13 +61,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     metadata: event.metadata,
   })
   // Never accept a caller-supplied grant. A cancelled queue item leaves no permission behind.
-  const metadata =
-    Diligence.desktop && event.metadata
-      ? {
-          ...event.metadata,
-          documents: documents.length ? { sessionID: request.session.id, files: documents } : undefined,
-        }
-      : event.metadata
+  const metadata = Diligence.desktop && event.metadata ? { ...event.metadata, documents } : event.metadata
   return {
     type: "user",
     payload: SessionInbox.UserPayload.make({ ...prompt, metadata }),
@@ -108,7 +102,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   options: { stage: boolean; session?: Session.Info; metadata?: unknown },
 ) {
   const db = (yield* Database.Service).db
-  const documents: string[] = []
+  const attached: string[] = []
   const excerpts = new Set<PromptInput.FileAttachment>()
   const scope = Diligence.desktop && options.session ? yield* Diligence.scopeFor(db, options.session.id) : undefined
   if (Diligence.desktop) {
@@ -137,7 +131,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
         try: () => Diligence.resolveRead({ ...scope, attachments: [file] }, file, "file"),
         catch: denied,
       })
-      documents.push(file)
+      attached.push(file)
     }
     // Viewer comments and selected lines may reference an earlier attachment, never grant a new one.
     const session = options.session
@@ -210,6 +204,11 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
       }),
     )
   })
+  // A queued prompt keeps the grant it received at admission, even if delivered after removal.
+  const documents =
+    attached.length && options.session
+      ? { sessionID: options.session.id, files: attached, generation: scope?.revocations?.generation ?? 0 }
+      : undefined
   return { text: input.text, agents: input.agents, files, documents, skills: selected?.length ? selected : undefined }
 })
 
