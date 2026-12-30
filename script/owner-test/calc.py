@@ -1,4 +1,4 @@
-"""Stage the pinned, private Calc engine. Only the owner build reads the network."""
+"""Stage the pinned, private LibreOffice engine. Only the owner build reads the network."""
 import hashlib
 import json
 import os
@@ -22,11 +22,11 @@ ARCHIVES = {
 
 
 def linux(archive, work, dest):
-    # TDF's Calc, English, URE and PyUNO packages and their declared dependencies.
+    # TDF's Calc, Writer, English, URE and PyUNO packages and their declared dependencies.
     # Extract data only. No package registration, maintainer scripts or update service.
     packages = {
-        "libobasis26.8-" + name for name in ("calc", "core", "images", "ooofonts", "pyuno", "en-us")
-    } | {"libreoffice26.8", "libreoffice26.8-calc", "libreoffice26.8-ure", "libreoffice26.8-en-us"}
+        "libobasis26.8-" + name for name in ("calc", "writer", "core", "images", "ooofonts", "pyuno", "en-us")
+    } | {"libreoffice26.8", "libreoffice26.8-calc", "libreoffice26.8-writer", "libreoffice26.8-ure", "libreoffice26.8-en-us"}
     with tarfile.open(archive, "r|gz") as inputs:
         for member in inputs:
             name = Path(member.name).name
@@ -185,3 +185,9 @@ if not Path(encodings.__file__).resolve().is_relative_to(root):
     report = json.loads(result.stdout)
     if report.get("scenarios", [{}])[0].get("results", {}).get("Forecast!A4") != 4000:
         raise ValueError(f"Private Calc failed the forecasting check: {report}")
+
+    memo = worker.parents[1] / "test/fixtures/office/memo.docx"
+    preview = subprocess.run([*python, dest / "worker.py", "--word-preview"], cwd=temp, env=env, check=True,
+                             input=memo.read_bytes(), stdout=subprocess.PIPE, timeout=90)
+    if not preview.stdout.startswith(b"%PDF-") or not preview.stdout.rstrip().endswith(b"%%EOF"):
+        raise ValueError("Private Writer failed to export the Word preview")
