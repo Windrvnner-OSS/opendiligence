@@ -266,15 +266,22 @@ it.live("adding access keeps running chats valid, and removing it does not", () 
   }),
 )
 
-// The child loads all of Core and runs a dozen tests of its own: 7s alone, over a minute on a busy runner. Its own 25s
-// limit per test reports a hang, so it has to run out before the limit here.
-test("Rune sidecar enforces project access", async () => {
+// Each of these models can spend nearly two minutes in Calc. Give each its own installed
+// process so they don't share the access checks' deadline. Keep the child deadlines intact.
+const precision = "financial models use full-precision cells"
+const copies = "financial models retain separate working copies"
+
+async function sidecar(pattern: string) {
   await using app = await installation()
-  await runInstalled(app.file, ["./test/diligence/sidecar.ts"], {
+  await runInstalled(app.file, ["-t", pattern, "./test/diligence/sidecar.ts"], {
     timeout: process.env.OPENDILIGENCE_CALC_DIR ? 180000 : 25000,
     env: { ...process.env, OPENCODE_CLIENT: undefined },
   })
-}, 300_000)
+}
+
+test("Rune sidecar enforces project access", () => sidecar(`^(?!${precision}|${copies})`), 300_000)
+test(`Rune sidecar: ${precision}`, () => sidecar(`^${precision}`), 300_000)
+test.skipIf(!process.env.OPENDILIGENCE_CALC_DIR)(`Rune sidecar: ${copies}`, () => sidecar(`^${copies}`), 300_000)
 
 test("the installed app loads the user's own files and none from a deal folder", async () => {
   await using app = await installation()
