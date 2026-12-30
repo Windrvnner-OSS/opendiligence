@@ -2,6 +2,7 @@
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
+import { FileAccess } from "@opencode/core/file-access"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
 import SQLite from "bun:sqlite"
 import { afterAll, expect, test } from "bun:test"
@@ -125,6 +126,7 @@ const it = testEffect(
       KV.node,
       FSUtil.node,
       Global.node,
+      FileAccess.node,
       Permission.node,
       Form.node,
       PermissionSaved.node,
@@ -943,7 +945,7 @@ it.live("sent documents allow only this chat to read and model those files", () 
     const model = file("Forecast.xlsx")
     const fixture = (name: string) => path.join(import.meta.dir, "../fixtures", name)
     yield* Effect.promise(async () => {
-      await fs.writeFile(text, "Cash 125")
+      await fs.writeFile(text, "Cash 125\nRevenue 250")
       await fs.writeFile(neighbor, "Private")
       await fs.writeFile(file("denied.txt"), "Denied")
       await fs.copyFile(fixture("pdf/plain.pdf"), pdf)
@@ -996,12 +998,29 @@ it.live("sent documents allow only this chat to read and model those files", () 
     for (const id of [fork.id, other.id]) expect(yield* denied(text, id)).toBe(true)
     for (const name of [neighbor, downloads.path, file("denied.txt")]) expect(yield* denied(name)).toBe(true)
     expect((yield* send(downloads.path).pipe(Effect.result))._tag).toBe("Failure")
+    const lines = (file: string, comment = false, id = sessionID) =>
+      sessions.prompt({
+        sessionID: id,
+        text: "Explain",
+        files: [{ uri: pathToFileURL(file).href + "?start=1&end=1", name: path.basename(file) }],
+        metadata: comment ? { comments: [{ path: file }] } : undefined,
+        resume: false,
+      })
+    for (const target of [file("denied.txt"), neighbor, pdf])
+      expect(yield* lines(target).pipe(Effect.isFailure)).toBe(true)
+    expect(yield* lines(text, true, other.id).pipe(Effect.isFailure)).toBe(true)
     const external = (effect: "ask" | "deny") =>
       sessions.setPermissions({ sessionID, permissions: [{ action: "external_directory", resource: "*", effect }] })
     yield* external("deny")
     expect(yield* denied(text)).toBe(true)
+    expect(yield* lines(text).pipe(Effect.isFailure)).toBe(true)
     yield* external("ask")
     expect(yield* denied(text)).toBe(false)
+    for (const comment of [false, true]) {
+      const sent = yield* lines(text, comment)
+      expect(sent.payload.files).toMatchObject([{ data: Buffer.from("Cash 125").toString("base64") }])
+      yield* inbox.promote(sessionID, "input")
+    }
     expect((yield* context.select(sessionID)).tools.definitions.map((tool) => tool.name)).toEqual(
       [...withoutFiles, "financial_model"].toSorted(),
     )
@@ -1028,7 +1047,7 @@ it.live("sent documents allow only this chat to read and model those files", () 
     yield* quote(text)
     yield* inbox.promote(sessionID, "input")
     expect(yield* denied(neighbor)).toBe(true)
-    const computed = yield* call("calculator", { source: text, code: "return Number(input.split(' ')[1]) * 2" })
+    const computed = yield* call("calculator", { source: text, code: "return parseFloat(input.split(' ')[1]) * 2" })
     expect(JSON.stringify(computed.content)).toContain("250")
     if (process.env.OPENDILIGENCE_OFFICE_ENGINE) {
       const bytes = yield* Effect.promise(() => Bun.file(fixture("xlsx/financial-model.xlsx")).bytes())

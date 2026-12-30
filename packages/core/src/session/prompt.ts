@@ -12,6 +12,9 @@ import { Effect, Option, Schema } from "effect"
 import path from "path"
 import { fileURLToPath } from "url"
 import { Database } from "../database/database.js"
+import { Environment } from "../environment/index.js"
+import { FileAccess } from "../file-access.js"
+import { Permission } from "../permission.js"
 import { Image } from "../image.js"
 import { Mime } from "../mime.js"
 import { Plugin } from "../plugin/service.js"
@@ -106,6 +109,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
 ) {
   const db = (yield* Database.Service).db
   const documents: string[] = []
+  const excerpts = new Set<PromptInput.FileAttachment>()
   const scope = Diligence.desktop && options.session ? yield* Diligence.scopeFor(db, options.session.id) : undefined
   if (Diligence.desktop) {
     if (!scope || !options.session)
@@ -135,15 +139,25 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
       })
       documents.push(file)
     }
+    // Viewer comments and selected lines may reference an earlier attachment, never grant a new one.
+    const session = options.session
+    const reference = Effect.fnUntraced(function* (file: string, kind?: "file") {
+      const shared = yield* Diligence.scopeFor(db, session.id, { file, reference: true })
+      if (!shared) return yield* denied()
+      const absolute = yield* Effect.tryPromise({ try: () => Diligence.resolveRead(shared, file, kind), catch: denied })
+      if (!shared.attachments?.includes(absolute)) return false
+      const access = yield* FileAccess.Service
+      const permission = yield* Permission.Service
+      const target = yield* access.resolve({ path: absolute, kind: "file" }).pipe(Effect.mapError(denied))
+      if (target.absolute !== absolute || target.environment.id !== Environment.localID) return yield* denied()
+      yield* FileAccess.checkRead(permission, target, { sessionID: session.id, agent: session.agent }).pipe(
+        Effect.mapError(denied),
+      )
+      return true
+    })
     for (const ref of refs.comments ?? []) {
-      if ("path" in ref) {
-        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, ref.path), catch: denied })
-      } else if (ref.type === "quote" && ref.source) {
-        const file = ref.source.subject
-        const shared = yield* Diligence.scopeFor(db, options.session.id, { file, reference: true })
-        if (!shared) return yield* denied()
-        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(shared, file, "file"), catch: denied })
-      }
+      if ("path" in ref) yield* reference(ref.path)
+      else if (ref.type === "quote" && ref.source) yield* reference(ref.source.subject, "file")
     }
     for (const file of input.files ?? []) {
       if (file.source?.type !== "uri") {
@@ -154,6 +168,12 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
           continue
         }
       }
+      const url = options.stage && file.uri.startsWith("file:") && URL.parse(file.uri)
+      if (url && positiveInt(url.searchParams.get("start")) && positiveInt(url.searchParams.get("end"))) {
+        const path = yield* Effect.try({ try: () => fileURLToPath(url), catch: denied })
+        if (yield* reference(path, "file")) excerpts.add(file)
+        continue
+      }
       yield* Effect.tryPromise({
         try: () => Diligence.attachment(scope, file.uri),
         catch: denied,
@@ -161,7 +181,9 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
     }
   }
   const files = input.files
-    ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
+    ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage, excerpts.has(file)), {
+        concurrency: 8,
+      })
     : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
@@ -194,6 +216,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
 const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(function* (
   input: PromptInput.FileAttachment,
   stage: boolean,
+  excerpt: boolean,
 ) {
   // Stored blob bytes were normalized when first admitted, so a `media:` ref re-admits them unchanged.
   const ref = Schema.decodeUnknownOption(SessionStored.Ref)(input.uri)
@@ -228,6 +251,8 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     })
 
   const detected = resolved.mime ?? Mime.detect(resolved.bytes)
+  // A line selection must never inline an entire binary document.
+  if (excerpt && detected !== "text/plain") return yield* denied()
   if (Diligence.desktop && resolved.source.type === "inline" && !Mime.inlineImages.has(detected)) return yield* denied()
   const fileName = resolved.name ?? input.name
   const mime =
