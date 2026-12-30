@@ -57,6 +57,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
+import { decode, definition } from "@opencode/core/tool/runtime"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Bus } from "@opencode/core/bus"
 import { keepDatabase } from "../fixture/keep-database"
@@ -138,6 +139,7 @@ const it = testEffect(
       Plugin.node,
       Location.node,
       SavedText.node,
+      Tool.node,
       ToolOutput.node,
     ]),
     [
@@ -2147,6 +2149,23 @@ calc("only a human can enable embedded routines for this workbook version and co
     updated.writeUInt16LE(1, updated.length - 3)
     yield* Effect.promise(() => Bun.write(file, updated))
     expect((yield* lead.decide("allow")).outputs[0].value).toBeCloseTo(expected, 6)
+  }),
+)
+
+it.live("financial_model validates macro names locally without exporting the Unicode pattern", () =>
+  Effect.gen(function* () {
+    const tools = yield* Tool.Service
+    yield* Plugin.awaitActivation
+    const tool = (yield* tools.list()).find((tool) => tool.name === "financial_model")!
+    const source = "Loan.xlsm"
+    expect(yield* decode(tool, { source })).toEqual({ source })
+    for (const macro of ["Finance.SizeLoan", "模型_1.計算₂"])
+      expect(yield* decode(tool, { source, macro })).toEqual({ source, macro })
+    for (const macro of ["SizeLoan", "Finance.2Run", "Finance.Run()", "A.B.C"])
+      expect(yield* decode(tool, { source, macro }).pipe(Effect.isFailure)).toBe(true)
+    expect(definition(tool).inputSchema).toHaveProperty("properties.macro", {
+      anyOf: [{ type: "string" }, { type: "null" }],
+    })
   }),
 )
 
