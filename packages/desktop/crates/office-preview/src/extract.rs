@@ -33,6 +33,7 @@ pub struct Text {
     unread: BTreeMap<String, Vec<String>>,
     /// The drawings of the Word story being read that no paragraph has shown yet. None if they are not known.
     drawings: Option<VecDeque<Drawing>>,
+    hidden_merges: std::collections::BTreeSet<(String, u32)>,
     /// The comments of the workbook's sheets, by part, that no cell has shown yet. None if they could not be read.
     comments: Option<BTreeMap<String, Comments>>,
     bytes: usize,
@@ -262,7 +263,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 // The text itself shows where an object or a block is missing.
                 let shown = diagnostic.message.starts_with("An inline ") || diagnostic.message.ends_with(" block is not represented in the export.");
                 match diagnostic.code {
-                    DiagnosticCode::MergeContinuationContentOmitted => text.note(HIDDEN_MERGED.into()),
+                    DiagnosticCode::MergeContinuationContentOmitted => text.hidden_merge(diagnostic.anchor.as_ref()),
                     DiagnosticCode::ParseWarning => text.note("Some content could not be read".into()),
                     DiagnosticCode::UnsupportedContent if !shown => text.note("Some content could not be read".into()),
                     _ => {}
@@ -279,6 +280,9 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 };
                 text.drawings = drawings.remove(&story.story);
                 text.story_blocks(&story.blocks, &prefix);
+            }
+            if !text.hidden_merges.is_empty() {
+                text.note(HIDDEN_MERGED.into());
             }
             for other in others {
                 text.push("Text box".into(), other);
@@ -605,7 +609,7 @@ impl Text {
                     }
                     lines.push(Line { number: count.paragraphs, table: String::new(), text });
                 }
-                BlockKind::Table { table } => self.table(table, prefix, count, lines),
+                BlockKind::Table { table } => self.table(table, &block.anchor, prefix, count, lines),
                 BlockKind::ContentControl { blocks, .. } => self.blocks(blocks, prefix, count, lines),
                 BlockKind::Unsupported { element } => {
                     let what = match element.as_str() {
@@ -621,9 +625,10 @@ impl Text {
 
     // A table row is one line, so that its cells stay together and an empty one keeps its place. Contracts are also laid
     // out as tables, with whole clauses in a cell. Those keep a line for each paragraph.
-    fn table(&mut self, table: &TableData, prefix: &str, count: &mut Count, lines: &mut Vec<Line>) {
+    fn table(&mut self, table: &TableData, anchor: &docx_edit::structured::Anchor, prefix: &str, count: &mut Count, lines: &mut Vec<Line>) {
         count.tables += 1;
         let name = format!("table {}", count.tables);
+        self.locate_hidden_merge(anchor, prefix, &name);
         for (index, row) in table.rows.iter().enumerate() {
             let place = format!("{name}, row {}{}", index + 1, if row.header { ", header" } else { "" });
             let first = count.paragraphs + 1;

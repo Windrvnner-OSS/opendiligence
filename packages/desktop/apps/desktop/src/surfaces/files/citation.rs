@@ -138,6 +138,10 @@ pub(super) enum Jump {
     #[default]
     Idle,
     Checking(u64),
+    Lines {
+        source: Source,
+        range: (u32, u32),
+    },
     Pdf {
         source: Source,
         page: u32,
@@ -153,7 +157,7 @@ pub(super) enum Jump {
 }
 
 enum Event<'a> {
-    Check(u64),
+    Check(Option<u64>),
     Checked {
         ticket: u64,
         source: &'a Source,
@@ -177,6 +181,7 @@ pub(crate) struct Cited {
 enum Follow {
     Ignore,
     Apply,
+    ClearLines(Source, (u32, u32)),
     Page(u32),
     #[cfg(feature = "office")]
     Cell(Cited),
@@ -185,7 +190,12 @@ enum Follow {
 // A second click supersedes the first, including any late reader replies.
 fn step(state: &mut Jump, event: Event<'_>) -> Follow {
     match event {
-        Event::Check(ticket) => *state = Jump::Checking(ticket),
+        Event::Check(ticket) => {
+            let next = ticket.map_or(Jump::Idle, Jump::Checking);
+            if let Jump::Lines { source, range } = std::mem::replace(state, next) {
+                return Follow::ClearLines(source, range);
+            }
+        }
         Event::Checked {
             ticket,
             source,
@@ -199,6 +209,10 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
             #[cfg(not(feature = "office"))]
             let _ = (root, version);
             *state = match destination {
+                Some(Destination::Lines(first, last)) => Jump::Lines {
+                    source: source.clone(),
+                    range: (*first, *last),
+                },
                 Some(Destination::Page(page)) => Jump::Pdf {
                     source: source.clone(),
                     page: *page,
@@ -327,15 +341,32 @@ pub(crate) fn open_source(app: &mut App, source: Source) {
     check(app, source, Destination::Source);
 }
 
+// Retire the last citation before checking the next one. A different selection belongs to the
+// reader. A pending jump would otherwise put the old highlight back when the file finishes loading.
+fn begin(app: &mut App, ticket: Option<u64>) {
+    if let Follow::ClearLines(source, range) = step(app.kernel.slots.get_mut(&JUMP), Event::Check(ticket))
+        && let Some(ws) = app.files_mut().sessions.get_mut(&source.session)
+    {
+        if ws.pending_jump.get(&source.file) == Some(&range) {
+            ws.pending_jump.remove(&source.file);
+        }
+        if let Some(doc) = ws.docs.get_mut(&source.file)
+            && doc.selection().is_some_and(|s| (s.start, s.end) == range)
+        {
+            doc.set_selection(None);
+        }
+    }
+}
+
 fn check(app: &mut App, source: Source, destination: Destination) {
-    let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
     let Some(root) = app.session_directory(&source.session).map(str::to_owned) else {
         return unavailable(app);
     };
     if app.active_session_id() != Some(&source.session) || root.is_empty() || !app.live() {
         return unavailable(app);
     }
-    step(app.kernel.slots.get_mut(&JUMP), Event::Check(ticket));
+    let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
+    begin(app, Some(ticket));
     let mut route = format!(
         "/api/experimental/session/{}/citation?file={}",
         crate::switcher::encode(&source.session),
@@ -409,6 +440,7 @@ fn check(app: &mut App, source: Source, destination: Destination) {
 }
 
 fn unavailable(app: &mut App) {
+    begin(app, None);
     status_toast::say(
         app,
         "Source unavailable",

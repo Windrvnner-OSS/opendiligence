@@ -1324,6 +1324,25 @@ office("reads clause numbers, fields, table rows and text boxes of a Word docume
   }),
 )
 
+office("identifies the Word table where a merged cell hides text", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/terms.docx")
+    const cell = (text: string, merge = "") =>
+      `<w:tc><w:tcPr>${merge}</w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`
+    const table = (rows: string) => `<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>${rows}</w:tbl>`
+    const first = table(`<w:tr>${cell("Name")}${cell("Rate")}</w:tr>`)
+    const cap = `<w:tr>${cell("Cap")}${cell("5%", '<w:vMerge w:val="restart"/>')}</w:tr>`
+    const debt = `<w:tr>${cell("Debt")}${cell("97%", "<w:vMerge/>")}</w:tr>`
+    yield* files.write(file, word(first + "<w:p/>" + table(cap + debt), []))
+    const doc = yield* Documents.extract(proc, files, file, "terms.docx")
+    expect(doc.notice).toContain("Text that is hidden in merged table cells is left out: table 2")
+    expect(doc.lines.map(([, text]) => text)).toContain("Debt | [merged with the cell above]")
+    expect(JSON.stringify(doc.lines)).not.toContain("97%")
+  }),
+)
+
 office("preserves Word revisions and footnotes with equivalent XML prefixes", () =>
   Effect.gen(function* () {
     const body =
