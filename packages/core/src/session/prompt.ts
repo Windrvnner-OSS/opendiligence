@@ -95,8 +95,6 @@ export const References = Schema.Struct({
   ),
 })
 
-const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
-
 export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   input: PromptInput.Prompt,
   options: { stage: boolean; session?: Session.Info; metadata?: unknown },
@@ -105,6 +103,14 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   const attached: string[] = []
   const excerpts = new Set<PromptInput.FileAttachment>()
   const scope = Diligence.desktop && options.session ? yield* Diligence.scopeFor(db, options.session.id) : undefined
+  const denied = () =>
+    new AttachmentError({
+      uri: "",
+      message:
+        scope && !Diligence.hasProject(scope.projectId)
+          ? "Attach a supported document or image to this chat."
+          : "Choose a file enabled in Project Settings.",
+    })
   if (Diligence.desktop) {
     if (!scope || !options.session)
       return yield* new AttachmentError({
@@ -175,9 +181,13 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
     }
   }
   const files = input.files
-    ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage, excerpts.has(file)), {
-        concurrency: 8,
-      })
+    ? yield* Effect.forEach(
+        input.files,
+        (file) => materializeAttachment(file, options.stage, excerpts.has(file), denied),
+        {
+          concurrency: 8,
+        },
+      )
     : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
@@ -216,6 +226,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
   input: PromptInput.FileAttachment,
   stage: boolean,
   excerpt: boolean,
+  denied: () => AttachmentError,
 ) {
   // Stored blob bytes were normalized when first admitted, so a `media:` ref re-admits them unchanged.
   const ref = Schema.decodeUnknownOption(SessionStored.Ref)(input.uri)

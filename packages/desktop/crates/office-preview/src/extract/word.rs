@@ -1,12 +1,13 @@
 //! Word's structured reader expects the conventional w: prefix in some story parts.
 //! Resolve names in their XML scope before writing changes or parsing footnotes.
+use docx_edit::structured::Anchor;
 use quick_xml::{
     NsReader, Writer,
     events::{BytesEnd, BytesStart, Event},
     name::ResolveResult,
 };
 
-use super::Text;
+use super::{HIDDEN_MERGED, Text};
 
 const WORD: &[u8] = b"http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -15,6 +16,25 @@ fn word(ns: ResolveResult<'_>) -> bool {
 }
 
 impl Text {
+    // BetterOffice anchors this diagnostic to a table, not a specific continuation cell.
+    pub(super) fn hidden_merge(&mut self, anchor: Option<&Anchor>) {
+        if let Some(Anchor::Table { story, table_index }) = anchor {
+            self.hidden_merges.insert((story.clone(), *table_index));
+        } else {
+            self.note(HIDDEN_MERGED.into());
+        }
+    }
+
+    // Use the table number in the extracted text, which can differ from the source index.
+    pub(super) fn locate_hidden_merge(&mut self, anchor: &Anchor, prefix: &str, name: &str) {
+        if !self.hidden_merges.is_empty()
+            && let Anchor::Table { story, table_index } = anchor
+            && self.hidden_merges.remove(&(story.clone(), *table_index))
+        {
+            self.omit(HIDDEN_MERGED, format!("{prefix}{name}"));
+        }
+    }
+
     pub(super) fn word_part(&mut self, name: &str, part: &[u8]) -> Option<Vec<u8>> {
         let mut reader = NsReader::from_reader(part);
         reader.config_mut().allow_dangling_amp = true;

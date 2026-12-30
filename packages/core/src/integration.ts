@@ -515,7 +515,7 @@ const layer = Layer.effect(
             const prior = Installation.current()?.connection
             const previous = yield* credentials.get(id)
             const active = previous && (yield* credentials.list(input.integrationID)).at(-1)
-            yield* Effect.tryPromise(() => Installation.lock(connection))
+            yield* Effect.tryPromise({ try: () => Installation.lock(connection), catch: (cause) => cause })
             if (!previous) {
               if (model !== undefined) yield* ManualModels.add(kv, model)
               yield* publish
@@ -557,7 +557,9 @@ const layer = Layer.effect(
           }).pipe(
             Effect.uninterruptible,
             flock.withLock("diligence-installation"),
-            Effect.mapError(() => new Error(Installation.restore)),
+            Effect.mapError((error) =>
+              error instanceof Installation.KeyReplacementError ? error : new Error(Installation.restore),
+            ),
           ),
         )
       }

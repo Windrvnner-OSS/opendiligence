@@ -152,7 +152,11 @@ export const Plugin = {
           !scope.folders.length &&
           !scope.attachments?.includes(path.resolve(scope.root, source)))
       )
-        return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling a file." })
+        return yield* new ToolFailure({
+          message: Diligence.hasProject(scope.projectId)
+            ? "Choose inputs in Project Settings before modeling a file."
+            : "Ask the user to attach the document to this chat.",
+        })
       yield* permission.assert({ action, resources: [source ?? "inline"], ...Permission.invocation(call) })
       return scope
     })

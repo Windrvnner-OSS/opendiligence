@@ -1981,6 +1981,10 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
   }),
 )
 
+const runtime = process.env.OPENDILIGENCE_CALC_DIR
+const calc = runtime ? it.live : it.live.skip
+const vba = runtime && process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.live : it.live.skip
+
 const loan = Effect.fnUntraced(function* (runtime: string) {
   const projects = yield* Project.Service
   const location = yield* Location.Service
@@ -2016,11 +2020,9 @@ const loan = Effect.fnUntraced(function* (runtime: string) {
   return { location, source, file, bytes, select }
 })
 
-it.live("read shows original VBA across modules and pages without granting execution", () =>
+vba("read shows original VBA across modules and pages without granting execution", () =>
   Effect.gen(function* () {
-    const runtime = process.env.OPENDILIGENCE_CALC_DIR
-    if (!runtime || !process.env.OPENDILIGENCE_OFFICE_ENGINE) return
-    const { location, source, file, bytes, select } = yield* loan(runtime)
+    const { location, source, file, bytes, select } = yield* loan(runtime!)
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
     const forms = yield* Form.Service
@@ -2070,11 +2072,9 @@ it.live("read shows original VBA across modules and pages without granting execu
   }),
 )
 
-it.live("only a human can enable embedded routines for this workbook version and conversation", () =>
+calc("only a human can enable embedded routines for this workbook version and conversation", () =>
   Effect.gen(function* () {
-    const runtime = process.env.OPENDILIGENCE_CALC_DIR
-    if (!runtime) return
-    const { location, source, file, bytes, select } = yield* loan(runtime)
+    const { location, source, file, bytes, select } = yield* loan(runtime!)
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
     const forms = yield* Form.Service
@@ -2394,9 +2394,8 @@ it.live("financial models use full-precision cells and label estimates and incom
   }),
 )
 
-it.live("financial models retain separate working copies across switches and interruption", () =>
+calc("financial models retain separate working copies across switches and interruption", () =>
   Effect.gen(function* () {
-    if (!process.env.OPENDILIGENCE_CALC_DIR) return
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service

@@ -127,6 +127,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// Marks files pane state dirty when interior-mutable state (reply link answers) changed.
     fn touch_files(&self) {}
 
+    /// Saves the open document on an explicit Download click.
+    fn save_viewer_download(&self, name: &str, text: &str) -> Result<String, String> {
+        opencode_kit::client::save_download(name, text)
+    }
+
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
     /// Pinned physical local working directory of session `sid` (resolved once on first encounter

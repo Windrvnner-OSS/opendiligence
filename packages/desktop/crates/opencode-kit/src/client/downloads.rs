@@ -94,10 +94,16 @@ fn numbered_filename(safe_name: &str, n: u32) -> Cow<'_, str> {
 /// Saves in the configured Downloads folder, numbering existing copies and returning the actual path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_download(name: &str, json: &str) -> Result<String, String> {
+    let dir = DOWNLOADS.get().and_then(Option::as_deref).ok_or("No Downloads folder")?;
+    save_download_in(dir, name, json)
+}
+
+/// Uses the same name validation and copy numbering for a host-selected destination.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_download_in(dir: &std::path::Path, name: &str, text: &str) -> Result<String, String> {
     use std::io::Write as _;
 
     let safe_name = safe_download_filename(name)?;
-    let dir = DOWNLOADS.get().and_then(Option::as_deref).ok_or("No Downloads folder")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut comps = std::path::Path::new(safe_name).components();
     if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
@@ -110,7 +116,7 @@ pub fn save_download(name: &str, json: &str) -> Result<String, String> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        if let Err(e) = file.write_all(json.as_bytes()) {
+        if let Err(e) = file.write_all(text.as_bytes()) {
             drop(file);
             std::fs::remove_file(&path).ok();
             return Err(format!("{}: {e}", path.display()));

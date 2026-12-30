@@ -12,7 +12,7 @@ import { Skill } from "@opencode/core/skill"
 import { Agent } from "@opencode/core/agent"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
-import { afterAll, expect } from "bun:test"
+import { afterAll, expect, spyOn } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
@@ -2039,6 +2039,26 @@ it.live("sidecar connection: " + scenario, () =>
       const model = Model.Ref.make({ providerID: choice.providerID, id: choice.id })
       const chat = yield* sessions.create({ location, model, title: "Rotation" })
       const previous = yield* resolver.resolveModel(choice)
+      // Refuse only the final rename, after the credential store has accepted the new receipt.
+      const installed = Installation.current()
+      const original = yield* credentials.all()
+      const fs = yield* Effect.promise(() => import("node:fs"))
+      const rename = fs.renameSync
+      const blocked = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (to === file) throw new Error("Installation file is busy")
+        rename(from, to)
+      })
+      const failed = yield* connect("anthropic", "third").pipe(
+        Effect.flip,
+        Effect.ensuring(Effect.sync(() => blocked.mockRestore())),
+      )
+      expect(failed.message).toBe(
+        "The new API key couldn’t be saved. Your connection settings are unchanged. Please try again.",
+      )
+      expect(yield* Effect.promise(Installation.verified)).toEqual(installed)
+      expect(yield* credentials.all()).toEqual(original)
+
+      // The old key still sends, and retrying the same replacement succeeds.
       const arrived = Promise.withResolvers<void>()
       const held = Promise.withResolvers<void>()
       onReply = () => {

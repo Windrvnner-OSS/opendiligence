@@ -266,15 +266,37 @@ it.live("adding access keeps running chats valid, and removing it does not", () 
   }),
 )
 
-// The child loads all of Core and runs a dozen tests of its own: 7s alone, over a minute on a busy runner. Its own 25s
-// limit per test reports a hang, so it has to run out before the limit here.
-test("Rune sidecar enforces project access", async () => {
+// The installed child only reports failures to its parent. Register engine skips here too,
+// and keep the two long model runs off the access checks' deadline.
+const office = process.env.OPENDILIGENCE_OFFICE_ENGINE
+const calc = process.env.OPENDILIGENCE_CALC_DIR
+const models = [
+  { pattern: "read shows original VBA", skip: !office || !calc },
+  { pattern: "only a human can enable embedded routines", skip: !calc },
+  {
+    pattern: "financial models use full-precision cells",
+    name: office ? undefined : "calculator labels estimates and incomplete sources (PDF and text only)",
+    skip: false,
+  },
+  { pattern: "financial models retain separate working copies", skip: !calc },
+]
+
+async function sidecar(pattern: string) {
   await using app = await installation()
-  await runInstalled(app.file, ["./test/diligence/sidecar.ts"], {
-    timeout: process.env.OPENDILIGENCE_CALC_DIR ? 180000 : 25000,
+  await runInstalled(app.file, ["-t", pattern, "./test/diligence/sidecar.ts"], {
+    timeout: calc ? 180000 : 25000,
     env: { ...process.env, OPENCODE_CLIENT: undefined },
   })
-}, 300_000)
+}
+
+test(
+  "Rune sidecar enforces project access",
+  () => sidecar(`^(?!${models.map((model) => model.pattern).join("|")})`),
+  300_000,
+)
+for (const model of models) {
+  test.skipIf(model.skip)(`Rune sidecar: ${model.name ?? model.pattern}`, () => sidecar(`^${model.pattern}`), 300_000)
+}
 
 test("the installed app loads the user's own files and none from a deal folder", async () => {
   await using app = await installation()

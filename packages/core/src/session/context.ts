@@ -256,7 +256,9 @@ const layer = Layer.effect(
         const hint =
           scope.files.length || scope.folders.length
             ? "Use read on . to list the selected files and folders."
-            : "Use read for documents attached to this chat. For other files, ask the user to attach them or select them in Project Settings."
+            : Diligence.hasProject(scope.projectId)
+              ? "Use read for documents attached to this chat. For other files, ask the user to attach them or select them in Project Settings."
+              : "Use read for documents attached to this chat. Ask the user to attach any other documents you need."
         const instructions = agent.info.instructions
         const system = [
           SessionSystemPrompt.make(tools.definitions.map((tool) => tool.name)),
