@@ -348,7 +348,7 @@ fn documents_dir() -> Option<PathBuf> {
     {
         let home = rune::dirs::home()?;
         #[cfg(target_os = "linux")]
-        if let Some(dir) = crate::dirs::xdg_user_dir(&home, "XDG_DOCUMENTS_DIR=") {
+        if let Some(dir) = crate::dirs::xdg_user_dir(&home, "XDG_DOCUMENTS_DIR=").filter(|dir| dir != &home) {
             return Some(dir);
         }
         Some(home.join("Documents"))

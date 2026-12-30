@@ -153,7 +153,7 @@ pub(crate) fn xdg_user_dir(home: &std::path::Path, key: &str) -> Option<PathBuf>
     } else {
         PathBuf::from(value)
     };
-    (path.is_absolute() && path != home).then_some(path)
+    path.is_absolute().then_some(path)
 }
 
 /// The user's home folder as text (`USERPROFILE` on Windows), or empty when there is none.
