@@ -3,7 +3,8 @@ import path from "path"
 import { createServer } from "node:http"
 import { describe, expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Global } from "@opencode/util/global"
@@ -13,7 +14,10 @@ import { it } from "./lib/effect"
 
 const fixture = Effect.gen(function* () {
   const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+  const stalled = yield* Deferred.make<void>()
+  const release = yield* Deferred.make<void>()
   const state: {
+    stall?: string
     skills: unknown[]
     files: Record<string, string>
     requests: string[]
@@ -25,6 +29,10 @@ const fixture = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
       const url = new URL(request.url, base)
       state.requests.push(url.href)
+      if (url.pathname === state.stall) {
+        yield* Deferred.succeed(stalled, undefined)
+        yield* Deferred.await(release)
+      }
       const body =
         url.pathname === "/catalog/index.json" ? JSON.stringify({ skills: state.skills }) : state.files[url.pathname]
       return HttpServerResponse.text(body ?? "Not Found", { status: body === undefined ? 404 : 200 })
@@ -33,8 +41,11 @@ const fixture = Effect.gen(function* () {
   return {
     cache: tmp.path,
     base,
-    pull: (skills: unknown[], files: Record<string, string> = {}) =>
+    stalled: Deferred.await(stalled),
+    release: Deferred.succeed(release, undefined),
+    pull: (skills: unknown[], files: Record<string, string> = {}, stall?: string) =>
       Effect.gen(function* () {
+        state.stall = stall
         state.skills = skills
         state.files = files
         state.requests = []
@@ -79,6 +90,24 @@ describe("SkillDiscovery.pull", () => {
         expect(result.directories).toEqual([])
         expect(result.requests).toEqual([`${catalog.base}index.json`])
         expect(yield* Effect.promise(() => fs.readdir(catalog.cache))).toEqual([])
+      }),
+    )
+  }
+
+  for (const target of ["index.json", "deploy/SKILL.md"]) {
+    it.effect(
+      `skips an unresponsive ${target}`,
+      Effect.gen(function* () {
+        const catalog = yield* fixture
+        const pull = yield* catalog
+          .pull([{ name: "deploy", files: ["SKILL.md"] }], {}, `/catalog/${target}`)
+          .pipe(Effect.forkChild())
+        yield* catalog.stalled
+        yield* TestClock.adjust("10 seconds")
+        const result = yield* Fiber.join(pull)
+        yield* catalog.release
+        expect(result.directories).toEqual([])
+        expect(result.requests.at(-1)).toBe(`${catalog.base}${target}`)
       }),
     )
   }
