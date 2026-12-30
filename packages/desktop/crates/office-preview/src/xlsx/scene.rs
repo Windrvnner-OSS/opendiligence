@@ -28,13 +28,19 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, xlsx: &Xlsx) -> R
     let mut images = HashMap::new();
     // BetterOffice emits each chart segment and marker separately. Allocating Vello tiles
     // for a full chart clip per segment can exhaust the tile buffer and leave the old frame
-    // in the render target. Share a clip only across adjacent strokes and paths.
-    let shape_clip = |command: &DrawCmd| match command {
-        DrawCmd::Line { clip, .. } | DrawCmd::Path { clip, .. } => *clip,
-        _ => None,
-    };
-    for group in display_list.commands.chunk_by(|a, b| shape_clip(a) == shape_clip(b)) {
-        let result = paint_clipped(&mut scene, shape_clip(&group[0]).as_ref(), |scene| {
+    // in the render target. Keep one clip around the run, preserving draw order.
+    let mut commands = display_list.commands.as_slice();
+    while let Some(first) = commands.first() {
+        let clip = match first {
+            DrawCmd::Line { clip, .. } | DrawCmd::Path { clip, .. } => *clip,
+            _ => None,
+        };
+        let count = clip.map_or(1, |clip| {
+            1 + commands[1..].iter().take_while(|cmd| shares_clip(cmd, clip)).count()
+        });
+        let (group, rest) = commands.split_at(count);
+        commands = rest;
+        let result = paint_clipped(&mut scene, clip.as_ref(), |scene| {
             for command in group {
                 if let Err(reason) = translate_command(scene, command, &mut tiles, &mut images, ratio, xlsx) {
                     skipped.record(command_kind(command), reason);
@@ -48,6 +54,20 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, xlsx: &Xlsx) -> R
         }
     }
     Ok(PageScene { scene, width, height, skipped })
+}
+
+fn shares_clip(command: &DrawCmd, clip: DisplayRect) -> bool {
+    match command {
+        DrawCmd::Line { clip: next, .. } | DrawCmd::Path { clip: next, .. }
+        | DrawCmd::FillRect { clip: next, .. } => *next == Some(clip),
+        // A chart label between segments keeps its own narrower text clip.
+        DrawCmd::Text { chart: true, clip: label, .. } => {
+            label.x >= clip.x && label.y >= clip.y
+                && label.x + label.w <= clip.x + clip.w
+                && label.y + label.h <= clip.y + clip.h
+        }
+        _ => false,
+    }
 }
 
 /// One 8x8 tile per pattern and color pair, shared by every cell that uses it.

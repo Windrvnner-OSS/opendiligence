@@ -48,10 +48,15 @@ impl Docx {
         let _clear_measure_fonts = MeasureFontsGuard;
         let fonts = fonts::FontRegistry::load(&requirements, packs)?;
         let request = region_request(&package, Some(&fonts.chain_ids))?;
-        engine.layout_document_with_regions_retained_json(&request.to_string()).map_err(anyhow::Error::msg)?;
-        engine.build_display_list_frame(&json!({ "fontChains": fonts.chain_ids }).to_string(), 0).map_err(anyhow::Error::msg)?;
-        engine.apply_and_layout("body", 0).map_err(anyhow::Error::msg)?;
-        let display_list = engine.with_display_list(Clone::clone).context("the document produced no display list")?;
+        drop(package);
+        // A read-only preview needs a single layout with headers and footers. Building
+        // editor frames would encode a full frame, relayout after a nonexistent edit,
+        // encode another frame and clone the display list while both copies are live.
+        engine.layout_document_with_regions_retained(&request.to_string()).map_err(anyhow::Error::msg)?;
+        let (display_list, _unreadable) = engine
+            .retained_pages_display_list(&fonts.chain_ids, &|_| true)
+            .map_err(anyhow::Error::msg)?;
+        drop(engine);
         drop(_clear_measure_fonts);
         let images = images::ImageRegistry::load(bytes)?;
         Ok(Docx { display_list, fonts, images, wants_cjk })
