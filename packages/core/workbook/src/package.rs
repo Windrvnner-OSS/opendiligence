@@ -16,6 +16,11 @@ use std::collections::BTreeMap;
 const SIGNED: &str = "Refused: This workbook has a digital signature or macros, which the app can't keep. \
     Save a copy without them in Excel";
 
+fn protected_part(key: &str) -> bool {
+    let path = key.to_ascii_lowercase();
+    path.starts_with("_xmlsignatures/") || path.ends_with("vbaproject.bin")
+}
+
 fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     let mut parts = unzip_parts(bytes).map_err(|e| anyhow!(e))?;
     // The XML reader skips a byte order mark without counting it, so the places it gives would be off.
@@ -506,10 +511,7 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
     let mut original = unpack(source)?;
     let mut updates = BTreeMap::from_iter(unpack(&saved)?);
     for (key, data) in &mut original {
-        ensure!(
-            !key.starts_with("_xmlsignatures/") && !key.ends_with("vbaProject.bin"),
-            SIGNED
-        );
+        ensure!(!protected_part(key), SIGNED);
         if !addresses::is_worksheet(key) {
             continue;
         }
@@ -722,8 +724,7 @@ pub fn replace_text(
     texts: BTreeMap<(u32, u32), &str>,
 ) -> Result<Vec<u8>> {
     let mut parts = unpack(source)?;
-    ensure!(parts.iter().all(|(key, _)| !key.starts_with("_xmlsignatures/")
-        && !key.ends_with("vbaProject.bin")), SIGNED);
+    ensure!(!parts.iter().any(|(key, _)| protected_part(key)), SIGNED);
     let (_, data) = parts
         .iter_mut()
         .find(|(key, _)| key == sheet)
