@@ -2049,10 +2049,12 @@ it.live("sidecar connection: " + scenario, () =>
         rename(from, to)
       })
       const failed = yield* connect("anthropic", "third").pipe(
-        Effect.result,
+        Effect.flip,
         Effect.ensuring(Effect.sync(() => blocked.mockRestore())),
       )
-      expect(failed._tag).toBe("Failure")
+      expect(failed.message).toBe(
+        "The new API key couldn’t be saved. Your connection settings are unchanged. Please try again.",
+      )
       expect(yield* Effect.promise(Installation.verified)).toEqual(installed)
       expect(yield* credentials.all()).toEqual(original)
 

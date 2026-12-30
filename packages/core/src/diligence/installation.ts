@@ -18,6 +18,8 @@ export let desktop = typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGEN
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
 export const replaceKey = "Replace the API key in Settings → Providers → Replace API key."
 
+export class KeyReplacementError extends Error {}
+
 /** This computer's proxy settings stopped a request (packages/cli/src/system-proxy.ts). */
 export class ProxyError extends Error {
   constructor(
@@ -457,8 +459,12 @@ async function commit(next: NonNullable<ReturnType<typeof read>>) {
       marker?.connection?.method === "key" &&
       (await authority.read()) === expected &&
       active()
-    )
+    ) {
       await authority.save(receipt)
+      throw new KeyReplacementError(
+        "The new API key couldn’t be saved. Your connection settings are unchanged. Please try again.",
+      )
+    }
     throw new Error(restore)
   }
   receipt = expected
