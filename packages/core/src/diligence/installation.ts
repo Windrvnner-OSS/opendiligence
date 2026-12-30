@@ -448,7 +448,19 @@ async function commit(next: NonNullable<ReturnType<typeof read>>) {
   // Keep the stage on error; the OS store may have committed before throwing.
   await authority.save(expected)
   const installed = publish(file, expected)
-  if (!installed) throw new Error(restore)
+  if (!installed) {
+    // SQLite still holds the previous key. Restore its receipt only if our write is
+    // still current and the original locked marker is intact. Never restore setup.
+    if (
+      next.state === "locked" &&
+      receipt &&
+      marker?.connection?.method === "key" &&
+      (await authority.read()) === expected &&
+      active()
+    )
+      await authority.save(receipt)
+    throw new Error(restore)
+  }
   receipt = expected
   marker = installed
 }
