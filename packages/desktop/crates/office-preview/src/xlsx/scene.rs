@@ -26,9 +26,25 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, xlsx: &Xlsx) -> R
     let mut tiles = PatternTiles::default();
     // The scene retains pixels even after the workbook LRU evicts them. Share them across placements.
     let mut images = HashMap::new();
-    for command in &display_list.commands {
-        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, &mut images, ratio, xlsx) {
-            skipped.record(command_kind(command), reason);
+    // BetterOffice emits each chart segment and marker separately. Allocating Vello tiles
+    // for a full chart clip per segment can exhaust the tile buffer and leave the old frame
+    // in the render target. Share a clip only across adjacent strokes and paths.
+    let shape_clip = |command: &DrawCmd| match command {
+        DrawCmd::Line { clip, .. } | DrawCmd::Path { clip, .. } => *clip,
+        _ => None,
+    };
+    for group in display_list.commands.chunk_by(|a, b| shape_clip(a) == shape_clip(b)) {
+        let result = paint_clipped(&mut scene, shape_clip(&group[0]).as_ref(), |scene| {
+            for command in group {
+                if let Err(reason) = translate_command(scene, command, &mut tiles, &mut images, ratio, xlsx) {
+                    skipped.record(command_kind(command), reason);
+                }
+            }
+        });
+        if let Err(reason) = result {
+            for command in group {
+                skipped.record(command_kind(command), reason.clone());
+            }
         }
     }
     Ok(PageScene { scene, width, height, skipped })
@@ -158,17 +174,18 @@ fn translate_command(
             color,
             style,
             rail,
-            clip,
+            clip: _,
         } => {
             let line =
                 PreparedLine::new(*x1, *y1, *x2, *y2, *width, color, style.as_deref(), *rail)?.snapped(ratio);
-            paint_clipped(scene, clip.as_ref(), |scene| line.paint(scene))
+            line.paint(scene);
+            Ok(())
         }
         DrawCmd::Path {
             commands,
             fill,
             stroke,
-            clip,
+            clip: _,
         } => {
             let path = build_path(commands)?;
             let fill = strict_color(fill)?;
@@ -181,12 +198,11 @@ fn translate_command(
                     ))
                 })
                 .transpose()?;
-            paint_clipped(scene, clip.as_ref(), |scene| {
-                scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &path);
-                if let Some((stroke, color)) = &stroke {
-                    scene.stroke(stroke, Affine::IDENTITY, *color, None, &path);
-                }
-            })
+            scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &path);
+            if let Some((stroke, color)) = &stroke {
+                scene.stroke(stroke, Affine::IDENTITY, *color, None, &path);
+            }
+            Ok(())
         }
         DrawCmd::Text {
             x,
