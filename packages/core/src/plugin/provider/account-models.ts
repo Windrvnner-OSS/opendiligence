@@ -47,11 +47,13 @@ export const AccountModelsPlugin = define({
     const kv = yield* KV.Service
     const catalog = Installation.desktop ? yield* setupModels : undefined
     const azure = azureBearer(yield* AppProcess.Service)
-    // One deliberate `Reply OK` on the model's own route: no history, files, tools, retry or fallback.
-    const test = (
+    // Listed IDs need only a local route check. An explicit test sends one `Reply OK`
+    // on that same route with no history, files, tools, retry or fallback.
+    const checkModel = (
       provider: string,
       credential: Credential.Key | Credential.External,
       model: string,
+      mode: "route" | "test",
       candidate?: Installation.Connection,
     ) =>
       Effect.gen(function* () {
@@ -83,6 +85,8 @@ export const AccountModelsPlugin = define({
           candidate.account ? (language.api.baseURL ?? address) : address,
           language,
         )
+        if (!urls.length || language.id !== model) return yield* Effect.fail(new Error())
+        if (mode === "route") return
         let sent = false
         const fetch: typeof globalThis.fetch = Object.assign(
           async (input: Request | URL | string, init?: RequestInit) => {
@@ -91,7 +95,6 @@ export const AccountModelsPlugin = define({
               sent ||
               request.method !== "POST" ||
               !urls.includes(request.url) ||
-              language.id !== model ||
               !DiligenceSend.validBody(language, await request.clone().text())
             )
               throw new Error(Installation.restore)
@@ -126,6 +129,8 @@ export const AccountModelsPlugin = define({
         Effect.timeout("20 seconds"),
         // A provider's error can echo the key; say only what the user can act on.
         Effect.mapError((error) => {
+          if (mode === "route")
+            return new Error("This model has no supported chat route. Choose another model or provider.")
           const reason = error instanceof AIError ? error.reason : undefined
           const status = reason?.http?.status
           if (credential.type === "external" && (reason?._tag === "Authentication" || status === 401))
@@ -195,8 +200,14 @@ export const AccountModelsPlugin = define({
             ].find((policy) => policy?.effect === "deny")
             if (denied) return yield* Effect.fail(new Error(denied.message))
             const free = candidate?.allowFreeModels === true
+            // Desktop's ModelResolver cannot send through AI SDK packages. A model can
+            // override its provider's route, while a new ID inherits the provider's.
+            const item = catalog.get(provider)
+            const native = (m?: Model.Info) => !Provider.isAISDK(m?.package ?? item?.info.package)
             if (model !== undefined) {
-              const known = catalog.get(provider)?.models.find((m) => m.id === model)
+              const known = item?.models.find((m) => m.id === model)
+              if (!native(known))
+                return yield* Effect.fail(new Error("OpenDiligence cannot use this model. Choose another connection."))
               if (known && ((known.modelID ?? known.id) !== model || !known.enabled || !Model.isChat(known)))
                 return yield* Effect.fail(new Error(`${model} is not an available chat model.`))
               // OpenCode needs a supported catalog route. Only known free models require consent.
@@ -205,14 +216,24 @@ export const AccountModelsPlugin = define({
                 if (!free && Model.isFree(known))
                   return yield* Effect.fail(new Error("Free models need “Allow OpenCode free models”."))
               }
-              // A listed ID is confirmed. North and ChatGPT confirm their own.
-              if (ids?.has(model) || value.type === "oauth" || provider === "cohere-north") return
-              return yield* test(provider, value, model, candidate)
+              if (value.type === "oauth" || provider === "cohere-north") return
+              // An ID outside the bundle inherits the provider default, which can serve only video or decisions.
+              if (ids?.has(model)) {
+                if (known || provider === custom) return
+                return yield* checkModel(provider, value, model, "route", candidate)
+              }
+              return yield* checkModel(provider, value, model, "test", candidate)
             }
             // North and ChatGPT validate their own native model lists.
             if (!ids) return
             if (provider === custom && Array.from(ids).some((id) => ManualModels.normalize(id) === id)) return
-            if (usable(provider, (model) => ids.has(model.modelID ?? model.id), free)) return
+            if (usable(provider, (m) => ids.has(m.modelID ?? m.id) && native(m), free)) return
+            if (!native() && !usable(provider, native, true))
+              return yield* Effect.fail(
+                new Error(
+                  "No supported chat route. Choose another provider, or use Custom provider for an OpenAI-compatible endpoint.",
+                ),
+              )
             const hint =
               provider === "opencode" && !free
                 ? "Check model access or select “Allow OpenCode free models”."

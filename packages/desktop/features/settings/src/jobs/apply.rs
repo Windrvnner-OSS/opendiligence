@@ -152,13 +152,12 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         }
         SettingsReply::ProviderDisconnected { server, name, result } => {
             let ok = result.is_ok();
-            let installed = host.integrations(None).and_then(|items| items.first()).is_some_and(|i| i.installation.is_some());
             match result {
-                Ok(()) if installed => host.toast_succeed(
+                Ok(true) => host.toast_succeed(
                     format!("Signed out of {name}"),
                     "Sign in again to reopen your projects and chats.".to_owned(),
                 ),
-                Ok(()) => host.toast_succeed(
+                Ok(false) => host.toast_succeed(
                     t!("provider.disconnect.toast.disconnected.title", provider = name),
                     t!("provider.disconnect.toast.disconnected.description", provider = name),
                 ),

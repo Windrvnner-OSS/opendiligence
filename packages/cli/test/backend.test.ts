@@ -154,3 +154,21 @@ test.each([
   expect(await new Response(child.stderr).text()).toContain("Only the OpenDiligence local service is available.")
   expect(await Bun.file(path.join(dir.path, ".opendiligence", "installation.json")).exists()).toBe(false)
 })
+
+test("a missing OS receipt keeps the installation closed and reports credential recovery", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, ".opendiligence", "installation.json")
+  const marker = JSON.stringify({ id: crypto.randomUUID(), state: "setup" })
+  await Bun.write(file, marker)
+  const preload = path.join(dir.path, "store.ts")
+  await Bun.write(preload, 'Object.defineProperty(Bun, "secrets", { value: { get: async () => null } })')
+  const child = Bun.spawn(
+    [process.execPath, "--preload", preload, path.join(import.meta.dir, "../src/backend.ts"), "--installation"],
+    { env: isolatedEnv(dir.path, { USERPROFILE: dir.path }), stdout: "pipe", stderr: "pipe" },
+  )
+  const error = await new Response(child.stderr).text()
+  expect(await child.exited, error).toBe(3)
+  expect(error).toContain("credential store")
+  expect(await new Response(child.stdout).text()).toBe("")
+  expect(await Bun.file(file).text()).toBe(marker)
+})
