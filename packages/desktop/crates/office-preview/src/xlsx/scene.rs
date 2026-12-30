@@ -24,8 +24,10 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, xlsx: &Xlsx) -> R
     scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &Rect::new(0.0, 0.0, width, height));
     let mut skipped = Skipped::default();
     let mut tiles = PatternTiles::default();
+    // The scene retains pixels even after the workbook LRU evicts them. Share them across placements.
+    let mut images = HashMap::new();
     for command in &display_list.commands {
-        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, ratio, xlsx) {
+        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, &mut images, ratio, xlsx) {
             skipped.record(command_kind(command), reason);
         }
     }
@@ -72,16 +74,19 @@ fn translate_command(
     scene: &mut Scene,
     command: &DrawCmd,
     tiles: &mut PatternTiles,
+    images: &mut HashMap<Arc<str>, Result<ImageData, String>>,
     ratio: f32,
     xlsx: &Xlsx,
 ) -> Result<(), String> {
     match command {
         DrawCmd::Image { x, y, w, h, asset_id, crop, clip } => {
             let rect = rectangle(*x, *y, *w, *h, "image")?;
-            let image = xlsx.decoded_images.borrow_mut().get_or_decode(asset_id, || {
-                let bytes = xlsx.workbook.media_bytes(asset_id).map_err(|e| e.to_string())?;
-                decode_image(&bytes, asset_id)
-            })?;
+            let image = images.entry(asset_id.clone()).or_insert_with(|| {
+                xlsx.decoded_images.borrow_mut().get_or_decode(asset_id, || {
+                    let bytes = xlsx.workbook.media_bytes(asset_id).map_err(|e| e.to_string())?;
+                    decode_image(&bytes, asset_id)
+                })
+            }).clone()?;
             // Map the retained source pixels onto the frame. Filling just the frame trims the crop.
             let width = f64::from(image.width);
             let height = f64::from(image.height);
