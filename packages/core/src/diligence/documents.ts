@@ -290,6 +290,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
     let limit: string | undefined
     let size = 0
     for (let number = 1; number <= doc.numPages; number++) {
+      if (number > 1) await new Promise<void>((resolve) => setImmediate(resolve))
       signal.throwIfAborted()
       if (number > 2000 || size >= 8 * 1024 * 1024) {
         limit = `Extraction limit reached at page ${number}; pages ${number}–${doc.numPages} were not extracted`
