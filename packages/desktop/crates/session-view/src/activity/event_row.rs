@@ -564,7 +564,9 @@ fn subagent_tile<S: TimelineHost>(
     };
     let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
     let pres = tiles::present_subagent(p, stage, opts.status, events::subagent_status(e));
-    let shown_title = crate::tools::plain::one_line(&title);
+    let err = e.error.clone().or(run_err);
+    let shown_title = subagent_title(&title, err.as_deref());
+    let help = (e.failed || err.is_some()).then(|| shown_title.clone());
     let (title_el, rhs_agent) = if !shown_title.is_empty() {
         (subagent_title_el(shown_title, p.text), (!name.is_empty()).then_some(name.as_str()))
     } else {
@@ -588,7 +590,6 @@ fn subagent_tile<S: TimelineHost>(
         .and_then(|m| crate::pickers::mark::icon_for(&m.provider, None, Some(&m.id)))
         .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
     let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
-    let err = e.error.clone().or(run_err);
     let said = subagent_said(pres.a11y_word, &name, &title, err.as_deref());
     let mut line = match resolved.filter(|_| s.can_open_subagent()) {
         Some(child) => tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
@@ -596,8 +597,8 @@ fn subagent_tile<S: TimelineHost>(
         None => tiles::row_line("subagent-tile", slot_el, left, right)
             .label(said).role("group").hover_group().hover_motion(INSTANT, INSTANT),
     };
-    if let Some(err) = err {
-        line = line.help(err);
+    if let Some(help) = help {
+        line = line.help(help);
     }
     col().w_full().child(line)
 }
@@ -608,6 +609,15 @@ fn subagent_said(status: &str, name: &str, title: &str, error: Option<&str>) -> 
         Some(err) if base.is_empty() => err.to_owned(),
         Some(err) => format!("{base}, {err}"),
         None => base,
+    }
+}
+
+fn subagent_title(title: &str, error: Option<&str>) -> String {
+    let task = crate::tools::plain::one_line(title);
+    match error {
+        Some(reason) if task.is_empty() => reason.to_owned(),
+        Some(reason) => format!("{reason} · {task}"),
+        None => task,
     }
 }
 
@@ -656,11 +666,12 @@ fn subagent_classic<S: TimelineHost>(
     let word = text(status).key(m.word_key()).font(UI_MED).color(ink);
     let word = if animate { word.transition_motion(Spring::new(WORD_IN, 0.0), Spring::new(GLYPH_OUT, 0.0)) } else { word.transition(Transition::none()) };
     let badge = row().key("status").gap(6.0).center_y().child(el().key("bar").size(3.0, 10.0).radius(1.5).fill(ink)).child(word);
-    let shown_title = crate::tools::plain::one_line(&title);
+    let shown_title = subagent_title(&title, err.as_deref());
+    let help = (e.failed || err.is_some()).then(|| shown_title.clone());
     let mut line = row().key("subagent").h(28.0).gap(8.0).center_y().shrink().min_w(0.0).transition(Transition::none()).label(said);
     if animate { line = line.animate_layout().animated_changes().motion(SLIDE); }
-    if let Some(err) = err {
-        line = line.help(err);
+    if let Some(help) = help {
+        line = line.help(help);
     }
     let line = line
         .child(badge)

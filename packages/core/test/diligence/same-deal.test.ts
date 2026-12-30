@@ -18,8 +18,9 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
-import { SessionTable } from "@opencode/core/session/sql"
+import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Automation } from "@opencode/schema/automation"
 import { Session } from "@opencode/schema/session"
@@ -520,6 +521,31 @@ it.live("combining keeps the older address's access and Q&A setup when they were
     // Both had saved a workbook, so the one of the kept setup stays.
     expect(yield* kv.get(saveKey(to))).toEqual(first)
     expect(yield* kv.get(saveKey(from))).toBeUndefined()
+  }),
+)
+
+it.live("combining addresses cannot restore revoked attachments from the superseded selection", () =>
+  Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const { to, later } = yield* split(false, { at: 1000 })
+    const file = path.join(to.canonical, "Note.txt")
+    yield* write(to.canonical, ["Note.txt"])
+    // Delivered by a version that did not yet stamp attachments.
+    yield* db.insert(SessionMessageTable).values({
+      id: SessionMessage.ID.create(),
+      session_id: later,
+      seq: 1,
+      type: "user",
+      data: { text: "Review", time: { created: 1 }, metadata: { documents: { sessionID: later, files: [file] } } },
+    })
+    const check = Diligence.check(db, later, "attachments")
+    expect((yield* check).attachments).toEqual([file])
+    yield* select(to, 1200, { folders: [], files: ["Note.txt"] })
+    yield* select(to, 1500, { folders: [], files: [] })
+    expect((yield* check).attachments).toEqual([])
+    expect(yield* open(to.canonical)).toMatchObject({ status: "combined" })
+    expect(yield* access(to)).toEqual({ folders: ["VDR"], files: ["Model.txt"], log: qa.file })
+    expect((yield* check).attachments).toEqual([])
   }),
 )
 

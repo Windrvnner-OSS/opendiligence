@@ -53,10 +53,12 @@ function startExport(env, sid, bump) {
         const saved = await env.Workspace.SaveDownloadAsync(name, raw.length <= 1500000 ? json.pretty(raw) : raw);
         done();
         if (saved.error) return env.Toast.Error(I18n.T("export.failed.title"), saved.error);
+        const match = saved.path && saved.path.match(/[^/\\]+$/);
+        const filename = match ? match[0] : name;
         const notes = [];
         if (strippedMedia) notes.push("inline media omitted to fit memory");
         if (truncated) notes.push("truncated at 12 MB");
-        env.Toast.Info(I18n.T("export.success.title"), notes.length ? `${name} (${notes.join(", ")})` : I18n.T("export.success.description", { filename: name }));
+        env.Toast.Info(I18n.T("export.success.title"), notes.length ? `${filename} (${notes.join(", ")})` : I18n.T("export.success.description", { filename }));
     });
 }
 

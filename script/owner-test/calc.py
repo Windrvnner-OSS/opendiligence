@@ -9,7 +9,8 @@ import sys
 import tarfile
 
 VERSION = "26.8.4.1"
-BASE = f"https://downloadarchive.documentfoundation.org/libreoffice/old/{VERSION}"
+MIRROR = f"https://github.com/Windrvnner-OSS/opendiligence/releases/download/libreoffice-{VERSION}"
+SOURCE = f"https://download.documentfoundation.org/libreoffice/src/{VERSION.rpartition('.')[0]}"
 ARCHIVES = {
     "linux": (f"deb/x86_64/LibreOffice_{VERSION}_Linux_x86-64_deb.tar.gz", 222768289,
               "85f94dd96f82406b84270e3818666ef3a906a5963105fcf4c8e7724d3e6bff75"),
@@ -121,8 +122,8 @@ def seal(dest, worker, digest):
         "See LICENSE.html and NOTICE in this folder (on macOS, LibreOffice.app/Contents/Resources)\n"
         "for the full licenses and third-party acknowledgments.\n"
         "This app packages upstream executables with a private Python search path on Windows and Linux.\n"
-        f"Corresponding source and build instructions: {BASE}/src/libreoffice-{VERSION}.tar.xz\n"
-        f"Companion sources (dictionaries, translations and help): {BASE}/src/\n"
+        f"Corresponding source and build instructions: {SOURCE}/libreoffice-{VERSION}.tar.xz\n"
+        f"Companion sources (dictionaries, translations and help): {SOURCE}/\n"
         "Third-party source archives listed in download.lst: https://dev-www.libreoffice.org/src/\n",
         encoding="utf-8",
     )
@@ -135,7 +136,7 @@ def stage(work, engines, worker, download, digest):
     directory.mkdir()
     if not dest.exists():
         name, size, sha = ARCHIVES[sys.platform]
-        data = download(f"{BASE}/{name}", size)
+        data = download(f"{MIRROR}/{Path(name).name}", size)
         if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
             raise ValueError(f"Unexpected LibreOffice archive {name}")
         archive = directory / Path(name).name

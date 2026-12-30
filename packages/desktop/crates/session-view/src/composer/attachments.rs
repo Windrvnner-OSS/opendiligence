@@ -200,6 +200,9 @@ pub fn next_pasted_name(kind: &str, ext: &str, taken: impl Fn(&str) -> bool) -> 
     }
 }
 
+/// Said when an image is pasted or sent and the selected model takes no images.
+pub const NO_IMAGE_INPUT: &str = "The selected model does not support image attachments.";
+
 /// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`,
 /// enforcing the 20 MiB inline limit and the selected model's vision support with a clear toast.
 pub fn try_attach_pasted_image<S: ComposerHost>(
@@ -223,7 +226,7 @@ pub fn try_attach_pasted_image<S: ComposerHost>(
     }
     if !s.composer_accepts_images() {
         let title = opencode_i18n::t!("rune.attach.failed");
-        s.composer_paste_rejected(title, "The selected model does not support image attachments.");
+        s.composer_paste_rejected(title, NO_IMAGE_INPUT);
         return PasteOutcome::Rejected;
     }
     let name = next_pasted_image_name(s.composer_attachments(), ext);

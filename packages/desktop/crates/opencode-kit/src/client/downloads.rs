@@ -75,9 +75,27 @@ fn safe_download_filename(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-/// Writes `json` as `name` in the Downloads folder [`set_download_dir`] named; returns its path.
+#[cfg(not(target_arch = "wasm32"))]
+fn numbered_filename(safe_name: &str, n: u32) -> Cow<'_, str> {
+    if n == 0 {
+        return Cow::Borrowed(safe_name);
+    }
+    let suffix = format!(" ({n})");
+    let available = 255 - suffix.len();
+    // Keep the last extension unless it leaves no room for a stem. A leading dot is part of the name.
+    let (stem, ext) = match safe_name.rfind('.') {
+        Some(i) if i > 0 && safe_name.len() - i < available => safe_name.split_at(i),
+        _ => (safe_name, ""),
+    };
+    let prefix = &stem[..stem.floor_char_boundary(available - ext.len())];
+    Cow::Owned(format!("{prefix}{suffix}{ext}"))
+}
+
+/// Saves in the configured Downloads folder, numbering existing copies and returning the actual path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_download(name: &str, json: &str) -> Result<String, String> {
+    use std::io::Write as _;
+
     let safe_name = safe_download_filename(name)?;
     let dir = DOWNLOADS.get().and_then(Option::as_deref).ok_or("No Downloads folder")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -85,9 +103,21 @@ pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
         return Err("Refusing unsafe download filename".to_owned());
     }
-    let path = dir.join(safe_name);
-    std::fs::write(&path, json).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path.display().to_string())
+    for n in 0..10_000 {
+        let path = dir.join(numbered_filename(safe_name, n).as_ref());
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if let Err(e) = file.write_all(json.as_bytes()) {
+            drop(file);
+            std::fs::remove_file(&path).ok();
+            return Err(format!("{}: {e}", path.display()));
+        }
+        return Ok(path.display().to_string());
+    }
+    Err(format!("Too many existing copies of {safe_name}"))
 }
 
 #[cfg(target_arch = "wasm32")]

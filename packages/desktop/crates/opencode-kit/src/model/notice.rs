@@ -178,6 +178,18 @@ fn finished(m: &Value, description: Option<&str>, subagent: bool, bg: Option<&su
         return None;
     }
     let outcome = outcome_of(state);
+    // A reopened chat has the report but no live execution error. Keep the first
+    // line of a failed helper's explanation with its task, never its full output.
+    let data = if subagent && outcome == Outcome::Error
+        && let Some(line) = bg.and_then(|b| b.body.lines().map(str::trim).find(|s| !s.is_empty()))
+    {
+        let (mut reason, clipped) = super::one_line_prefix(line, 240);
+        if clipped { reason.push('…'); }
+        if let Some(task) = data { reason.push_str(" · "); reason.push_str(&task); }
+        Some(reason)
+    } else {
+        data
+    };
     let id = |k: &str| meta[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
     Some(NoticeKind::Finished(Finished {
         agent: subagent.then(|| id("agent")).flatten(),

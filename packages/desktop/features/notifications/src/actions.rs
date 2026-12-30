@@ -6,7 +6,7 @@
 //! answer whole (several questions, a request the window no longer holds) opens the session
 //! instead, as a click on the toast does.
 
-use opencode_kit::model::{FieldKind, Pending};
+use opencode_kit::model::{FieldKind, Pending, SaveScope};
 use serde_json::{Value, json};
 
 use crate::host::{NotificationReply, NotificationsHost};
@@ -52,13 +52,18 @@ pub(crate) fn ask_from_pending(pending: &Pending) -> Ask {
         Pending::Permission { id, action, .. } if action == "qa_write" => Ask::Form { request: id.clone() },
         // Keep the code execution warning and workbook name together in the full form.
         Pending::Form { id, kind: Some(kind), .. } if kind == "workbook-macros" => Ask::Form { request: id.clone() },
-        Pending::Permission { id, action, resources, .. } => {
+        Pending::Permission { id, action, resources, save, .. } => {
             let what = if resources.is_empty() {
                 action.clone()
             } else {
                 format!("{action}: {}", resources.join(", "))
             };
-            Ask::Permission { request: id.clone(), what: clip(&what) }
+            let what = if action == "read" && *save == SaveScope::All {
+                format!("{}\n{}", SaveScope::PROJECT_READ, clip(&what))
+            } else {
+                clip(&what)
+            };
+            Ask::Permission { request: id.clone(), what }
         }
         Pending::Form { id, secret: Some(_), .. } => Ask::Form { request: id.clone() },
         Pending::Form { id, title, fields, .. } => {

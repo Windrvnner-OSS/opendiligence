@@ -242,18 +242,6 @@ export function guarded(
     if (!token || !(yield* Effect.promise(Installation.verified))) return
     return { token, additional: saved.providerID === "cohere-north" && (yield* integrations.northIntegrations) }
   })
-  // Renewal replaces the installation marker, then the token. A request that lands in between waits for both.
-  const read = <A, E>(check: Effect.Effect<A | undefined, E>, signal: AbortSignal) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        for (let tries = renewable ? 20 : 0; ; tries--) {
-          const value = yield* check
-          if (value || !tries || login.aborted) return value
-          yield* Effect.sleep("50 millis")
-        }
-      }),
-      { signal },
-    )
   const guarded: typeof globalThis.fetch = Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
@@ -271,7 +259,7 @@ export function guarded(
         throw new Error("Choose a model available on the saved connection.")
       const exchange = async (request: Request) => {
         login.throwIfAborted()
-        const auth = await read(authorized, request.signal)
+        const auth = await Effect.runPromise(authorized, { signal: request.signal })
         const token = auth?.token
         login.throwIfAborted()
         const headers = request.headers
@@ -299,7 +287,7 @@ export function guarded(
         const verified =
           !login.aborted &&
           !request.signal.aborted &&
-          (await read(Effect.promise(Installation.verified), request.signal))
+          (await Effect.runPromise(Effect.promise(Installation.verified), { signal: request.signal }))
         login.throwIfAborted()
         if (request.signal.aborted || !verified) throw new Error(Installation.restore)
         return { token: token === external ? bearer(headers) : token, response }

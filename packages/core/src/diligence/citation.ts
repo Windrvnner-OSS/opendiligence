@@ -1,5 +1,6 @@
 export * as Citation from "./citation.js"
 
+import path from "node:path"
 import type { Session } from "@opencode/schema/session"
 import { AppProcess } from "@opencode/util/process"
 import { Effect } from "effect"
@@ -22,22 +23,25 @@ export const make = Effect.gen(function* () {
   return Effect.fn("Citation.check")(
     function* (sessionID: Session.ID, input: { file: string; location?: string }) {
       if (!Diligence.desktop || Installation.active()?.state !== "locked") return unavailable
-      if (input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part)))
+      const absolute = path.isAbsolute(input.file)
+      if (
+        !absolute &&
+        input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))
+      )
         return unavailable
-      const scope = yield* Diligence.scopeFor(db, sessionID)
-      if (!scope) return unavailable
+      const scope = yield* Diligence.scopeFor(db, sessionID, { file: input.file, reference: true })
+      if (!scope || (absolute && !scope.attachments?.includes(path.resolve(input.file)))) return unavailable
       const file = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, input.file, "file"))
       const access = yield* FileAccess.Service
       const target = yield* access.resolve({ path: file, kind: "file" })
-      if (target.absolute !== file || target.environment.id !== Environment.localID || target.externalDirectory)
+      if (
+        target.absolute !== file ||
+        target.environment.id !== Environment.localID ||
+        (target.externalDirectory && !absolute)
+      )
         return unavailable
       const permission = yield* Permission.Service
-      yield* permission.assertNotDenied({
-        sessionID,
-        agent: Agent.defaultID,
-        action: "read",
-        resources: [target.resource],
-      })
+      yield* FileAccess.checkRead(permission, target, { sessionID, agent: Agent.defaultID })
       const result = input.location
         ? yield* Documents.locate(proc, target.environment.files, target.absolute, input.location)
         : { status: "available" as const }

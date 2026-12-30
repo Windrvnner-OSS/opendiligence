@@ -55,6 +55,8 @@ export function detectMediaFromBase64(value: string) {
   return detectMedia(Buffer.from(head.slice(0, head.length - (head.length % 4)), "base64"))
 }
 
+export const inlineImages = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+
 // Audio and video formats Gemini, the main model family that accepts them, documents. Other containers stay binary files,
 // since a stored attachment the provider rejects would fail every later request.
 export const audioVideo = new Set([

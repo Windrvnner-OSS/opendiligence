@@ -4,7 +4,7 @@ import { Hash } from "@opencode/util/hash"
 import { NorthTools } from "../../diligence/north-tools.js"
 import type { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
-import { Effect, Result, Schema } from "effect"
+import { Duration, Effect, Result, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { Hosted, Reply } from "./cohere-north-chat.js"
 import { send } from "./cohere-north-auth.js"
@@ -13,6 +13,7 @@ export const northModelsKey = (baseURL: string, id: string, key: string) =>
   `cohere-north:${baseURL}:${id}:${SharedCache.fingerprint(key)}`
 
 export const providerID = Provider.ID.make("cohere-north")
+export const retry = Duration.seconds(30)
 const Summary = Schema.Struct({
   id: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
@@ -112,7 +113,7 @@ export const defaultAgent = Effect.fn("North.defaultAgent")(
   },
   Effect.timeoutOrElse({
     duration: "20 seconds",
-    orElse: () => Effect.fail(new Error("North agent lookup timed out.")),
+    orElse: () => Effect.fail(Object.assign(new Error("North agent lookup timed out."), { transient: true })),
   }),
 )
 
@@ -130,7 +131,7 @@ export const agentTools = Effect.fn("North.agentTools")(
   },
   Effect.timeoutOrElse({
     duration: "20 seconds",
-    orElse: () => Effect.fail(new Error("North tool discovery timed out.")),
+    orElse: () => Effect.fail(Object.assign(new Error("North tool discovery timed out."), { transient: true })),
   }),
 )
 
@@ -156,6 +157,7 @@ export const chatTools = Effect.fn("North.chatTools")(function* (
     .get({
       key: `${northModelsKey(baseURL, id, key)}:tools`,
       load: load.pipe(Effect.provideService(HttpClient.HttpClient, client)),
+      failureInterval: (error) => ("transient" in error && error.transient ? retry : undefined),
       keep: () => false,
     })
     .pipe(Effect.result)

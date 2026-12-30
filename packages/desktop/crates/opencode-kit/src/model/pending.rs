@@ -4,12 +4,33 @@ mod wire;
 
 use super::*;
 
+/// The saved patterns can be broader than the resources in this request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SaveScope {
+    None,
+    Patterns,
+    All,
+}
+
+impl SaveScope {
+    pub const PROJECT_READ: &str = "Allow always covers all files that need read approval in this project, including future requests. It won’t add files to the project or approve Q&A saves.";
+
+    fn from_patterns<'a>(patterns: impl Iterator<Item = &'a str>) -> Self {
+        let mut scope = Self::None;
+        for pattern in patterns {
+            if pattern == "*" { return Self::All; }
+            scope = Self::Patterns;
+        }
+        scope
+    }
+}
+
 /// Something a session is waiting on a person for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pending {
     /// A tool wants to run: `action` on `resources`. `input` is the tool's arguments as
     /// `key: value` lines, when the request carries them (`metadata.input`, an MCP tool's).
-    /// `can_save` reflects a non-empty `save` list (`session-permission-dock.tsx:55`), and
+    /// `save` reflects the scope of Allow always, and
     /// `required` reflects `metadata.required === true` (`opencode#67687`).
     Permission {
         id: String,
@@ -18,7 +39,7 @@ pub enum Pending {
         resources: Vec<String>,
         message: String,
         input: Vec<String>,
-        can_save: bool,
+        save: SaveScope,
         required: bool,
     },
     /// A form, such as the question tool's or a global MCP elicitation (`session == "global"`).
@@ -115,7 +136,7 @@ pub fn parse_permission(v: &Value) -> Option<Pending> {
             .flatten()
             .map(|(k, item)| format!("{k}: {}", item.as_str().map_or_else(|| item.to_string(), str::to_owned)))
             .collect(),
-        can_save: v["save"].as_array().is_some_and(|a| !a.is_empty()),
+        save: SaveScope::from_patterns(v["save"].as_array().into_iter().flatten().filter_map(Value::as_str)),
         required: v["metadata"]["required"].as_bool() == Some(true),
     })
 }

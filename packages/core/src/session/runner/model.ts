@@ -30,7 +30,8 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
   { providerID: Provider.ID, modelID: Model.ID },
 ) {
   override get message() {
-    if (Installation.desktop) return "Select an available model on the saved connection. " + Installation.restore
+    if (Installation.desktop)
+      return `${this.providerID}/${this.modelID} is unavailable on the saved connection. Choose another model for the chat or change the helper model in Settings > Roles.`
     if (this.providerID === "azure-cognitive-services")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")

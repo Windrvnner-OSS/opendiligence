@@ -64,6 +64,17 @@ export function externalDirectoryRequest(targets: readonly Target[]) {
   }
 }
 
+/** An explicit file attachment needs no further approval but still respects configured denials. */
+export const checkRead = Effect.fn("FileAccess.checkRead")(function* (
+  permission: Permission.Interface,
+  target: Target,
+  caller: Pick<Permission.AssertInput, "sessionID" | "agent" | "source">,
+) {
+  const external = externalDirectoryRequest([target])
+  if (external) yield* permission.assertNotDenied({ ...external, ...caller })
+  yield* permission.assertNotDenied({ action: "read", resources: [target.resource], ...caller })
+})
+
 /**
  * Identifies a target's file: the same path in two environments is two files. The id's length comes first so no
  * id and path can read as another pair's key, and the keys of one environment sort as its paths do.

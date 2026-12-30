@@ -224,8 +224,12 @@ fn open_artifact_menu(
                     else {
                         return;
                     };
-                    if let Err(e) = opencode_kit::client::save_download(&name, &text) {
-                        h.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), plain_error(&e));
+                    match opencode_kit::client::save_download(&name, &text) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Ok(path) => h.toast_succeed(opencode_i18n::t!("rune.mediaTool.saved").to_owned(), path),
+                        #[cfg(target_arch = "wasm32")]
+                        Ok(_) => {}
+                        Err(e) => h.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), plain_error(&e)),
                     }
                 }
                 Some("mode") => markdown::toggle_rendered(h, &sid, &at, tx),

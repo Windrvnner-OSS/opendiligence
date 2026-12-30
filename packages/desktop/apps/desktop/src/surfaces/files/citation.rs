@@ -289,11 +289,8 @@ fn classify(app: &App, href: &str) -> Option<Result<(Source, Destination), ()>> 
     }
     let link = links::classify(href, "", &app.link_directory(sid), &app.home_directory());
     match link {
-        Link::Inside {
-            path,
-            lines,
-            heading,
-        } => {
+        // Core checks an outside path against documents sent in this chat before the viewer can open it.
+        Link::Inside { path, lines, heading } | Link::Outside { path, lines, heading } => {
             let mut dest = Destination::parse(&path, lines, heading.as_deref())?;
             if let Some((start, end)) = lines
                 && !exact_lines(href, start, end)
@@ -308,11 +305,6 @@ fn classify(app: &App, href: &str) -> Option<Result<(Source, Destination), ()>> 
                 dest,
             )))
         }
-        Link::Outside {
-            path,
-            lines,
-            heading,
-        } if Destination::parse(&path, lines, heading.as_deref()).is_some() => Some(Err(())),
         Link::Machine { lines: Some(_), .. } | Link::Skill { lines: Some(_), .. } => Some(Err(())),
         _ => None,
     }

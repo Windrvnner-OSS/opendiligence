@@ -164,13 +164,8 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
         .visible(|st, _| cfg!(target_arch = "wasm32") && st.start_in == StartIn::Project),
     gen_switch_host("settings-auto-accept-permissions", "auto-accept-switch", key!("command.permissions.autoaccept.enable"), key!("settings.permissions.autoAccept.default.description"), |s| s.auto_accept, |s, on| s.set_auto_accept(on))
         .keywords("permissions approve allow auto accept default"),
-    {
-        let mut row = gen_switch("settings-show-custom-agents", "show-agent", key!("settings.general.row.showCustomAgents.title"), key!("settings.general.row.showCustomAgents.description"), |s| s.show_agent, |x, on| x.show_agent = on);
-        row.description = RowDescription::Dynamic(|_, host| {
-            Cow::Borrowed(host.agent_picker_description().unwrap_or_else(|| t!("settings.general.row.showCustomAgents.description")))
-        });
-        row.omit_search_description()
-    },
+    gen_switch("settings-show-custom-agents", "show-agent", key!("settings.general.row.showCustomAgents.title"), key!("settings.general.row.showCustomAgents.description"), |s| s.show_agent, |x, on| x.show_agent = on)
+        .omit_search_description(),
     gen_choice::<FollowUp>("settings-follow-up-behavior", "settings-follow-up-behavior-select", key!("settings.general.row.followUpBehavior.title"), RowDescription::Dynamic(follow_up_description), |s| s.follow_up.name(), |x, id| x.follow_up = FollowUp::parse(Some(id)))
         .keywords("queue steer follow up")
         .omit_search_description(),

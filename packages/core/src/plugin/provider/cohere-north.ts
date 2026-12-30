@@ -1,7 +1,7 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Model } from "@opencode/schema/model"
 import { Hash } from "@opencode/util/hash"
-import { Duration, Effect, Option, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
@@ -10,7 +10,7 @@ import { ManualModels } from "../../diligence/manual-models.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
-import { discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
+import { discover, providerID, northModelsKey, retry } from "./cohere-north-discovery.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -18,7 +18,6 @@ export { model } from "./cohere-north-chat.js"
 
 const integrationID = Integration.ID.make(providerID)
 const name = "Cohere North"
-const retry = Duration.seconds(30)
 const Models = Schema.Array(Model.Info)
 const decodeModels = Schema.decodeUnknownOption(Models)
 const encodeModels = Schema.encodeEffect(Models)

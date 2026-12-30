@@ -509,6 +509,40 @@ it.effect("reports missing hosted capabilities and discovery failures separately
   }),
 )
 
+for (const [failure, seconds] of [
+  [500, 30],
+  ["offline", 30],
+  [401, 600],
+  [403, 600],
+] as const) {
+  testEffect(PluginTestLayer).effect(`North retries hosted tool discovery after ${seconds}s (${failure})`, () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const cache = yield* SharedCache.Service
+      const log = recording(
+        Response.json(answer),
+        Response.json({ agent_id: "agent" }),
+        failure === "offline" ? new Error(failure) : new Response(null, { status: failure }),
+        Response.json(answer),
+        Response.json({ agent_id: "agent" }),
+        Response.json({ tools: defaults }),
+      )
+      const client = yield* HttpClient.HttpClient.pipe(Effect.provide(log.http))
+      const get = () => chatTools("https://north.example/api", "connection", "synthetic", kv, cache, client, false)
+      const failed = { northTools: [], northDiscoveryFailed: true }
+      expect(yield* get()).toEqual(failed)
+      yield* TestClock.adjust(`${seconds - 1} seconds`)
+      expect(yield* get()).toEqual(failed)
+      expect(log.sent).toHaveLength(3)
+      yield* TestClock.adjust("1 second")
+      expect((yield* get()).northTools).toEqual(available)
+      yield* TestClock.adjust("599 seconds")
+      expect((yield* get()).northTools).toEqual(available)
+      expect(log.sent).toHaveLength(6)
+    }),
+  )
+}
+
 it.effect("PDF requests respect the current hosted tool selection and an explicit no-tools choice", () =>
   Effect.gen(function* () {
     const model = yield* language()

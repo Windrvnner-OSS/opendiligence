@@ -9,20 +9,20 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { fileURLToPath } from "node:url"
 import { Project } from "@opencode/schema/project"
-import { comparablePathKey } from "@opencode/util/path"
+import { comparablePathKey, containsDirectory } from "@opencode/util/path"
 import type { Session } from "@opencode/schema/session"
 import { eq, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
-import { SessionTable } from "../session/sql.js"
+import { SessionMessageTable, SessionTable } from "../session/sql.js"
 
 // The backend binds its installation before importing the service graph.
 export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
 type Selection = NonNullable<ReturnType<typeof storedSelection>>
-export type Scope = Selection & { projectId: string; root: string }
+export type Scope = Selection & { projectId: string; root: string; attachments?: readonly string[] }
 export const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
 // Keep the previous storage key so an upgrade can still recognise a moved deal.
 export const identityKey = (id: string, root: string) => JSON.stringify(["deal_changes", id, root])
@@ -55,11 +55,13 @@ const storedSelection = (value: KV.Value | undefined) => {
 
 function selected(project: Project.Info, value: Selection | undefined): Project.Info {
   if (value === undefined) return project
-  const { logs, web, ...selection } = value
+  const { logs, web } = value
   return {
     ...project,
     selection: {
-      ...selection,
+      files: value.files,
+      folders: value.folders,
+      revision: value.revision,
       ...((logs.length || web) && { experimental: { ...(logs.length && { qa: logs }), ...(web && { web }) } }),
     },
   }
@@ -97,13 +99,26 @@ export const update = Effect.fn("Scope.update")(function* (
   const web = input.experimental?.web ?? old?.web ?? false
   if (same && isDeepStrictEqual(logs, old?.logs ?? []) && web === (old?.web ?? false)) return { project: saved }
   // A change to only the logs or web access does not change read access.
-  const removed =
-    old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
-  const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
-  const value = { folders: [...input.folders], files: [...input.files], revision, logs, ...(web && { web }) }
+  const removed = [
+    ...(old?.folders ?? []).filter((name) => !input.folders.includes(name)),
+    ...(old?.files ?? []).filter((name) => !input.files.includes(name)),
+  ]
+  const revision = removed.length ? crypto.randomUUID() : (old?.revision ?? key)
+  // Keep only the last removal of each path. Other attachments survive a selection revision.
+  const generation = (old?.revocations?.generation ?? 0) + (removed.length ? 1 : 0)
+  const paths = { ...old?.revocations?.paths }
+  for (const name of removed) paths[comparablePathKey(path.join(project.canonical, name))] = generation
+  const value = {
+    folders: [...input.folders],
+    files: [...input.files],
+    revision,
+    logs,
+    ...(generation && { revocations: { generation, paths } }),
+    ...(web && { web }),
+  }
   if (!existing.length && logs.length) yield* retireCreations(kv, project.id, project.canonical)
   yield* kv.set(key, value)
-  if (removed) {
+  if (removed.length && old) {
     yield* kv.remove(identityKey(project.id, project.canonical))
     // Removing an unrelated file must not silently reset a sensitivity. Replay still
     // requires a fresh authorized read and the exact workbook digest.
@@ -112,10 +127,12 @@ export const update = Effect.fn("Scope.update")(function* (
     ])
     for (const entry of yield* KV.scanAll(kv, "calc.session.")) {
       const record = Schema.decodeUnknownOption(model)(entry.value)
-      if (Option.isNone(record) || record.value.revision !== old?.revision) continue
-      const file = path.resolve(project.canonical, record.value.source)
-      if (includes({ ...input, root: project.canonical }, file)) yield* kv.set(entry.key, { ...record.value, revision })
-      else yield* kv.remove(entry.key)
+      if (Option.isNone(record) || record.value.revision !== old.revision) continue
+      const root = project.canonical
+      const file = path.resolve(root, record.value.source)
+      // An attachment that was never selected did not lose access.
+      if (includes({ ...old, root }, file) && !includes({ ...input, root }, file)) yield* kv.remove(entry.key)
+      else yield* kv.set(entry.key, { ...record.value, revision })
     }
   }
   // Keep Restore across unrelated source changes. Only removing or
@@ -169,7 +186,11 @@ export const bind = Effect.fn("Scope.bind")(function* (db: DB, id: Session.ID, p
 })
 
 /** What the chat's own deal has selected now. Look it up again after a wait, because a file can be removed meanwhile. */
-export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID) {
+export const scopeFor = Effect.fn("Scope.scopeFor")(function* (
+  db: DB,
+  id: Session.ID,
+  read?: "attachments" | { file: string; reference?: true },
+): Effect.fn.Return<Scope | undefined> {
   const row = yield* db
     .select({ projectId: SessionTable.project_id, root: SessionTable.directory, workspace: SessionTable.workspace_id })
     .from(SessionTable)
@@ -177,11 +198,37 @@ export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Sessi
     .get()
     .pipe(Effect.orDie)
   if (!row || row.workspace || !(yield* bound(db, id))) return
-  return yield* current(db, row.projectId, row.root)
+  const scope = yield* current(db, row.projectId, row.root)
+  if (!read || (read !== "attachments" && includes(scope, path.resolve(scope.root, read.file)))) return scope
+  // Only delivered user messages count. Forks copy history, so require the original chat too.
+  // A viewer click or quote is the user's own action even after a scheduled run.
+  const reference = read !== "attachments" && read.reference
+  const files = yield* db
+    .all<{ file: string; generation: number }>(
+      sql`
+        SELECT attachment.value AS file, max(coalesce(json_extract(message.data, '$.metadata.documents.generation'), 0)) AS generation
+        FROM ${SessionMessageTable} AS message, json_each(message.data, '$.metadata.documents.files') AS attachment
+        WHERE message.session_id = ${id} AND message.type = 'user'
+          AND json_extract(message.data, '$.metadata.documents.sessionID') = ${id}
+          AND (${reference ? 1 : 0} OR (
+            SELECT type FROM ${SessionMessageTable}
+            WHERE session_id = ${id} AND (type = 'user'
+              OR (type = 'synthetic' AND json_extract(data, '$.metadata.source') = 'automation'))
+            ORDER BY seq DESC LIMIT 1
+          ) = 'user')
+        GROUP BY attachment.value
+      `,
+    )
+    .pipe(Effect.orDie)
+  const revoked = Object.entries(scope.revocations?.paths ?? {})
+  const attachments = files
+    .filter((entry) => !revoked.some(([root, at]) => at > entry.generation && containsDirectory(root, entry.file)))
+    .map((entry) => entry.file)
+  return { ...scope, attachments }
 })
 
-export const check = (db: DB, id: Session.ID) =>
-  scopeFor(db, id).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
+export const check = (db: DB, id: Session.ID, read?: "attachments" | { file: string }) =>
+  scopeFor(db, id, read).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
 
 export const removed = "This file was removed from the deal, or was never added to it."
 
@@ -201,14 +248,15 @@ export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const relative = path.relative(scope.root, absolute)
   const [first] = relative.split(path.sep)
   const folder = scope.folders.includes(first!)
-  if (!includes(scope, absolute)) throw new Error("Outside selection")
-  if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
+  const attached = scope.attachments?.includes(absolute)
+  if (!attached && (!includes(scope, absolute) || !relative || first === ".." || path.isAbsolute(relative)))
+    throw new Error("Outside selection")
   const stat = await fs.lstat(absolute)
   // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
   if (stat.isSymbolicLink() || comparablePathKey(await fs.realpath(absolute)) !== comparablePathKey(absolute))
     throw new LinkError("Links are not followed")
   if (
-    !(stat.isFile() || (kind !== "file" && stat.isDirectory())) ||
+    !(stat.isFile() || (!attached && kind !== "file" && stat.isDirectory())) ||
     (first === relative && stat.isDirectory() !== folder)
   )
     throw new Error("Outside selection")
@@ -390,7 +438,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(
     toolNames.filter((name) => {
-      // Without a selection, `read` opens only the files beside the user's skills.
+      if (name === "financial_model" && scope.attachments?.length) return true
       if (name === "skill" || name === "read" || name === "calculator") return true
       if (name === "question" || name === "subagent" || name.startsWith("automation_")) return !reviewer
       if (name === "webfetch") return scope.web === true
@@ -405,5 +453,5 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
 export const access = Effect.gen(function* () {
   if (!desktop) return
   const db = Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db
-  return (id: Session.ID) => check(db, id)
+  return (id: Session.ID, file?: string) => check(db, id, file ? { file } : undefined)
 })

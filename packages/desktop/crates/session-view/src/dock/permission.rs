@@ -12,7 +12,7 @@
 //! goes and the next queued request (or the composer with its draft) takes its place
 //! (`permission-machine.ts`).
 
-use opencode_kit::model::Pending;
+use opencode_kit::model::{Pending, SaveScope};
 use rune::{El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
 
@@ -581,9 +581,9 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             session,
             action,
             resources,
-            message,
+            mut message,
             input,
-            can_save,
+            save,
             ..
         },
         total,
@@ -592,6 +592,10 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         return None;
     };
     let origin = origin(s, &session);
+    if action == "read" && save == SaveScope::All {
+        if !message.is_empty() { message.push('\n'); }
+        message.push_str(SaveScope::PROJECT_READ);
+    }
     let input_el = (!input.is_empty()).then(|| {
         let (vp, list) = permission_input_list(p, &input);
         crate::scroller::scroller("permission-input").build::<S>(p, vp, list)
@@ -623,7 +627,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             Variant::Ghost,
             "reject",
         ),
-        (can_save && action != "qa_write").then(|| {
+        (save != SaveScope::None && action != "qa_write").then(|| {
             answer(
                 "perm-always",
                 opencode_i18n::t!("ui.permission.allowAlways"),
