@@ -16,10 +16,10 @@ use net_trust::sidecar::{
 pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_symlink};
 
 /// The office engine revision this build speaks to. An engine's version is BetterOffice's semver
-/// (`0.5.1`) and this revision (`0.5.1.1` on disk, `0.5.1-1` in the release index). Bump it when
+/// (`0.8.1`) and this revision (`0.8.1.1` on disk, `0.8.1-1` in the release index). Bump it when
 /// the desktop requires a newer `apps/office-engine` protocol or behavior; desktop updates with the
 /// same revision reuse the already-installed engine without redownloading.
-pub const OFFICE_ENGINE_REVISION: u32 = 39;
+pub const OFFICE_ENGINE_REVISION: u32 = 40;
 
 pub const ENGINE_BUNDLE_NAME: &str = if cfg!(target_os = "macos") {
     "OpenCode Office Engine.app"

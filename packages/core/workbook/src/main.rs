@@ -384,7 +384,10 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         })
         .collect();
     let read = book
-        .read_cells(&ReadRequest { ranges })?
+        .read_cells(&ReadRequest {
+            ranges,
+            ..Default::default()
+        })?
         .ok()
         .context("Cannot read targets")?;
     let entry = &read.sheets[id.0 as usize];

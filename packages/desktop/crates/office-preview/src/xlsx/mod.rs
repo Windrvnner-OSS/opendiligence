@@ -9,6 +9,7 @@ mod scene;
 mod text;
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, anyhow};
@@ -21,6 +22,7 @@ use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
 use crate::fonts::{FontPacks, cjk_text};
+use crate::media::{DECODED_IMAGE_CACHE_BYTES, DecodedImageCache};
 use crate::rewrite::rewritten;
 use crate::shared::PageScene;
 
@@ -30,6 +32,7 @@ pub use links::{HyperlinkRegion, link_location, link_url};
 pub struct Xlsx {
     workbook: Workbook,
     fonts: text::SheetFonts,
+    decoded_images: RefCell<DecodedImageCache>,
     pub sheets: Vec<String>,
     /// The workbook holds Chinese, Japanese or Korean text.
     pub wants_cjk: bool,
@@ -150,7 +153,8 @@ impl Xlsx {
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());
-        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, results, cell_images: has_cell_images(bytes) })
+        let decoded_images = RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES));
+        Ok(Xlsx { workbook, fonts, decoded_images, sheets, wants_cjk, results, cell_images: has_cell_images(bytes) })
     }
 
     pub fn layout(&mut self, sheet: usize) -> Result<SheetLayout> {
@@ -219,7 +223,7 @@ impl Xlsx {
             sheet_id: format!("sheet:{sheet}"),
             range: RangeAddress::RowCol { start: betteroffice_xlsx::CellPosition { row: top, col: left }, end: betteroffice_xlsx::CellPosition { row: bottom, col: right } },
         };
-        let read = self.workbook.read_cells(&ReadRequest { ranges: vec![target] })?.map_err(|refusal| anyhow::anyhow!("{refusal:?}"))?;
+        let read = self.workbook.read_cells(&ReadRequest { ranges: vec![target], ..ReadRequest::default() })?.map_err(|refusal| anyhow::anyhow!("{refusal:?}"))?;
         let cells = read.ranges.into_iter().next().map(|r| r.cells).unwrap_or_default();
         Ok(cells.into_iter().map(|row| row.into_iter().map(|cell| CellText { literal: literal(&cell), text: cell.display_text }).collect()).collect())
     }
@@ -237,7 +241,7 @@ impl Xlsx {
     pub fn frame(&self, sheet: usize, x: f64, y: f64, width: f64, height: f64, ratio: f64) -> Result<SheetFrame> {
         let viewport = Viewport { x: x.max(0.0) as f32, y: y.max(0.0) as f32, width: width.max(1.0) as f32, height: height.max(1.0) as f32 };
         let list = self.workbook.display_list_for(SheetId(u32::try_from(sheet).context("sheet index")?), &viewport)?;
-        Ok(SheetFrame { page: scene::translate_sheet(&list, ratio as f32, &self.fonts)?, grid: list.grid, links: list.hyperlinks })
+        Ok(SheetFrame { page: scene::translate_sheet(&list, ratio as f32, self)?, grid: list.grid, links: list.hyperlinks })
     }
 }
 

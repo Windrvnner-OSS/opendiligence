@@ -10,9 +10,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "alloc-no-stdlib"
-version = "2.0.4"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
 
 [[package]]
 name = "allocator-api2"
@@ -34,6 +34,15 @@ name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
+name = "ar_archive_writer"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
+dependencies = [
+ "object",
+]
 
 [[package]]
 name = "arc-swap"
@@ -117,14 +126,15 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "betteroffice-base-latin"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 
 [[package]]
 name = "betteroffice-docx-edit"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-drawingml",
@@ -133,6 +143,7 @@ dependencies = [
  "betteroffice-opc",
  "foldhash",
  "libm",
+ "memchr",
  "ryu-js",
  "serde",
  "serde_json",
@@ -144,8 +155,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-layout"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-text",
@@ -161,8 +172,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-parse"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -175,17 +186,19 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "stacker",
  "thiserror",
 ]
 
 [[package]]
 name = "betteroffice-docx-raster"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
  "betteroffice-drawingml",
+ "betteroffice-fonts",
  "betteroffice-metafile",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
@@ -196,8 +209,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-drawingml"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -210,8 +223,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-fonts-intl",
  "betteroffice-fonts-latin",
@@ -225,18 +238,18 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts-intl"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 
 [[package]]
 name = "betteroffice-fonts-latin"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 
 [[package]]
 name = "betteroffice-metafile"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -245,13 +258,13 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-diff"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 
 [[package]]
 name = "betteroffice-ooxml-raster"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-text",
@@ -266,15 +279,16 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-text"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-drawingml",
+ "i_overlay",
  "rustybuzz",
  "serde",
  "serde_json",
- "skrifa",
+ "skrifa 0.45.1",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
@@ -282,8 +296,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-opc"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "js-sys",
  "quick-xml 0.41.0",
@@ -292,9 +306,10 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
+ "betteroffice-base-latin",
  "betteroffice-fonts",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
@@ -304,13 +319,14 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-edit"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-metafile",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-text",
  "betteroffice-pptx-parse",
  "serde",
  "serde_json",
@@ -321,8 +337,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-parse"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -335,10 +351,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-raster"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
+ "betteroffice-fonts",
  "betteroffice-metafile",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
@@ -351,8 +368,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-render"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-metafile",
@@ -369,8 +386,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -390,17 +407,18 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-calc"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-xlsx-model",
+ "hashbrown 0.17.2",
  "libm",
 ]
 
 [[package]]
 name = "betteroffice-xlsx-model"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "libm",
  "serde",
@@ -408,8 +426,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-ops"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
@@ -420,23 +438,26 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-parse"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
+ "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
+ "memchr",
  "quick-xml 0.41.0",
  "serde",
 ]
 
 [[package]]
 name = "betteroffice-xlsx-raster"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-xlsx-render",
+ "image",
  "libm",
  "rustybuzz",
  "tiny-skia",
@@ -445,11 +466,12 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-render"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-model",
+ "betteroffice-xlsx-parse",
  "hashbrown 0.17.2",
  "libm",
  "serde",
@@ -497,9 +519,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "5.0.3"
+version = "6.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
 dependencies = [
  "alloc-no-stdlib",
 ]
@@ -1037,7 +1059,7 @@ checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
 dependencies = [
  "bitflags",
  "bytemuck",
- "read-fonts",
+ "read-fonts 0.41.0",
  "smallvec",
 ]
 
@@ -1068,6 +1090,48 @@ dependencies = [
  "equivalent",
  "foldhash",
 ]
+
+[[package]]
+name = "i_float"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f22f48d61ab8407d1764ce387d6688028fb936c9f0e748f41c523ef90a29d449"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "i_key_sort"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14269ee362009550495e20650ff3c2bca14a8147fe251e216760381ffed90b6f"
+
+[[package]]
+name = "i_overlay"
+version = "9.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ea6d146a0109540379a0675cda4672426091ed788416d9e084f4e2d6d24ee7b"
+dependencies = [
+ "i_float",
+ "i_key_sort",
+ "i_shape",
+ "i_tree",
+]
+
+[[package]]
+name = "i_shape"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa1878f91ef7921feaf1b2346253ebc5e661878b22d5715195c1d5dcf0f20ae5"
+dependencies = [
+ "i_float",
+]
+
+[[package]]
+name = "i_tree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048af31de955890c62a8506fec511335a5089e91e1c516537add16f96c507d84"
 
 [[package]]
 name = "image"
@@ -1214,9 +1278,9 @@ dependencies = [
 
 [[package]]
 name = "libm"
-version = "0.2.15"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "linebender_resource_handle"
@@ -1444,6 +1508,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "office-preview"
 version = "0.1.0"
 dependencies = [
@@ -1490,7 +1563,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opencode-office-engine"
-version = "0.5.1"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "calamine",
@@ -1638,6 +1711,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "psm"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
+dependencies = [
+ "ar_archive_writer",
+ "cc",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1713,6 +1796,17 @@ name = "read-fonts"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+dependencies = [
+ "bytemuck",
+ "font-types",
+ "once_cell",
+]
+
+[[package]]
+name = "read-fonts"
+version = "0.42.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c69341f5f744623061a258e9d06a0213783a89ec23b6efb88a1c0c4ed285559"
 dependencies = [
  "bytemuck",
  "font-types",
@@ -1917,7 +2011,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
 dependencies = [
  "bytemuck",
- "read-fonts",
+ "read-fonts 0.41.0",
+]
+
+[[package]]
+name = "skrifa"
+version = "0.45.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd5b090b1690f1c63a8659574ea987c557f1cc571e24dedcba89458f32d0ccb5"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.42.1",
 ]
 
 [[package]]
@@ -1960,6 +2064,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1982,9 +2099,9 @@ checksum = "0193cc4331cfd2f3d2011ef287590868599a2f33c3e69bc22c1a3d3acf9e02fb"
 
 [[package]]
 name = "svgtypes"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "695b5790b3131dafa99b3bbfd25a216edb3d216dad9ca208d4657bfb8f2abc3d"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
 dependencies = [
  "kurbo",
  "siphasher",
@@ -2200,7 +2317,7 @@ dependencies = [
  "roxmltree",
  "simplecss",
  "siphasher",
- "skrifa",
+ "skrifa 0.44.0",
  "strict-num",
  "svgtypes",
  "tiny-skia-path",
@@ -2231,7 +2348,7 @@ dependencies = [
  "log",
  "peniko",
  "png",
- "skrifa",
+ "skrifa 0.44.0",
  "static_assertions",
  "thiserror",
  "vello_encoding",
@@ -2248,7 +2365,7 @@ dependencies = [
  "bytemuck",
  "guillotiere",
  "peniko",
- "skrifa",
+ "skrifa 0.44.0",
  "smallvec",
 ]
 
@@ -2667,9 +2784,9 @@ dependencies = [
 
 [[package]]
 name = "wuff"
-version = "0.2.9"
+version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "200a7b806377b65f1ff9a985874332f15357c87e5dd7855f35f06dade95b8b3d"
+checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
 dependencies = [
  "brotli-decompressor",
  "bytes",

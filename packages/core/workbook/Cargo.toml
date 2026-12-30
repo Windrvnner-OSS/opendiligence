@@ -5,10 +5,10 @@ license = "MIT"
 version = "0.1.0"
 edition = "2024"
 [dependencies]
-betteroffice-xlsx = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", default-features = false }
-betteroffice-opc = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
-betteroffice-xlsx-calc = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
-betteroffice-xlsx-model = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-xlsx = { git = "https://github.com/openooxml/betteroffice", rev = "6de5941dd46d9123a71d5538e5c25bc5685d346d", default-features = false }
+betteroffice-opc = { git = "https://github.com/openooxml/betteroffice", rev = "6de5941dd46d9123a71d5538e5c25bc5685d346d" }
+betteroffice-xlsx-calc = { git = "https://github.com/openooxml/betteroffice", rev = "6de5941dd46d9123a71d5538e5c25bc5685d346d" }
+betteroffice-xlsx-model = { git = "https://github.com/openooxml/betteroffice", rev = "6de5941dd46d9123a71d5538e5c25bc5685d346d" }
 serde = {version = "1", features=["derive"]}
 quick-xml="0.41"
 serde_json = "1"
