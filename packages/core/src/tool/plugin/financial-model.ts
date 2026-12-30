@@ -35,11 +35,15 @@ const Literal = Schema.Union([Schema.Finite, Schema.String, Schema.Boolean])
 const Change = Schema.Struct({ cell: Cell, value: Literal })
 const edits = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ cell: Cell, to: Literal })))
 const Changes = Schema.Array(Change).check(Schema.isMinLength(1))
+// Some providers reject Unicode property escapes in tool schemas. Check the name locally.
+const macroName = /^[\p{L}_][\p{L}\p{N}_]*\.[\p{L}_][\p{L}\p{N}_]*$/u
 const RecalculateInput = Schema.Struct({
   source: Schema.NonEmptyString,
   action: Schema.optional(Schema.Literals(["open", "read", "set", "reset", "close"])),
   outputs: Schema.optional(Schema.Array(Cell)),
-  macro: Schema.optional(Schema.String.check(Schema.isPattern(/^[\p{L}_][\p{L}\p{N}_]*\.[\p{L}_][\p{L}\p{N}_]*$/u))),
+  macro: Schema.optional(
+    Schema.String.check(Schema.makeFilter((value) => macroName.test(value), { expected: "Module.Procedure" })),
+  ),
   continuation: Schema.optional(Schema.NonEmptyString),
   changes: Schema.optional(Changes),
   scenarios: Schema.optional(Schema.Array(Changes)),
