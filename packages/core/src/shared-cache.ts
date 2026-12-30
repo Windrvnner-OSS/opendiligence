@@ -19,7 +19,7 @@ export interface Input<A, E> {
    */
   readonly interval?: Duration.Input
   /** How long to cache a failure when no good result was kept. Defaults to the normal interval. */
-  readonly failureInterval?: Duration.Input
+  readonly failureInterval?: Duration.Input | ((error: E) => Duration.Input | undefined)
   /** Skips the age check, but still joins a running load. */
   readonly force?: boolean
   /**
@@ -106,8 +106,11 @@ const layer = Layer.effect(
       entries.set(input.key, entry)
       entry.read = now
       const last = entry.last
-      const failed = last && Exit.isFailure(last.exit)
-      const age = Duration.toMillis((failed ? input.failureInterval : undefined) ?? input.interval ?? interval)
+      const failure =
+        last && Exit.isFailure(last.exit) ? Cause.findErrorOption(last.exit.cause as Cause.Cause<E>) : Option.none()
+      const retry = input.failureInterval
+      const delay = Option.isSome(failure) ? (typeof retry === "function" ? retry(failure.value) : retry) : undefined
+      const age = Duration.toMillis(delay ?? input.interval ?? interval)
       // A caller refreshing less often than daily must never find its entry dropped between two of its refreshes.
       if (Number.isFinite(age)) entry.unread = Math.max(entry.unread, 2 * age)
       // The key decides the value's type, so a stored or joined result under the same key has this caller's types.
