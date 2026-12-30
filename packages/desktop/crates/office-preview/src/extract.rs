@@ -696,7 +696,8 @@ impl Text {
                 value.push_str(&format!("[{:?}: ", revision.kind));
             }
             match &inline.content {
-                InlineKind::Text { text } => value.push_str(text),
+                InlineKind::Text { text, display_text } => value.push_str(display_text.as_ref().unwrap_or(text)),
+                InlineKind::Equation { latex, text, .. } => value.push_str(latex.as_ref().unwrap_or(text)),
                 InlineKind::Tab | InlineKind::Break { .. } => value.push(' '),
                 InlineKind::ContentControl { inlines, .. } => self.inlines(inlines, place, value),
                 InlineKind::CommentReference { comment_id, .. } => value.push_str(&format!(" [comment {comment_id}]")),
@@ -729,9 +730,7 @@ impl Text {
                     }
                 },
             }
-            for _ in &inline.revisions {
-                value.push(']');
-            }
+            value.extend(std::iter::repeat_n(']', inline.revisions.len()));
         }
     }
 

@@ -21,7 +21,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 23
+const VERSION = 24
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.

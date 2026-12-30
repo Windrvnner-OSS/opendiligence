@@ -117,6 +117,18 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
 }
 
 #[test]
+fn mixed_case_parts_keep_the_same_save_protections() {
+    for part in ["_XMLSIGNATURES/sig1.xml", "XL/VBAPROJECT.BIN"] {
+        let mut parts = unzip_parts(&fixture("", "", "")).unwrap();
+        parts.push((part.into(), b"protected".to_vec()));
+        let output = edit(&rezip_parts(&parts).unwrap(), "A1", "Original", "Revised");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("digital signature or macros"));
+    }
+}
+
+#[test]
 fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
     let formulas = [
         r#"<c r="C1"><f>COUNTIF(A1:B1,"Original")</f><v>2</v></c>"#,

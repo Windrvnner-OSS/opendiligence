@@ -1,6 +1,6 @@
 //! Grow the exact containing table/filter before the edit. BetterOffice writes
 //! new cells outside the original range but leaves both references unchanged.
-use crate::{Batch, serial, shows_dates};
+use crate::{Batch, addresses, serial, shows_dates};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use betteroffice_xlsx::{
     Cell, CellRange, CellRef, CellValue, DefinedName, SheetId, Workbook, WorkbookModel,
@@ -16,10 +16,15 @@ use std::collections::BTreeMap;
 const SIGNED: &str = "Refused: This workbook has a digital signature or macros, which the app can't keep. \
     Save a copy without them in Excel";
 
+fn protected_part(key: &str) -> bool {
+    let path = key.to_ascii_lowercase();
+    path.starts_with("_xmlsignatures/") || path.ends_with("vbaproject.bin")
+}
+
 fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     let mut parts = unzip_parts(bytes).map_err(|e| anyhow!(e))?;
     // The XML reader skips a byte order mark without counting it, so the places it gives would be off.
-    for (_, data) in (parts.iter_mut()).filter(|(part, _)| part.ends_with(".xml")) {
+    for (_, data) in (parts.iter_mut()).filter(|(part, _)| addresses::is_xml(part)) {
         if data.starts_with("\u{feff}".as_bytes()) {
             data.drain(.."\u{feff}".len());
         }
@@ -256,7 +261,7 @@ pub fn prepare(
             *raw = lengthen(raw, by)?;
         }
         let (_, xml) = (parts.iter_mut())
-            .find(|(key, _)| key == "xl/workbook.xml")
+            .find(|(key, _)| key.eq_ignore_ascii_case("xl/workbook.xml"))
             .context("Missing workbook")?;
         let names = &mut expected.defined_names;
         lengthen_filter_name(xml, names, id, end, by)?;
@@ -506,11 +511,8 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
     let mut original = unpack(source)?;
     let mut updates = BTreeMap::from_iter(unpack(&saved)?);
     for (key, data) in &mut original {
-        ensure!(
-            !key.starts_with("_xmlsignatures/") && !key.ends_with("vbaProject.bin"),
-            SIGNED
-        );
-        if !key.starts_with("xl/worksheets/") || !key.ends_with(".xml") {
+        ensure!(!protected_part(key), SIGNED);
+        if !addresses::is_worksheet(key) {
             continue;
         }
         // The library declares the namespace of its new cells at every save. Twice would make the file invalid.
@@ -591,7 +593,7 @@ pub fn take_out(file: &[u8]) -> Result<(Vec<u8>, Cells)> {
     })?;
     if !taken.is_empty() {
         let (_, data) = (parts.iter_mut())
-            .find(|(key, _)| key == "xl/workbook.xml")
+            .find(|(key, _)| key.eq_ignore_ascii_case("xl/workbook.xml"))
             .context("Missing workbook")?;
         calculate_on_load(data)?;
     }
@@ -611,7 +613,7 @@ fn replace_cells(
     mut replace: impl FnMut(&str, &str, &str) -> Option<String>,
 ) -> Result<()> {
     for (part, data) in parts {
-        if !part.starts_with("xl/worksheets/") || !part.ends_with(".xml") {
+        if !addresses::is_worksheet(part) {
             continue;
         }
         let mut reader = Reader::from_reader(data.as_slice());
@@ -722,8 +724,7 @@ pub fn replace_text(
     texts: BTreeMap<(u32, u32), &str>,
 ) -> Result<Vec<u8>> {
     let mut parts = unpack(source)?;
-    ensure!(parts.iter().all(|(key, _)| !key.starts_with("_xmlsignatures/")
-        && !key.ends_with("vbaProject.bin")), SIGNED);
+    ensure!(!parts.iter().any(|(key, _)| protected_part(key)), SIGNED);
     let (_, data) = parts
         .iter_mut()
         .find(|(key, _)| key == sheet)

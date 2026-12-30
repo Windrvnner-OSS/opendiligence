@@ -2067,6 +2067,31 @@ office("calculates a workbook in which a formula has no saved result, and says s
   }),
 )
 
+office("excludes hidden debt from uncached subtotals and their dependent leverage", () =>
+  Effect.gen(function* () {
+    const rows =
+      '<row r="1"><c r="A1"><v>155</v></c><c r="B1"><f>SUBTOTAL(109,A1:A2)</f></c></row>' +
+      '<row r="2" hidden="1"><c r="A2"><v>70</v></c></row>' +
+      '<row r="3"><c r="B3"><f>AGGREGATE(9,5,A1:A2)</f></c><c r="C3"><f>B1/40</f></c></row>'
+    const doc = yield* extractWorkbook("debt.xlsx", [["Debt", rows]])
+    expect(shown(doc, "Debt!B1")).toStartWith("155 ")
+    expect(shown(doc, "Debt!B3")).toStartWith("155 ")
+    expect(shown(doc, "Debt!C3")).toStartWith("3.875 ")
+  }),
+)
+
+office("matches an escaped asterisk literally in vertical and horizontal lookups", () =>
+  Effect.gen(function* () {
+    const rows =
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>abc</t></is></c><c r="B1" t="inlineStr"><is><t>a*</t></is></c></row>' +
+      '<row r="2"><c r="A2" t="inlineStr"><is><t>a*</t></is></c><c r="B2"><v>22</v></c></row>' +
+      '<row r="3"><c r="A3"><f>VLOOKUP("a~*",A1:B2,2,FALSE)</f></c><c r="B3"><f>HLOOKUP("a~*",A1:B2,2,FALSE)</f></c></row>'
+    const doc = yield* extractWorkbook("lookup.xlsx", [["Keys", rows]])
+    expect(shown(doc, "Keys!A3")).toStartWith("22 ")
+    expect(shown(doc, "Keys!B3")).toStartWith("22 ")
+  }),
+)
+
 office("shows the result Excel saved for circular cells", () =>
   Effect.gen(function* () {
     const files = Environment.makeFiles(Environment.makeMemoryDriver())

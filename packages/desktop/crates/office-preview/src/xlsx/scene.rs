@@ -1,5 +1,5 @@
 //! A worksheet frame's display list as a Vello scene: fills, patterns, gridlines and borders,
-//! paths and cell text, each clipped as the list says. A command that can't be drawn is left out
+//! pictures, paths and cell text, each clipped as the list says. A command that can't be drawn is left out
 //! and counted. After BetterOffice's native viewer (`xlsx_scene.rs`, Apache-2.0).
 
 use std::collections::HashMap;
@@ -11,19 +11,23 @@ use vello::kurbo::{Affine, BezPath, Cap, Line, Rect, Stroke};
 use vello::peniko::{Blob, Color, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, PatternType, Rect as DisplayRect, RunUnderline, border_dash};
 
-use super::text::{PreparedText, SheetFonts, measure_text};
+use super::Xlsx;
+use super::text::{PreparedText, measure_text};
+use crate::media::decode_image;
 use crate::shared::{PageScene, Skipped, strict_color, with_clip_layers, with_dashes};
 
 /// `ratio`: device pixels per px, which bordered lines snap to as Desktop's canvas snaps them.
-pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts) -> Result<PageScene> {
+pub fn translate_sheet(display_list: &DisplayList, ratio: f32, xlsx: &Xlsx) -> Result<PageScene> {
     let width = frame_dimension(display_list.width, "width")?;
     let height = frame_dimension(display_list.height, "height")?;
     let mut scene = Scene::new();
     scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &Rect::new(0.0, 0.0, width, height));
     let mut skipped = Skipped::default();
     let mut tiles = PatternTiles::default();
+    // The scene retains pixels even after the workbook LRU evicts them. Share them across placements.
+    let mut images = HashMap::new();
     for command in &display_list.commands {
-        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, ratio, fonts) {
+        if let Err(reason) = translate_command(&mut scene, command, &mut tiles, &mut images, ratio, xlsx) {
             skipped.record(command_kind(command), reason);
         }
     }
@@ -70,10 +74,31 @@ fn translate_command(
     scene: &mut Scene,
     command: &DrawCmd,
     tiles: &mut PatternTiles,
+    images: &mut HashMap<Arc<str>, Result<ImageData, String>>,
     ratio: f32,
-    fonts: &SheetFonts,
+    xlsx: &Xlsx,
 ) -> Result<(), String> {
     match command {
+        DrawCmd::Image { x, y, w, h, asset_id, crop, clip } => {
+            let rect = rectangle(*x, *y, *w, *h, "image")?;
+            let image = images.entry(asset_id.clone()).or_insert_with(|| {
+                xlsx.decoded_images.borrow_mut().get_or_decode(asset_id, || {
+                    let bytes = xlsx.workbook.media_bytes(asset_id).map_err(|e| e.to_string())?;
+                    decode_image(&bytes, asset_id)
+                })
+            }).clone()?;
+            // Map the retained source pixels onto the frame. Filling just the frame trims the crop.
+            let width = f64::from(image.width);
+            let height = f64::from(image.height);
+            let kept_width = width * f64::from(1.0 - crop.left - crop.right);
+            let kept_height = height * f64::from(1.0 - crop.top - crop.bottom);
+            let mapping = Affine::translate((rect.x0, rect.y0))
+                * Affine::scale_non_uniform(rect.width() / kept_width, rect.height() / kept_height)
+                * Affine::translate((-f64::from(crop.left) * width, -f64::from(crop.top) * height));
+            paint_clipped(scene, clip.as_ref(), |scene| {
+                scene.fill(Fill::NonZero, Affine::IDENTITY, &ImageBrush::new(image), Some(mapping), &rect);
+            })
+        }
         DrawCmd::PatternFill {
             x,
             y,
@@ -187,6 +212,7 @@ fn translate_command(
             rotation_valign: _,
             stacked,
             wrap,
+            runs: _, // Paint the full text with the cell's style.
         } => {
             if *stacked {
                 return Err("stacked text is not translated".to_owned());
@@ -194,6 +220,7 @@ fn translate_command(
             if let Some(degrees) = rotation_deg {
                 return Err(format!("text rotated {degrees} degrees is not translated"));
             }
+            let fonts = &xlsx.fonts;
             let chain = fonts.chain(font_family.as_deref(), *bold, *italic, number_format.is_some(), text);
             if chain.is_empty() {
                 return Err("no face draws the cell's family".to_owned());
@@ -227,11 +254,13 @@ fn translate_command(
                 runs.into_iter().collect::<Result<Vec<_>, _>>()?
             } else if let Some(wrap) = wrap {
                 let ranges = fonts.wrap_lines(&chain, text, *font_size, wrap.width);
+                let count = xlsx_render::wrap::wrapped_lines_kept(ranges.len(), wrap);
                 ranges
                     .iter()
+                    .take(count)
                     .enumerate()
                     .map(|(index, &(start, end))| {
-                        let y = xlsx_render::wrap::wrapped_line_y(*y, index, ranges.len(), wrap);
+                        let y = xlsx_render::wrap::wrapped_line_y(*y, index, count, wrap);
                         prepare(*x, y, &text[start..end], *align)
                     })
                     .collect::<Result<Vec<_>, _>>()?
@@ -502,6 +531,7 @@ fn nonnegative(value: f32, name: &str) -> Result<f64, String> {
 
 fn command_kind(command: &DrawCmd) -> &'static str {
     match command {
+        DrawCmd::Image { .. } => "image",
         DrawCmd::FillRect { .. } => "fillRect",
         DrawCmd::PatternFill { .. } => "patternFill",
         DrawCmd::Line { .. } => "line",

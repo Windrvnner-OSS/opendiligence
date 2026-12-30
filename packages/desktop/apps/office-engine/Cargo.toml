@@ -1,6 +1,6 @@
 [package]
 name = "opencode-office-engine"
-version = "0.5.1"
+version = "0.8.1"
 description = "Standalone lazy-downloaded sidecar for Word, Excel and PowerPoint previews (BetterOffice + Vello)"
 edition = "2024"
 license = "MIT"

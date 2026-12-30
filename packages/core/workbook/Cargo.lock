@@ -47,8 +47,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-drawingml"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "indexmap",
  "libm",
@@ -57,8 +57,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "cc",
  "ruzstd",
@@ -67,8 +67,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-opc"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "js-sys",
  "quick-xml",
@@ -77,8 +77,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -96,17 +96,18 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-calc"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-xlsx-model",
+ "hashbrown 0.17.2",
  "libm",
 ]
 
 [[package]]
 name = "betteroffice-xlsx-model"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "libm",
  "serde",
@@ -114,8 +115,8 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-ops"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
@@ -126,22 +127,25 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-parse"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
+ "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
+ "memchr",
  "quick-xml",
  "serde",
 ]
 
 [[package]]
 name = "betteroffice-xlsx-render"
-version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
+version = "0.8.1"
+source = "git+https://github.com/openooxml/betteroffice?rev=6de5941dd46d9123a71d5538e5c25bc5685d346d#6de5941dd46d9123a71d5538e5c25bc5685d346d"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-model",
+ "betteroffice-xlsx-parse",
  "hashbrown 0.17.2",
  "libm",
  "serde",
@@ -421,9 +425,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libm"
-version = "0.2.15"
+version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "lock_api"
@@ -780,9 +784,9 @@ dependencies = [
 
 [[package]]
 name = "wuff"
-version = "0.2.9"
+version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "200a7b806377b65f1ff9a985874332f15357c87e5dd7855f35f06dade95b8b3d"
+checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
 dependencies = [
  "bytes",
 ]
