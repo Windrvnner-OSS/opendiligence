@@ -71,7 +71,7 @@ fn view_inner(
     _bytes: Option<&Arc<[u8]>>,
     size: usize,
 ) -> El {
-    let kind = opencode_i18n::t!("model.details.input.pdf");
+    let kind = opencode_feature_files::pdf::source_kind(path);
     let title = opencode_i18n::t!("ui.fileMedia.state.unavailable", kind = kind);
     let detail = opencode_i18n::t!("plugin.file.view.binary", size = opencode_i18n::bytes(size as u64));
     fallback_card(app, p, path, &ic::OUTLINE_HEXAGONAL_WARNING, title, detail, None)
@@ -86,7 +86,7 @@ fn view_inner(
     bytes: Option<&Arc<[u8]>>,
     size: usize,
 ) -> El {
-    let kind = opencode_i18n::t!("model.details.input.pdf");
+    let kind = opencode_feature_files::pdf::source_kind(path);
     let unavailable = opencode_i18n::t!("ui.fileMedia.state.unavailable", kind = kind);
     let size_line = opencode_i18n::t!("plugin.file.view.binary", size = opencode_i18n::bytes(size as u64));
     if bytes.is_none() {
