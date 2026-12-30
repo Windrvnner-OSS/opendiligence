@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Schema } from "effect"
@@ -38,6 +38,22 @@ test("unknown creation dates are never inferred from modification time", () => {
   const filtered = DealChanges.recent(files, { since: "1970-01-01" })
   expect(filtered.files).toEqual([])
   expect(filtered.notes.join()).toContain("old")
+})
+
+test("a cancelled metadata scan submits only three file checks before stopping", async () => {
+  await using dir = await tmpdir()
+  const files = ["one", "two", "three", "four"]
+  const scope = { root: dir.path, projectId: "atlas", files, folders: [], logs: [], revision: "1" }
+  const controller = new AbortController()
+  const checks = spyOn(fs, "lstat")
+  try {
+    const scan = Diligence.metadata(scope, controller.signal, files)
+    controller.abort()
+    expect(await scan.catch((error) => error)).toBe(controller.signal.reason)
+    expect(checks).toHaveBeenCalledTimes(3)
+  } finally {
+    checks.mockRestore()
+  }
 })
 
 test("each request sees current permitted paths once, including copies with old modification times", async () => {

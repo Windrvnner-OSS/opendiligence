@@ -162,9 +162,11 @@ const revised = (logs: readonly SavedLog[], log: Log) => ({
   ...log,
 })
 
+export const hasProject = (projectId: string) => !projectId.startsWith("scratch-") && projectId !== Project.ID.global
+
 export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
-  const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
+  const value = hasProject(projectId) ? yield* get(db, key) : undefined
   return { projectId, root, ...(storedSelection(value) ?? { folders: [], files: [], revision: key, logs: [] }) }
 })
 
@@ -337,9 +339,11 @@ export async function metadata(scope: Scope, signal: AbortSignal, files: string[
     stat: await fs.lstat(path.join(scope.root, file), { bigint: true }).catch(() => undefined),
   })
   const entries = []
-  for (let i = 0; i < files.length; i += 4) {
+  // Leave one of four filesystem workers available if a share stops answering.
+  const batch = 3
+  for (let i = 0; i < files.length; i += batch) {
     signal.throwIfAborted()
-    entries.push(...(await Promise.all(files.slice(i, i + 4).map(read))))
+    entries.push(...(await Promise.all(files.slice(i, i + batch).map(read))))
   }
   return entries
 }
