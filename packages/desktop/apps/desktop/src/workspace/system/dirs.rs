@@ -117,6 +117,45 @@ pub fn downloads() -> Option<PathBuf> {
     Some(app.downloads()?.to_owned())
 }
 
+/// Only explicit viewer downloads leave the installation profile. Keep isolated runs rooted.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn viewer_downloads() -> Option<PathBuf> {
+    let dirs = AppDirs::new(APP_ID)?;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if !dirs.is_rooted() {
+        #[cfg(target_os = "windows")]
+        if let Some(dir) = win_install::downloads() {
+            return Some(dir);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(dir) = dirs.home().and_then(|home| xdg_user_dir(home, "XDG_DOWNLOAD_DIR=")) {
+            return Some(dir);
+        }
+    }
+    Some(dirs.downloads()?.to_owned())
+}
+
+/// A user folder from `user-dirs.dirs`, as GLib reads it (`"$HOME/…"`, `"${HOME}/…"`, or an
+/// absolute path).
+#[cfg(target_os = "linux")]
+pub(crate) fn xdg_user_dir(home: &std::path::Path, key: &str) -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
+    let value = text.lines().find_map(|l| l.trim().strip_prefix(key))?.trim().trim_matches('"');
+    let path = if value == "$HOME" || value == "${HOME}" {
+        home.to_path_buf()
+    } else if let Some(rest) = value.strip_prefix("$HOME/").or_else(|| value.strip_prefix("${HOME}/")) {
+        home.join(rest.trim_start_matches('/'))
+    } else {
+        PathBuf::from(value)
+    };
+    (path.is_absolute() && path != home).then_some(path)
+}
+
 /// The user's home folder as text (`USERPROFILE` on Windows), or empty when there is none.
 pub fn home() -> String {
     app().and_then(AppDirs::home).map(|h| h.to_string_lossy().into_owned()).unwrap_or_default()

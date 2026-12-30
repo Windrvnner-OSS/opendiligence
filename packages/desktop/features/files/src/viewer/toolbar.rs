@@ -224,7 +224,7 @@ fn open_artifact_menu(
                     else {
                         return;
                     };
-                    match opencode_kit::client::save_download(&name, &text) {
+                    match h.save_viewer_download(&name, &text) {
                         #[cfg(not(target_arch = "wasm32"))]
                         Ok(path) => h.toast_succeed(opencode_i18n::t!("rune.mediaTool.saved").to_owned(), path),
                         #[cfg(target_arch = "wasm32")]

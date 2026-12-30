@@ -348,30 +348,9 @@ fn documents_dir() -> Option<PathBuf> {
     {
         let home = rune::dirs::home()?;
         #[cfg(target_os = "linux")]
-        if let Some(dir) = xdg_documents(&home) {
+        if let Some(dir) = crate::dirs::xdg_user_dir(&home, "XDG_DOCUMENTS_DIR=") {
             return Some(dir);
         }
         Some(home.join("Documents"))
     }
-}
-
-/// `XDG_DOCUMENTS_DIR` from `user-dirs.dirs`, as GLib reads it (`"$HOME/…"`, `"${HOME}/…"`, or an
-/// absolute path).
-#[cfg(target_os = "linux")]
-fn xdg_documents(home: &std::path::Path) -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".config"));
-    let text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
-    let value = text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOCUMENTS_DIR="))?.trim().trim_matches('"');
-    let path = if value == "$HOME" || value == "${HOME}" {
-        home.to_path_buf()
-    } else if let Some(rest) = value.strip_prefix("$HOME/").or_else(|| value.strip_prefix("${HOME}/")) {
-        home.join(rest.trim_start_matches('/'))
-    } else {
-        PathBuf::from(value)
-    };
-    (path.is_absolute() && path != home).then_some(path)
 }

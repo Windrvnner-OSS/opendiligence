@@ -66,6 +66,12 @@ impl FilesHost for App {
     );
     crate::kernel::impl_app_spawn_reply_job!(FilesJob, execute_job, apply_reply);
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_viewer_download(&self, name: &str, text: &str) -> Result<String, String> {
+        let dir = crate::dirs::viewer_downloads().ok_or("No Downloads folder")?;
+        opencode_kit::client::save_download_in(&dir, name, text)
+    }
+
     fn session_physical_directory(&self, sid: &str) -> Option<String> {
         let dir = self.session_directory(sid).filter(|d| !d.is_empty()).unwrap_or_else(|| self.draft_dir());
         if dir.is_empty() {

@@ -716,6 +716,7 @@
   "rune.office.preview.objects": "Images, charts, diagrams or embedded objects may be missing or inaccurate.",
   "rune.office.preview.fonts": "Chinese, Japanese or Korean text may be missing because the fonts could not load.",
   "rune.office.preview.file": "Check the original file.",
+  "rune.office.results.saved": "Showing saved workbook values without recalculating formulas.",
   "rune.office.results.calculated": "The app calculated these figures itself. Excel can show other results.",
   "rune.office.results.unsettled": "The app could not calculate this workbook. Some figures can be missing or out of date.",
   "rune.sidecar.startFailed": "Failed to start server: {{error}}",

@@ -62,7 +62,7 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
     let grid = build_grid(id, &grid_labels, p.v2.border_focus, &key);
     let interactive = input::keys::<H>(input::pointer::<H>(grid, id, &key), id, grid_labels);
     let notice = match snap.results {
-        Results::Saved => None,
+        Results::Saved => (!snap.sheets.is_empty()).then(|| opencode_i18n::t!("rune.office.results.saved")),
         Results::Calculated => Some(opencode_i18n::t!("rune.office.results.calculated")),
         Results::Unsettled => Some(opencode_i18n::t!("rune.office.results.unsettled")),
     };
