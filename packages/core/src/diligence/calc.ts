@@ -36,11 +36,15 @@ async function runtime() {
   const manifest = decode(raw.toString("utf8"))
   // Extra modules on the interpreter's search path can run too. Check the whole tree,
   // including the framework symlinks, before starting Python.
-  const entries = await readdir(root, { recursive: true, withFileTypes: true })
+  // Bun's recursive readdir also lists files beneath directory symlinks as extra paths.
+  const entries = await readdir(root, { withFileTypes: true })
   const names = new Set([...Object.keys(manifest.files), ...Object.keys(manifest.links)])
   for (const entry of entries) {
-    if (entry.isDirectory()) continue
     const file = path.join(entry.parentPath, entry.name)
+    if (entry.isDirectory()) {
+      entries.push(...(await readdir(file, { withFileTypes: true })))
+      continue
+    }
     const name = path.relative(root, file).split(path.sep).join("/")
     if (name === "manifest.json" && entry.isFile()) continue
     if (!names.delete(name)) throw unavailable()
