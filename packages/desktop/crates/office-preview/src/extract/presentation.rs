@@ -147,9 +147,10 @@ struct Deck<'a> {
 
 fn paragraphs(story: &ExportStory) -> impl Iterator<Item = String> {
     story.paragraphs.iter().map(|paragraph| paragraph.runs.iter().map(|run| match &run.content {
-        ExportRunKind::Text { text } => text.clone(),
+        ExportRunKind::Text { text, display_text } => display_text.as_ref().unwrap_or(text).clone(),
+        ExportRunKind::Equation { latex, text, .. } => latex.as_ref().unwrap_or(text).clone(),
         ExportRunKind::LineBreak => " ".into(),
-        ExportRunKind::Field { text, .. } => format!("[cached field: {text}]"),
+        ExportRunKind::Field { text, display_text, .. } => format!("[cached field: {}]", display_text.as_ref().unwrap_or(text)),
         ExportRunKind::Unsupported { .. } => " [omitted] ".into(),
     }).collect())
 }

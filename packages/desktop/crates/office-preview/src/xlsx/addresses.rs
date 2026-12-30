@@ -7,10 +7,23 @@ use betteroffice_xlsx::CellRef;
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, rezip_parts_preserving, unzip_parts, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
+// BetterOffice resolves part names without regard to ASCII case. Keep the spelling stored in the ZIP.
+pub fn is_xml(part: &str) -> bool {
+    part.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xml"))
+}
+
+pub fn is_worksheet(part: &str) -> bool {
+    let prefix = "xl/worksheets/";
+    part.get(..prefix.len())
+        .is_some_and(|dir| dir.eq_ignore_ascii_case(prefix))
+        && is_xml(part)
+}
+
 /// The same workbook with every address written out.
 pub fn add(file: &[u8]) -> Result<Cow<'_, [u8]>> {
-    let sheet = |part: &str| part.starts_with("xl/worksheets/") && part.ends_with(".xml");
-    let sheets = unzip_parts_where(file, MAX_TOTAL_UNCOMPRESSED_BYTES, sheet).map_err(|e| anyhow!(e))?;
+    let sheets = unzip_parts_where(file, MAX_TOTAL_UNCOMPRESSED_BYTES, is_worksheet)
+        .map_err(|e| anyhow!(e))?;
     let mut changed = Vec::new();
     for (part, data) in sheets {
         changed.extend(addressed(&data)?.map(|data| (part, data)));

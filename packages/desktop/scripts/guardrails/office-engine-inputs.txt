@@ -24,10 +24,10 @@ a28bec6f1f9fd8aced37f7b509aacbaf443ec1e0 crates/office-preview/src/docx/fonts.rs
 742d65481bae7b126425c1f16a0798b1c2012c4d crates/office-preview/src/docx/mod.rs
 e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 9b1eaaca98dbbc6885233a656f3fc37a030ea8a7 crates/office-preview/src/docx/scene.rs
-ca93ded09eca3530b5b83534ca82b09fe0a4ceaa crates/office-preview/src/extract.rs
+71c1d9383f5802f04e3984293af09e48edd2f3f0 crates/office-preview/src/extract.rs
 2646127cb418c5ce227981a70c56d147a27d1884 crates/office-preview/src/extract/chart.rs
 4ddf29e7dd66dd9bc7cc128fec8d3da62b6fb595 crates/office-preview/src/extract/comments.rs
-b8e8f47d38dcc47fcb2f99d1475739e0dd997225 crates/office-preview/src/extract/presentation.rs
+1ab4205645d19f912d3d73c4c1105c457e2f7443 crates/office-preview/src/extract/presentation.rs
 95d9e16c4a7f78b7800830e5b675ab17fa3e9a06 crates/office-preview/src/extract/word.rs
 2859d59f6714761c0678c15c5feed0fa35587370 crates/office-preview/src/fonts.rs
 13ec3b96f2515a2ddd955cca2cdc12a6bd908660 crates/office-preview/src/lib.rs
@@ -38,7 +38,7 @@ b8e8f47d38dcc47fcb2f99d1475739e0dd997225 crates/office-preview/src/extract/prese
 2c305dd40adfeeaccf4e52de90b87b55f0588a38 crates/office-preview/src/rewrite.rs
 56789121523531e02da40ebb26b56b7484b15593 crates/office-preview/src/shared.rs
 fb44b0054ea3883d35846c1375a8ada1fa44e82b crates/office-preview/src/system_cjk.rs
-692bc88a07e3cbb3718cb4f9b43d47349d15420d crates/office-preview/src/xlsx/addresses.rs
+5776a0bbaf1b923ffc6874335c23e7a9b904200f crates/office-preview/src/xlsx/addresses.rs
 d894e9106b989b1e2e7dd4ed057aba6f1a3c3553 crates/office-preview/src/xlsx/copy.rs
 50c91ed0b4cb712aa682901958c09056587eccbe crates/office-preview/src/xlsx/links.rs
 7fd27c4c4cc4f58ccdd1475ac222ee08df242e87 crates/office-preview/src/xlsx/mod.rs

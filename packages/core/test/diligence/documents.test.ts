@@ -2067,6 +2067,19 @@ office("calculates a workbook in which a formula has no saved result, and says s
   }),
 )
 
+office("excludes hidden debt from uncached subtotals and their dependent leverage", () =>
+  Effect.gen(function* () {
+    const rows =
+      '<row r="1"><c r="A1"><v>155</v></c><c r="B1"><f>SUBTOTAL(109,A1:A2)</f></c></row>' +
+      '<row r="2" hidden="1"><c r="A2"><v>70</v></c></row>' +
+      '<row r="3"><c r="B3"><f>AGGREGATE(9,5,A1:A2)</f></c><c r="C3"><f>B1/40</f></c></row>'
+    const doc = yield* extractWorkbook("debt.xlsx", [["Debt", rows]])
+    expect(shown(doc, "Debt!B1")).toStartWith("155 ")
+    expect(shown(doc, "Debt!B3")).toStartWith("155 ")
+    expect(shown(doc, "Debt!C3")).toStartWith("3.875 ")
+  }),
+)
+
 office("shows the result Excel saved for circular cells", () =>
   Effect.gen(function* () {
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
