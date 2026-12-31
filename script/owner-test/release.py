@@ -1,5 +1,4 @@
 """Check, publish or verify one platform of the shared beta release."""
-import base64
 import hashlib
 import json
 import os
@@ -22,7 +21,6 @@ NUMBER, _, RC = PACKAGE_VERSION.partition("-rc.")
 TAG = f"v{PACKAGE_VERSION}" if RC else f"v{PACKAGE_VERSION}-beta"
 TITLE = f"OpenDiligence v{NUMBER} RC{RC}" if RC else f"OpenDiligence v{NUMBER} Beta"
 NOTES = Path(__file__).resolve().parents[2] / "docs/release-notes.md"
-PDF = "docs/evaluations/aurora/Aurora-Comparison.pdf"
 TARGETS = {
     "linux-x64": ("linux", "amd64 Debian package installed via apt"),
     "macos-arm64": ("darwin", "App ZIP extracted with ditto"),
@@ -230,18 +228,6 @@ def validate_package(package_artifact, report_artifact, source, target):
     return package
 
 
-def collect_pdf(tagged_sha, workspace):
-    path = workspace / Path(PDF).name
-    # gh api can try to transform binary output for the raw+json media type.
-    # Decode the Contents API's base64 envelope for the exact tagged revision.
-    item = api(f"contents/{PDF}?ref={tagged_sha}")
-    require(item["type"] == "file" and item["encoding"] == "base64", "Unexpected PDF metadata")
-    data = base64.b64decode("".join(item["content"].splitlines()), validate=True)
-    require(len(data) == item["size"] and data.startswith(b"%PDF-"), "Invalid tagged PDF")
-    path.write_bytes(data)
-    return path
-
-
 def current_release():
     selected = None
     for item in pages("releases", ".[]"):
@@ -272,7 +258,7 @@ def asset_digests(item):
     digests = {}
     for asset in item["assets"]:
         name = asset["name"]
-        require(name in INSTALLERS or name in {Path(PDF).name, "SHA256SUMS"}, f"Unexpected release asset: {name}")
+        require(name in INSTALLERS or name == "SHA256SUMS", f"Unexpected release asset: {name}")
         require(asset["state"] == "uploaded" and re.fullmatch("sha256:[0-9a-f]{64}", asset.get("digest") or ""),
                 f"Missing uploaded asset digest: {name}")
         digests[name] = asset["digest"].removeprefix("sha256:")
@@ -283,7 +269,7 @@ def sums(digests):
     return "".join(f"{digest}  {name}\n" for name, digest in sorted(digests.items()))
 
 
-def prepare(item, source, run_id, package, pdf, workspace):
+def prepare(item, source, run_id, package, workspace):
     digests = asset_digests(item) if item else {}
     previous = digests.pop("SHA256SUMS", None)
     if previous:
@@ -291,10 +277,9 @@ def prepare(item, source, run_id, package, pdf, workspace):
         before = {name: value for name, value in digests.items() if name != package.name}
         require(previous in {hashlib.sha256(sums(files).encode()).hexdigest() for files in (digests, before)},
                 "Existing SHA256SUMS does not match the published assets")
-    for path in (package, pdf):
-        digest = sha256(path)
-        require(digests.get(path.name, digest) == digest, f"Refusing to replace {path.name} with different bytes")
-        digests[path.name] = digest
+    digest = sha256(package)
+    require(digests.get(package.name, digest) == digest, f"Refusing to replace {package.name} with different bytes")
+    digests[package.name] = digest
     checksums = workspace / "SHA256SUMS"
     checksums.write_text(sums(digests))
     digests[checksums.name] = sha256(checksums)
@@ -360,7 +345,7 @@ def publish(item, source, tagged, files, digests, notes, workspace):
             continue
         current = same_release(source, item["id"])
         require(asset_digests(current) == existing, "Assets changed during publication")
-        # Never replace an installer or the shared PDF. Only the aggregate checksum changes.
+        # Never replace an installer. Only the aggregate checksum changes.
         replace = ["--clobber"] if path.name == "SHA256SUMS" and path.name in existing else []
         call("gh", "release", "upload", "--repo", REPO, *replace, "--", TAG, str(path))
         existing[path.name] = digests[path.name]
@@ -398,9 +383,8 @@ def main(mode):
     with tempfile.TemporaryDirectory(prefix="od-beta-assets-") as directory:
         workspace = Path(directory)
         package = collect_package(run_id, source, workspace, target)
-        pdf = collect_pdf(source, workspace)
-        checksums, digests, notes = prepare(item, source, run_id, package, pdf, workspace)
-        files = (package, pdf, checksums)
+        checksums, digests, notes = prepare(item, source, run_id, package, workspace)
+        files = (package, checksums)
         if mode == "publish":
             item = publish(item, source, tagged, files, digests, notes, workspace)
         if mode != "check":

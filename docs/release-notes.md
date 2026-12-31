@@ -116,13 +116,12 @@ See the [tagged build workflow](https://github.com/Windrvnner-OSS/opendiligence/
 
 </details>
 
-[Full changelog](https://github.com/Windrvnner-OSS/opendiligence/compare/v0.1.4-rc.1...{tag}) · [Earlier Aurora comparison](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
+[Full changelog](https://github.com/Windrvnner-OSS/opendiligence/compare/v0.1.4-rc.1...{tag}) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
 
 Please omit API keys, deal data and private logs from issue reports.
 
 ### Assets
 
-- `Aurora-Comparison.pdf`
 - `OpenDiligence-{version}-linux-x64.deb` <!-- [checks][linux-x64] -->
 - `OpenDiligence-{version}-macos-arm64.zip` <!-- [checks][macos-arm64] -->
 - `OpenDiligence-{version}-windows-x64-setup.exe` <!-- [checks][windows-x64] -->

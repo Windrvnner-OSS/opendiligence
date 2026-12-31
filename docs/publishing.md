@@ -8,7 +8,7 @@ Pushes to `dev` run the usual checks without building desktop installers.
 
 Windows and Linux verify on fresh runners. The Mac job removes local build outputs and verifies the downloaded ZIP in a temporary directory using disposable Keychains.
 
-The selected build, its installed checks, both unit suites, Linux egress, client checks and desktop guardrails must pass. A failed or cancelled build for a different platform does not block publication. Only the selected installer, the comparison PDF and the shared checksum file are downloaded for release verification.
+The selected build, its installed checks, both unit suites, Linux egress, client checks and desktop guardrails must pass. A failed or cancelled build for a different platform does not block publication. Release verification downloads the selected installer and the shared checksum file.
 
 If workflow files have changed since the build, the workflow token cannot create the tag automatically. An authorized owner must create the tag at the exact tested commit before publishing. The read-only check can run without it.
 
