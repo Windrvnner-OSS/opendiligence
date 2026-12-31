@@ -218,6 +218,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn about_info(&self) -> AboutInfo {
         AboutInfo::default()
     }
+    fn update_control(&self, _p: &Pal) -> Option<El> {
+        None
+    }
     fn is_copied(&self, _key: &str) -> bool {
         false
     }

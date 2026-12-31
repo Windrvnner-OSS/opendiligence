@@ -3,6 +3,8 @@
 pub use opencode_feature_settings::*;
 
 mod feature;
+#[cfg(not(target_arch = "wasm32"))]
+mod releases;
 mod updater_fallback;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
@@ -218,6 +220,11 @@ impl SettingsHost for App {
         AboutInfo {
             version: crate::updater::display_version(self),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn update_control(&self, p: &Pal) -> Option<El> {
+        Some(releases::control(self, p))
     }
 
     fn sync_catalogs(&mut self, dir: Option<&str>) {

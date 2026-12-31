@@ -229,6 +229,8 @@ impl Feature<App> for SettingsFeature {
         builder
             .register_slot(&SETTINGS_SCREEN)
             .register_slot(&SETTINGS_PAGES);
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.register_slot(&super::releases::CHECK);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "settings",
