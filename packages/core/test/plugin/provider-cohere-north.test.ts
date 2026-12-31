@@ -1062,6 +1062,34 @@ it.effect("does not dispatch blocked, rejected, eliciting or already resolved ca
   }),
 )
 
+it.effect("shows North's paired rejection explanation without running the tool in either message order", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    let executions = 0
+    const counted = { ...double, execute: () => Effect.sync(() => String(++executions)) }
+    const call = { tool_calls: [{ ...calls[0], state: "rejected" }] }
+    const reply = { role: "tool", tool_call_id: "call-a", content: "  Denied\r\nBearer synthetic / unrelated-token\n" }
+    const explanation = "  Denied\r\nBearer [REDACTED] / unrelated-token\n"
+    for (const [pair, text] of [
+      [[call, reply], explanation],
+      [[reply, call], explanation],
+      [[call, { ...reply, content: "" }], "[North tool request rejected.]"],
+    ] as const) {
+      const messages = [...pair, { role: "assistant", content: "Try again later." }]
+      const log = recording(Response.json({ ...answer, messages }))
+      const result = yield* ai
+        .collect(ai.loop({ model, prompt: "hi", tools: [counted] }))
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      expect(executions).toBe(0)
+      expect(log.sent).toHaveLength(1)
+      expect(result.message.content).toMatchObject([
+        { type: "text", text },
+        { type: "text", text: "Try again later." },
+      ])
+    }
+  }),
+)
+
 it.effect("a North server's tool can have a name its agent does not list, and says where to approve an action", () =>
   Effect.gen(function* () {
     const model = yield* language()
