@@ -1,7 +1,7 @@
 # Releasing OpenCode (Rune)
 
 > [!IMPORTANT]
-> This guide describes OpenCode's own releases, not OpenDiligence's. Don't run its commands in this repository. For OpenDiligence, [`owner-test.yml`](../../../.github/workflows/owner-test.yml) builds and tests the installers when changes to the app reach `dev`, and [`beta-assets.yml`](../../../.github/workflows/beta-assets.yml) publishes a tested build with the notes in [`docs/release-notes.md`](../../../docs/release-notes.md).
+> This guide covers OpenCode's own releases. Don't run its commands in this repository. For OpenDiligence, run [OpenDiligence owner tests](../../../.github/workflows/owner-test.yml) manually on `dev` once, then follow the [publishing guide](../../../docs/publishing.md) to publish each platform's tested installer using the same run ID.
 
 OpenCode (Rune) lives in `packages/desktop` inside `anomalyco/opencode`.
 

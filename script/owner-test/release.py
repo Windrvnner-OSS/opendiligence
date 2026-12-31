@@ -70,10 +70,15 @@ def tag_commit(name):
 def require_jobs(run_id, target, source):
     # A verification report can be uploaded even when later checks in its job fail.
     required = {
-        f"Build {target}", f"Verify installed {target}", "client / check", "desktop / guardrails",
+        "client / check", "desktop / guardrails",
         "tests / unit (linux)", "tests / unit (windows)", "tests / egress (linux)",
     }
     jobs = pages(f"actions/runs/{run_id}/jobs", ".jobs[]")
+    # Earlier manual runs used a second Mac for installation checks.
+    if target == "macos-arm64" and any(job["name"] == "Build and verify macos-arm64" for job in jobs):
+        required.add("Build and verify macos-arm64")
+    else:
+        required.update((f"Build {target}", f"Verify installed {target}"))
     passed = {job["name"] for job in jobs if job["head_sha"] == source and job["conclusion"] == "success"}
     require(required <= passed, f"Missing or unsuccessful checks: {', '.join(sorted(required - passed))}")
 
@@ -82,7 +87,6 @@ def authorized_source(mode, run_id, dispatch_sha, target):
     require(re.fullmatch(r"[1-9][0-9]*", run_id), "Expected a numeric owner test run ID")
     require(re.fullmatch(r"[0-9a-f]{40}", dispatch_sha), "Invalid dispatch commit")
     run = api(f"actions/runs/{run_id}")
-    # A manual run tests everything. A push tests only what changed.
     require(run["status"] == "completed" and run["head_branch"] == "dev"
             and run["event"] == "workflow_dispatch" and run["path"] == ".github/workflows/owner-test.yml"
             and (run["head_repository"] or {}).get("full_name") == REPO,

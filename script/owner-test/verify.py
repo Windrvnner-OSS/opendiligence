@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an owner-test artifact on a fresh native runner and OS credential store."""
+"""Verify an owner-test artifact with a fresh native installation and OS credential store."""
 import base64
 from contextlib import ExitStack, contextmanager
 import hashlib

@@ -162,7 +162,7 @@ def build_service(work, sha, make_engines):
                       OPENCODE_CLI_VERSION=version, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
                       OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
                       CEF_PATH=str(work / "cef"))
-    # The workflow restores finished engines when nothing they are built from has changed.
+    # Only the pull request service check restores finished engines.
     if not engines.exists():
         make_engines(work, engines)
     os.environ["OPENDILIGENCE_CALC_SHA256"] = calc.stage(
@@ -215,7 +215,7 @@ def main():
     result = dict(sha=sha, arch=ARCH, version=PACKAGE_VERSION,
                   service_version=service_version(sha), package=package.name,
                   size=package.stat().st_size, sha256=digest(package), publisher_signed=False,
-                  notarized=False, installed_test="separate job")
+                  notarized=False, installed_test="downloaded artifact")
     (dest / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     (dest / "SHA256SUMS").write_text(result["sha256"] + "  " + package.name + "\n")
     print(json.dumps(result))
