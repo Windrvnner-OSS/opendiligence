@@ -18,7 +18,9 @@ from package_metadata import ARCHIVE_CHECK, CALC_CHECK, PACKAGE_VERSION, package
 
 REPO = "Windrvnner-OSS/opendiligence"
 PREFIX = f"repos/{REPO}"
-TAG = f"v{PACKAGE_VERSION}-beta"
+NUMBER, _, RC = PACKAGE_VERSION.partition("-rc.")
+TAG = f"v{PACKAGE_VERSION}" if RC else f"v{PACKAGE_VERSION}-beta"
+TITLE = f"OpenDiligence v{NUMBER} RC{RC}" if RC else f"OpenDiligence v{NUMBER} Beta"
 NOTES = Path(__file__).resolve().parents[2] / "docs/release-notes.md"
 PDF = "docs/evaluations/aurora/Aurora-Comparison.pdf"
 TARGETS = {
@@ -124,7 +126,8 @@ def inspect_windows(package):
 
 
 def inspect_linux(package):
-    for field, expected in (("Package", "opendiligence"), ("Architecture", "amd64"), ("Version", PACKAGE_VERSION)):
+    deb_version = PACKAGE_VERSION.replace("-", "~", 1).replace("-", ".")
+    for field, expected in (("Package", "opendiligence"), ("Architecture", "amd64"), ("Version", deb_version)):
         value = call("dpkg-deb", "--field", str(package), field, stdout=subprocess.PIPE).stdout.decode().strip()
         require(value == expected, f"Unexpected Debian {field}")
     root = "usr/share/opendiligence"
@@ -348,7 +351,7 @@ def publish(item, source, tagged, files, digests, notes, workspace):
     body.write_text(notes)
     if not item:
         call("gh", "release", "create", TAG, "--repo", REPO, "--draft", "--prerelease", "--verify-tag",
-             "--title", f"OpenDiligence v{PACKAGE_VERSION} Beta", "--notes-file", str(body))
+             "--title", TITLE, "--notes-file", str(body))
         item = current_release()
         require(item and item["draft"], "Expected the new draft release")
     existing = asset_digests(item)

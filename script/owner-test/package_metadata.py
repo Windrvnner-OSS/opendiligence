@@ -1,7 +1,7 @@
 """Package versions and installed evidence shared by owner builds and beta staging."""
 
 OPENCODE_VERSION = "2.5.1"
-PACKAGE_VERSION = "0.1.3"
+PACKAGE_VERSION = "0.1.4-rc.1"
 PACKAGE_SUFFIXES = {"macos": ".zip", "windows": "-setup.exe", "linux": ".deb"}
 CALC_CHECK = "Installed private Calc files and links matched the manifest and the worker recalculated a scenario"
 ARCHIVE_CHECK = (

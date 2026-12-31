@@ -120,7 +120,7 @@ fn check() -> Option<Event> {
 }
 
 // Platforms publish independently. Only offer a version with an installer for this platform.
-fn candidate(release: Release) -> Option<([u32; 3], String)> {
+fn candidate(release: Release) -> Option<(Version, String)> {
     if release.draft {
         return None;
     }
@@ -132,17 +132,37 @@ fn candidate(release: Release) -> Option<([u32; 3], String)> {
     };
     let raw = release.tag_name.strip_prefix('v')?;
     let number = raw.strip_suffix("-beta").unwrap_or(raw);
-    let parsed = version(number)?;
+    let parsed = version(raw)?;
     let installer = format!("OpenDiligence-{number}-{target}");
     release.assets.iter().any(|asset| asset.name == installer).then_some((parsed, release.tag_name))
 }
 
-// The package stamp is X.Y.Z even for vX.Y.Z-beta.
-fn version(number: &str) -> Option<[u32; 3]> {
+// Legacy betas used a plain X.Y.Z installer name. RC installers retain the suffix.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Beta,
+    Rc(u32),
+    Stable,
+}
+
+type Version = ([u32; 3], Stage);
+
+fn version(number: &str) -> Option<Version> {
+    let (number, stage) = match number.split_once('-') {
+        None => (number, Stage::Stable),
+        Some((base, "beta")) => (base, Stage::Beta),
+        Some((base, suffix)) => {
+            let rc = suffix.strip_prefix("rc.")?;
+            if !rc.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (base, Stage::Rc(rc.parse().ok()?))
+        }
+    };
     let (major, rest) = number.split_once('.')?;
     let (minor, patch) = rest.split_once('.')?;
     if !number.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
-    Some([major.parse().ok()?, minor.parse().ok()?, patch.parse().ok()?])
+    Some(([major.parse().ok()?, minor.parse().ok()?, patch.parse().ok()?], stage))
 }
