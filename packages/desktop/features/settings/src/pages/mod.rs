@@ -108,6 +108,7 @@ impl State {
     pub fn blur_fields(&mut self) {
         self.search.focused = false;
         self.accounts.blur();
+        self.north_tools.blur();
         self.find.query.focused = false;
         self.fonts.blur();
         self.theme_picker.blur();

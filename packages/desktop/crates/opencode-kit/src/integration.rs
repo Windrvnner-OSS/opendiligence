@@ -62,6 +62,14 @@ pub struct NorthDisabled {
     pub north: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub enum NorthAction {
+    Read,
+    Filter(NorthDisabled),
+    Edit { name: String, definition: Option<String> },
+    Reset,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NorthGroup {
@@ -73,7 +81,11 @@ pub enum NorthGroup {
 pub struct NorthTool {
     pub group: NorthGroup,
     pub name: String,
+    /// The last request, never replaced by an edit to a future request.
     pub definition: String,
+    pub original: Option<String>,
+    #[serde(rename = "override")]
+    pub edited: Option<String>,
     /// Zero-based index in the submitted tools array, absent for a filtered definition.
     pub sent: Option<usize>,
 }
@@ -82,6 +94,8 @@ pub struct NorthTool {
 pub struct NorthTools {
     pub disabled: NorthDisabled,
     pub captured: bool,
+    #[serde(default)]
+    pub modified: usize,
     pub tools: Vec<NorthTool>,
 }
 
@@ -523,11 +537,19 @@ impl Server {
         Ok((status, json, text))
     }
 
-    /// Without a filter this only reads the backend's last request. No probe is sent to North.
-    pub fn north_tools(&self, installation: &str, disabled: Option<NorthDisabled>) -> Result<NorthTools, String> {
+    /// Changes apply to future requests. No probe is sent to North.
+    pub fn north_tools(&self, installation: &str, action: NorthAction) -> Result<NorthTools, String> {
         let mut input = json!({ "installation": installation });
-        if let Some(disabled) = disabled {
-            input["disabled"] = json!(disabled);
+        match action {
+            NorthAction::Read => {}
+            NorthAction::Filter(disabled) => input["disabled"] = json!(disabled),
+            NorthAction::Edit { name, definition } => {
+                input["edit"] = json!({ "name": name });
+                if let Some(definition) = definition {
+                    input["edit"]["definition"] = Value::String(definition);
+                }
+            }
+            NorthAction::Reset => input["reset"] = Value::Bool(true),
         }
         let mut reply = self.call("POST", "/api/rpc/opendiligence.north/tools", Some(json!({ "input": input })))?;
         let output = reply.get_mut("output").map_or(Value::Null, Value::take);
