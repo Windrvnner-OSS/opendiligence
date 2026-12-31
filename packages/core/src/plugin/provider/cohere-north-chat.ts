@@ -14,12 +14,13 @@ import { Automation } from "@opencode/schema/automation"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option, Schema, Stream, Struct } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import type { GuardedFetch } from "../../diligence/send.js"
 import { NorthTools } from "../../diligence/north-tools.js"
 import { NorthFiles } from "../../diligence/north-files.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
 import { ModelRetry } from "../../model-retry.js"
-import { decodeReport, explanation, Report, redactor } from "./cohere-north-auth.js"
+import { Report, redactor } from "./cohere-north-auth.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
 const TokenCounts = Schema.Struct({
@@ -101,12 +102,13 @@ export type NorthOptions = {
 }
 const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
-const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeFailure = Schema.decodeUnknownOption(
-  Schema.Struct({
-    is_retryable: Schema.Boolean,
-    details: Schema.optional(Schema.Struct({ retry_after_seconds: Schema.optional(Schema.Finite) })),
-  }),
+  Schema.fromJsonString(
+    Schema.Struct({
+      is_retryable: Schema.Boolean,
+      details: Schema.optional(Schema.Struct({ retry_after_seconds: Schema.optional(Schema.Finite) })),
+    }),
+  ),
 )
 
 const invalid = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
@@ -230,7 +232,8 @@ const chat = Effect.fn("North.chat")(function* (
   const baseURL = Installation.northEndpoint(request.model.api.baseURL)
   const token = context.apiKey
   if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
-  const redact = redactor(token, request.http?.fetch)
+  const transport: GuardedFetch | undefined = request.http?.fetch
+  const redact = redactor(token, transport)
   const choice = request.toolChoice
   // Local functions precede all hosted tools. Preserve their submitted order for indexed field errors.
   const names = new Set<string>()
@@ -332,6 +335,12 @@ const chat = Effect.fn("North.chat")(function* (
     : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
   const ended = (message: string) => failed(message + next)
   const lost = ended("North's answer didn't arrive.")
+  const errorMessage = (status: number, text?: string) => {
+    if (!text) return `HTTP ${status}`
+    // The installed transport already redacts HTTP failures before the executor sees them.
+    if (status >= 400 && transport?.redactNorth) return text
+    return redact(text, "[REDACTED]")
+  }
   // Record the attempted wire order even when North rejects the request. A title or summary has no candidates.
   if (!file && state && (functions.length || candidates.length)) {
     state.tools = [...functions, ...candidates].map((tool) => {
@@ -373,15 +382,12 @@ const chat = Effect.fn("North.chat")(function* (
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
         return failed(Installation.unreachable(cause.reason.cause, lost.message).message)
       if (!response || !status || !(cause instanceof AIError)) return lost
-      // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
-      const data = Option.getOrUndefined(decodeJson(cause.reason.body))
-      const failure = Option.getOrUndefined(decodeFailure(data))
-      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, redact, {
-        functions: [...local],
-      })
-      // A gateway can lose the upstream reply after North has accepted the request.
-      if ((status === 502 || status === 504) && !detail) return lost
-      const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
+      // The executor keeps the original text separately from its summarized provider message.
+      const body = cause.reason.body
+      const message = errorMessage(status, body)
+      const transient = status === 429 || status === 503
+      const failure = transient ? Option.getOrUndefined(decodeFailure(body)) : undefined
+      const retry = transient && failure?.is_retryable !== false
       const http = new HttpContext({ status, url: error.request.url, headers: { "x-should-retry": String(retry) } })
       const seconds = failure?.details?.retry_after_seconds
       const retryAfterMs = retry
@@ -390,49 +396,22 @@ const chat = Effect.fn("North.chat")(function* (
             ? Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(seconds * 1000))
             : undefined))
         : undefined
-      const message =
-        status === 422 && !detail
-          ? "North couldn't process this request (HTTP 422). Check the selected model and request format."
-          : `North Chat failed (HTTP ${status}).${detail}${status >= 500 && !retry ? next : ""}`
-      if (status === 404 && !detail)
-        return new AIError({
-          reason: new AIError.InvalidRequest({
-            http,
-            message: message + " Resource not found. Check the deployment and model.",
-          }),
-        })
       if (status === 401 || status === 403)
-        return new AIError({
-          reason: new AIError.Authentication({
-            http,
-            message: detail
-              ? message
-              : message + (status === 401 ? " Restore the approved account." : " Access denied."),
-          }),
-        })
+        return new AIError({ reason: new AIError.Authentication({ http, message }) })
       if (status === 429) return new AIError({ reason: new AIError.RateLimit({ http, message, retryAfterMs }) })
       if (status >= 500)
         return new AIError({ reason: new AIError.Provider({ http, message, retryAfterMs, problem: "internal" }) })
       return new AIError({ reason: new AIError.InvalidRequest({ http, message }) })
     }),
   )
-  if (response.status !== 200) return yield* ended("North Chat returned an unexpected status.")
-  // A broken response stream is a transport loss. A delivered but invalid
-  // document or embedded error must still fail closed.
+  // A broken response stream is a transport loss. For a delivered error, preserve the original text.
   const bodyText = yield* response.text.pipe(Effect.mapError(() => lost))
-  const reply = yield* Schema.decodeEffect(Schema.fromJsonString(Reply))(bodyText).pipe(
-    Effect.mapError(() => ended("Invalid North Chat response.")),
-  )
+  const rejected = () => failed(errorMessage(response.status, bodyText))
+  if (response.status !== 200) return yield* rejected()
+  const reply = yield* Schema.decodeEffect(Schema.fromJsonString(Reply))(bodyText).pipe(Effect.mapError(rejected))
   const raw = reply.finish_reason
-  const errors = reply.messages.flatMap((message) => (message.error ? [message.error] : []))
-  if (reply.error || errors.length) {
-    const detail = explanation(reply.error ?? undefined, response.headers, redact, { functions: [...local], errors })
-    return yield* ended(`North Chat reported an error (HTTP 200).${detail}`)
-  }
-  if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw))
-    return yield* ended(
-      `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,
-    )
+  if (reply.error || reply.messages.some((message) => message.error)) return yield* rejected()
+  if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw)) return yield* rejected()
 
   const messages = reply.messages
   const events: StreamEvent[] = []

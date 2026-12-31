@@ -784,7 +784,7 @@ it.effect("says why North could not take a PDF and leaves no upload behind", () 
     expect(unread.log.sent.map((r) => r.method)).toEqual(["POST", "GET", "DELETE"])
 
     const denied = yield* askPdf(uploaded("processed"), new Response(null, { status: 403 }), deleted())
-    expect(failure(denied.result)).toContain("North Chat failed (HTTP 403).")
+    expect(failure(denied.result)).toBe("HTTP 403")
     expect(denied.log.sent.map((r) => r.method)).toEqual(["POST", "POST", "DELETE"])
   }),
 )
@@ -817,153 +817,35 @@ it.effect("preserves inline user and tool images locally without a file API or r
   }),
 )
 
-it.effect("shows North's HTTP error, field and support ID without copying the response", () =>
+it.effect("shows the complete North Chat error body with only literal credentials replaced", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    const log = recording(
-      Response.json(
-        {
-          error_type: "invalid_request_error",
-          error_code: "INVALID_FUNCTION_TOOL",
-          message: "Tool read requires an object schema for parameters.",
-          request_id: "abc123-def456-ghi789",
-          trace_id: "private-trace",
-          status_code: 400,
-          is_retryable: false,
-          details: { field: "tools[1].function.parameters", input: "private document" },
-        },
-        { status: 400, headers: { "set-cookie": "private-cookie" } },
-      ),
-      Response.json(
-        {
-          error_type: "invalid_request_error",
-          error_code: "VALIDATION_ERROR",
-          message: 'Invalid parameter "messages[0].content".',
-          status_code: 422,
-          is_retryable: false,
-          details: {
-            field_errors: [
-              { field: "messages[0].content", message: "Expected a list", code: "list_type", input: "private" },
-              null,
-              { field: "stream", message: "Expected a boolean", code: "bool_type" },
-            ],
-          },
-        },
-        { status: 422, headers: { "x-request-id": "req-2" } },
-      ),
-    )
-    const run = ai
-      .generate({ model, prompt: "hello" })
-      .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-    const bad = yield* run
-    expect(bad.message).toContain("HTTP 400")
-    expect(bad.message).toContain("INVALID_FUNCTION_TOOL")
-    expect(bad.message).toContain("Tool read requires an object schema for parameters.")
-    expect(bad.message).toContain("Field: tools[1].function.parameters")
-    expect(bad.message).toContain("Request ID: abc123-def456-ghi789")
-    expect(bad.isRetryable).toBeFalse()
-    expect(JSON.stringify(bad)).not.toContain("private")
-    const validation = yield* run
-    expect(validation.message).toContain("HTTP 422")
-    expect(validation.message).toContain('Invalid parameter "messages[0].content".')
-    expect(validation.message).toContain("Field: messages[0].content: Expected a list (list_type)")
-    expect(validation.message).toContain("Field: stream: Expected a boolean (bool_type)")
-    expect(validation.isRetryable).toBeFalse()
-    expect(validation.message).toContain("Request ID: req-2")
-    expect(JSON.stringify(validation)).not.toContain("private")
-  }),
-)
-
-it.effect("North identifies the submitted function for bracket and dot paths without copying tool definitions", () =>
-  Effect.gen(function* () {
-    const model = yield* language()
-    const log = recording(
-      Response.json(
-        {
-          error_code: "INVALID_FUNCTION_TOOL",
-          message: "Check the parameters",
-          request_id: "index-request",
-          details: {
-            field: "tools[0].function.parameters",
-            field_errors: [
-              { field: "tools.0.function.name", message: "Check the name", code: "invalid" },
-              { field: "tools[1]" },
-              { field: "tools.20" },
-            ],
-          },
-        },
-        { status: 400 },
-      ),
-    )
-    const error = yield* ai
-      .generate({
-        model,
-        prompt: "hello",
-        tools: [double],
-        native: { northTools: [{ name: "my_drive" }] },
-      })
-      .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-    expect(error.message).toContain("tools[0].function.parameters. Function: double.")
-    expect(error.message).toContain("tools.0.function.name: Check the name (invalid). Function: double.")
-    expect(error.message).toContain("Field: tools[1]. Field: tools.20. Request ID: index-request.")
-    expect(error.message).not.toContain("Double a number")
-    expect(error.message).not.toContain("my_drive")
-    expect(log.sent).toHaveLength(1)
-  }),
-)
-
-it.effect("keeps North's own explanations for common and unknown errors", () =>
-  Effect.gen(function* () {
-    const model = yield* language()
-    for (const [error_code, message] of [
-      ["QUOTA_EXCEEDED", "Monthly quota used up"],
-      ["CONNECTOR_AUTH_REQUIRED", "A connector needs you to sign in again"],
-      ["MODEL_NOT_ALLOWED", "Your group may not use this model"],
-      ["CONTEXT_LENGTH_EXCEEDED", "Too many tokens"],
-      ["NEW_ERROR", "Invalid schema:\n" + "nested.".repeat(40) + "type must be a string."],
-    ]) {
-      const log = recording(Response.json({ ...answer, error: { error_code, message } }))
+    for (const [status, body] of [
+      [400, '  { "error": { "message": "bad", "details": [null, {"field":"tools[0]", "input":"synthetic"}] } }\n'],
+      [401, "Bearer synthetic expired. synthetic / unrelated-token"],
+      [403, '{"message":"denied","request_id":"support-id","token":"unrelated-token"}'],
+      [404, "  \n "],
+      [422, '{"error_code":"VALIDATION_ERROR","details":{"field_errors":[{"field":"tools.0","input":42}]}}'],
+      [502, "<html>gateway error</html>"],
+      [504, "  synthetic\n" + "long text ".repeat(1000) + "synthetic at the end\r\n"],
+      [200, '{ "error": { "nested": ["synthetic", {"detail": "invalid"}] } }\n'],
+      [200, '{"error_code":"NEW_ERROR","context":{"other":"synthetic"}}'],
+      [200, '{"messages":[{"role":"assistant","error":{"reason":"synthetic"}}]}'],
+    ] as const) {
+      const log = recording(
+        new Response(body, {
+          status,
+          headers: { "x-request-id": "header-id", "x-north-error-code": "header-code", "set-cookie": "private-cookie" },
+        }),
+      )
       const error = yield* ai
-        .generate({ model, prompt: "hello" })
+        .generate({ model, prompt: "hello", tools: [double] })
         .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-      expect(error.message).toContain(`HTTP 200). ${error_code}: ${message}`)
+      expect(error.message).toBe(body.replaceAll("synthetic", "[REDACTED]"))
       expect(error.isRetryable).toBeFalse()
+      expect(JSON.stringify(error)).not.toMatch(/synthetic|header-id|header-code|private-cookie/)
+      expect(log.sent).toHaveLength(1)
     }
-  }),
-)
-
-it.effect("uses North headers for malformed errors and redacts credential echoes without losing the reason", () =>
-  Effect.gen(function* () {
-    const model = yield* language()
-    const log = recording(
-      new Response("<html>private</html>", {
-        status: 400,
-        headers: { "x-north-error-code": "NEW_ERROR", "x-request-id": "req-header" },
-      }),
-      Response.json({
-        ...answer,
-        error: {
-          error_code: "INVALID_synthetic",
-          message: "Token synthetic expired",
-          request_id: "req-synthetic",
-          context: {
-            field: "synthetic",
-            field_errors: [{ field: "tools[0]", message: "Rejected synthetic", code: "synthetic" }],
-            input: "private",
-          },
-        },
-      }),
-    )
-    const run = ai
-      .generate({ model, prompt: "hello" })
-      .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-    const malformed = yield* run
-    expect(malformed.message).toContain("HTTP 400). NEW_ERROR. Request ID: req-header")
-    expect(JSON.stringify(malformed)).not.toContain("private")
-    const expired = yield* run
-    expect(expired.message).toContain("Token [redacted] expired")
-    expect(expired.message).toContain("Field: tools[0]: Rejected [redacted]")
-    expect(JSON.stringify(expired)).not.toMatch(/private|synthetic/)
   }),
 )
 
@@ -1381,38 +1263,33 @@ const unsent = "North may still have worked on your message, so it wasn't sent a
 for (const [name, response, message] of [
   [
     "embedded error",
-    Response.json(
-      {
-        ...answer,
-        finish_reason: "ERROR",
-        error: { error_code: "LIMIT", message: "This conversation is too long.", context: { document: "private" } },
-        messages: [{ tool_calls: calls }],
-      },
-      { headers: { "x-request-id": "req-3" } },
-    ),
-    `North Chat reported an error (HTTP 200). LIMIT: This conversation is too long. Request ID: req-3. ${unsent}`,
+    { finish_reason: "ERROR", error: { error_code: "LIMIT", message: "Too long." }, messages: [{ tool_calls: calls }] },
+    undefined,
   ],
   [
     "assistant message error",
     { messages: [{ error: "Tool arguments were rejected." }, { error: "Invalid synthetic." }] },
-    `North Chat reported an error (HTTP 200). Tool arguments were rejected. Invalid [redacted]. ${unsent}`,
+    undefined,
   ],
-  ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, `North Chat did not complete (TIMEOUT). ${unsent}`],
+  ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, undefined],
   ["lost response", new Error("connection lost"), `North's answer didn't arrive. ${unsent}`],
   [
     "unreachable proxy",
     new Installation.ProxyError("Can't connect to this computer's proxy.", "ECONNREFUSED", new Error("refused")),
     "Can't connect to this computer's proxy.",
   ],
-  ["unreadable reply", new Response("<html>"), `Invalid North Chat response. ${unsent}`],
+  ["malformed reply", new Response("<html>"), "<html>"],
+  ["empty body", new Response(null), "HTTP 200"],
+  ["unexpected status", new Response("not ready", { status: 202 }), "not ready"],
+  ["no content", new Response(null, { status: 204 }), "HTTP 204"],
   [
     "empty reply",
     { messages: [{ role: "assistant" }] },
     `North returned no supported assistant answer or pending local call. ${unsent}`,
   ],
-  ["server error", new Response(null, { status: 500 }), `North Chat failed (HTTP 500). ${unsent}`],
-  ["bad gateway", new Response(null, { status: 502 }), `North's answer didn't arrive. ${unsent}`],
-  ["gateway timeout", new Response(null, { status: 504 }), `North's answer didn't arrive. ${unsent}`],
+  ["server error", new Response(null, { status: 500 }), "HTTP 500"],
+  ["bad gateway", new Response(null, { status: 502 }), "HTTP 502"],
+  ["gateway timeout", new Response(null, { status: 504 }), "HTTP 504"],
 ] as const) {
   it.effect(`North ${name} fails that request without tool execution or retry and blocks nothing after it`, () =>
     Effect.gen(function* () {
@@ -1430,7 +1307,9 @@ for (const [name, response, message] of [
           .collect(ai.loop({ model, messages: ids.map(prompt), tools: [counted] }))
           .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
       const failure = yield* run("one").pipe(Effect.flip)
-      expect(failure.message).toBe(message)
+      expect(failure.message).toBe(
+        message ?? JSON.stringify({ ...answer, ...response }).replaceAll("synthetic", "[REDACTED]"),
+      )
       expect(failure.isRetryable).toBeFalse()
       expect(executions).toBe(0)
       expect(log.sent).toHaveLength(1)
@@ -1455,7 +1334,7 @@ it.effect("a North certificate failure keeps its own reason, since the question 
   }),
 )
 
-it.effect("each reply must carry a conversation ID, which is never compared, stored or sent", () =>
+it.effect("each successful reply requires a conversation ID, which is never compared or sent", () =>
   Effect.gen(function* () {
     const model = yield* language()
     for (const conversation_id of ["", " padded ", undefined]) {
@@ -1463,7 +1342,7 @@ it.effect("each reply must carry a conversation ID, which is never compared, sto
       const failure = yield* ai
         .generate({ model, messages: [prompt("one")] })
         .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-      expect(failure.message).toContain("Invalid North Chat response")
+      expect(failure.message).toBe(JSON.stringify({ ...answer, conversation_id }))
       expect(failure.isRetryable).toBeFalse()
     }
     // A changed ID, and one that another chat already received, are both unremarkable.
@@ -1524,16 +1403,15 @@ it.effect("only documented retryable rejections are retried, and a retry repeats
 )
 
 for (const status of [422, 429]) {
-  it.effect(`HTTP ${status} reveals no private detail and the next request is whatever Core prepares`, () =>
+  it.effect(`HTTP ${status} preserves the body and the next request is whatever Core prepares`, () =>
     Effect.gen(function* () {
       const model = yield* language()
-      const log = recording(
-        Response.json(
-          { is_retryable: status === 429, message: "private detail", request_id: "private id" },
-          { status },
-        ),
-        Response.json(answer),
-      )
+      const bodyText = JSON.stringify({
+        is_retryable: status === 429,
+        message: "private detail",
+        request_id: "private id",
+      })
+      const log = recording(new Response(bodyText, { status }), Response.json(answer))
       const run = (...texts: string[]) =>
         ai
           .generate({ model, messages: texts.map((text) => Message.user(text)) })
@@ -1541,8 +1419,7 @@ for (const status of [422, 429]) {
       const failure = yield* run("one", "two").pipe(Effect.flip)
       expect(failure.status).toBe(status)
       expect(failure.isRetryable).toBe(status === 429)
-      if (status === 422) expect(failure.message).toMatch(/422.*selected model.*request format/i)
-      expect(JSON.stringify(failure)).not.toContain("private")
+      expect(failure.message).toBe(bodyText)
       yield* run("one", "two", "three")
       expect(log.sent).toHaveLength(2)
       const body = yield* Effect.promise(() => log.sent[1].json())
