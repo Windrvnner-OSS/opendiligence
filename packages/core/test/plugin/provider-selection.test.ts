@@ -61,7 +61,7 @@ describe("Rune pins one login across restart and separates reinstalled profiles"
     await launchCore(file, "incomplete-north")
   }, 90000)
 
-  test.each(["north-manual", "key-manual"])("%s", async (scenario) => {
+  test.each(["north-manual", "north-split", "key-manual"])("%s", async (scenario) => {
     await install(file)
     await launchCore(file, scenario)
   })
@@ -114,17 +114,21 @@ test("Google sends GenerateContent only for the chosen model and local tools", a
   await launchCore(app.file, "google")
 })
 
-test("North renews an expired browser sign-in and resends the message", async () => {
-  await using app = await installation()
-  await launchCore(app.file, "north-renewal")
-  // Prior releases stored the last token's fingerprint in the installation record.
-  const marker = await Bun.file(app.file).json()
-  marker.connection.identity = Hash.sha256("last")
-  const legacy = JSON.stringify(marker)
-  await Bun.write(app.file, legacy)
-  await launchCore(app.file, "north-renewal-restart")
-  expect(await Bun.file(app.file).text()).toBe(legacy)
-}, 60000)
+test.each(["north-renewal", "north-renewal-split"])(
+  "North renews an expired browser sign-in and resends the message (%s)",
+  async (scenario) => {
+    await using app = await installation()
+    await launchCore(app.file, scenario)
+    // Prior releases stored the last token's fingerprint in the installation record.
+    const marker = await Bun.file(app.file).json()
+    marker.connection.identity = Hash.sha256("last")
+    const legacy = JSON.stringify(marker)
+    await Bun.write(app.file, legacy)
+    await launchCore(app.file, scenario + "-restart")
+    expect(await Bun.file(app.file).text()).toBe(legacy)
+  },
+  60000,
+)
 
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")

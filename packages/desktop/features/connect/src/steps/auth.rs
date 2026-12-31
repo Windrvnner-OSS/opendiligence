@@ -243,16 +243,12 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let id = provider_id(s);
     if id == "cohere-north" {
-        let Some(entered) = conn::sel(c).and_then(conn::Sel::north_deployment) else {
+        let Some((instance, url)) = conn::sel(c).and_then(conn::Sel::north_addresses) else {
             return step_text(p, "Cannot verify the North API address. Reopen Connect and check the deployment URL.".into());
         };
         if conn::sel(c).is_some_and(conn::Sel::north_browser) {
-            return north_browser(s, p, entered);
+            return north_browser(s, p, instance, &url);
         }
-        // Core validates the deployment before it sends either secret; this only names the API address it uses.
-        let instance = entered.trim_end_matches('/');
-        let instance = instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/');
-        let url = format!("{instance}/api");
         let (label, placeholder, description) = if conn::sel(c).is_some_and(conn::Sel::north_password) {
             ("Password", "Enter your North password", format!("Your email and password will be sent to {url}"))
         } else {
@@ -288,12 +284,11 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     key_step_frame(p, description, form)
 }
 
-/// Where a connection sends requests: North's API under the typed deployment, else the base the server reports.
+/// Where a connection sends requests, including any North API override.
 fn destination(c: &Conn) -> Option<String> {
     let sel = conn::sel(c)?;
     if sel.catalog.integration.as_ref().is_some_and(|i| i.id == "cohere-north") {
-        let instance = sel.north_deployment()?.trim_end_matches('/');
-        return Some(format!("{}/api", instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/')));
+        return Some(sel.north_addresses()?.1);
     }
     match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
         InstallationState::Setup { base_url } => sel.answer.as_ref()
@@ -348,10 +343,9 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .children(keyed.then(|| step_text(p, "Rune may send a short message to verify model access.".into())))
 
 }
-fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> El {
+fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, instance: &str, api: &str) -> El {
     let busy = conn::submitting(current(s));
     let error = entry_error(current(s), false);
-    let instance = deployment.trim_end_matches('/').strip_suffix("/api").unwrap_or(deployment.trim_end_matches('/'));
     let open = if busy {
         wait_button(p, "Connecting North account")
     } else {
@@ -371,7 +365,7 @@ fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> 
         .child(step_text(
             p,
             format!(
-                "Sign in to {instance} in the integrated browser. OpenDiligence saves North’s token for API access and signs in again by itself when the token expires. It asks you only when North or your company needs you."
+                "Sign in to {instance} in the integrated browser. OpenDiligence saves the token for {api} and renews it automatically. If North does not share a token with this API, paste a token instead."
             ),
         ))
         .children(error.map(|message| text(message).key("north-browser-error").role("alert").font(BODY).color(p.danger).wrap()))

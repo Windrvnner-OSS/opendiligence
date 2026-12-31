@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use opencode_kernel::{AppOverlays as _, KernelBuilder, OverlayRegistration, Slot};
-use opencode_kit::integration::InstallationState;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{self, BODY, DialogSize, Fit};
 use rune::{Cx, El, Tx, row, spacer, text};
@@ -116,11 +115,11 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
     for effect in effects {
         match effect {
             Effect::Open => {
-                let base_url = match installation::connection(s) {
-                    Some((_, InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. })) => base_url.clone(),
-                    _ => String::new(),
-                };
-                if let Err(why) = super::open(s, &base_url) {
+                let result = addresses(s)
+                    .map(|(portal, api)| (portal.to_owned(), api.to_owned()))
+                    .ok_or_else(|| "Check the North addresses for this installation.".to_owned())
+                    .and_then(|(portal, api)| super::open(s, &portal, &api));
+                if let Err(why) = result {
                     dispatch(s, Event::SignedIn(Err(why)), tx);
                 }
             }
@@ -150,9 +149,14 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
     }
 }
 
+fn addresses(s: &App) -> Option<(&str, &str)> {
+    let (i, _) = installation::connection(s)?;
+    i.installation.as_ref()?.north_addresses()
+}
+
 fn submit(s: &App, token: String) {
-    let Some((_, InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. })) = installation::connection(s) else { return };
-    let answer = json!({ "baseURL": base_url, "authentication": "browser" });
+    let Some((portal, api)) = addresses(s) else { return };
+    let answer = json!({ "baseURL": portal, "apiURL": api, "authentication": "browser" });
     s.job(move |srv| {
         let result = srv.connect_key(PROVIDER, None, &token, Some(&answer), None).map_err(|refusal| refusal.message);
         Box::new(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::Submitted(result), tx)) as Apply

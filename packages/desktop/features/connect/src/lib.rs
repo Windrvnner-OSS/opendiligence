@@ -356,7 +356,7 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     }
 
     /// Starts a North sign-in in the browser kept for it.
-    fn open_north_browser(&mut self, _base_url: &str, _tx: &mut Tx) -> Result<(), String> {
+    fn open_north_browser(&mut self, _portal: &str, _api: &str, _tx: &mut Tx) -> Result<(), String> {
         Err("The integrated browser is unavailable. Paste a North API token instead.".to_owned())
     }
     /// The North page to sign in on, while there is one.

@@ -185,7 +185,7 @@ def provider(token, requests, notes):
             body = json.loads(self.rfile.read(size))
             if body == {
                 "model": MODEL, "messages": [{"role": "user", "content": "Reply OK"}],
-                "tools": [], "stream": False, "visibility": "hidden", "max_tokens": 1024,
+                "tools": [], "stream": False, "visibility": "hidden",
             }:
                 requests.append("manual probe")
                 self.respond(200, {

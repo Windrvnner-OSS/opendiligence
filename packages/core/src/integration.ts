@@ -500,6 +500,7 @@ const layer = Layer.effect(
                 key: input.value.key,
                 metadata: {
                   baseURL: connection.baseURL,
+                  ...(connection.northPortal && { northPortal: connection.northPortal }),
                   ...connection.account,
                   ...(input.value.metadata?.authentication === "browser" && { authentication: "browser" }),
                 },
@@ -1112,7 +1113,7 @@ const layer = Layer.effect(
         const connection = yield* service.connection.active(ID.make("cohere-north"))
         if (connection?.type !== "credential") return { northTools: [], northDiscoveryFailed: true }
         const credential = yield* service.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined))
-        const base = Installation.base("cohere-north", credential?.metadata?.baseURL)
+        const base = Installation.northEndpoint(credential?.metadata?.baseURL)
         if (!base || credential?.type !== "key") return { northTools: [], northDiscoveryFailed: true }
         return yield* chatTools(base, connection.id, credential.key, kv, cache, http, web)
       }),
@@ -1187,15 +1188,17 @@ const layer = Layer.effect(
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
           if (north) {
             const login = Installation.loginSignal()
-            const baseURL = yield* authorize(
-              Effect.try({ try: () => Installation.northBase(answer.baseURL), catch: (cause) => cause }),
+            const addresses = yield* authorize(
+              Effect.try({ try: () => Installation.northBase(answer.baseURL, answer.apiURL), catch: (cause) => cause }),
             )
             // Connect's secret field is transient. Pass only the authenticated token
             // into the ordinary credential creation path, never the original answer.
             const { token, userID } = yield* authorize(
-              authenticate(baseURL, input.key, typeof answer.email === "string" ? answer.email : undefined).pipe(
-                Effect.provideService(HttpClient.HttpClient, http),
-              ),
+              authenticate(
+                addresses.baseURL,
+                input.key,
+                typeof answer.email === "string" ? answer.email : undefined,
+              ).pipe(Effect.provideService(HttpClient.HttpClient, http)),
             )
             yield* createCredential(
               {
@@ -1203,7 +1206,7 @@ const layer = Layer.effect(
                 value: Credential.Key.make({
                   type: "key",
                   key: token,
-                  metadata: { baseURL, authentication: answer.authentication },
+                  metadata: { ...addresses, authentication: answer.authentication },
                 }),
               },
               userID,

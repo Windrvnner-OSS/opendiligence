@@ -58,12 +58,25 @@ export const CohereNorthPlugin = define({
               key: "baseURL",
               title: "North instance URL",
               description:
-                "Enter the HTTPS deployment URL, including any prefix. A final /api is optional. Do not use the /developer page or an operation URL such as /v1/chat.",
+                "Enter the HTTPS address where you sign in to North, including any prefix. A final /api is optional. Omit /login and /developer.",
               type: "string",
               format: "uri",
               pattern: "^https://\\S+$",
               required: true,
             },
+            ...(Installation.desktop
+              ? [
+                  {
+                    type: "string" as const,
+                    key: "apiURL",
+                    title: "North API base URL (optional)",
+                    description:
+                      "Skip to use the instance URL with /api. For a separate API, enter its exact HTTPS base, including /api only if required. Omit /v1/chat.",
+                    format: "uri" as const,
+                    pattern: "^https://\\S+$",
+                  },
+                ]
+              : []),
             {
               type: "string",
               key: "authentication",
@@ -107,7 +120,7 @@ export const CohereNorthPlugin = define({
       ),
       load: Effect.fn("North.refresh")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
-        const baseURL = Installation.base(providerID, credential?.metadata?.baseURL)
+        const baseURL = Installation.northEndpoint(credential?.metadata?.baseURL)
         if (connection?.type !== "credential" || credential?.type !== "key" || !baseURL)
           return { connection, value: undefined }
         const listed = yield* cache

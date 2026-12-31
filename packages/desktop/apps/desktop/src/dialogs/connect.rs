@@ -109,9 +109,9 @@ impl ConnectHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_north_browser(&mut self, base_url: &str, tx: &mut Tx) -> Result<(), String> {
+    fn open_north_browser(&mut self, portal: &str, api: &str, tx: &mut Tx) -> Result<(), String> {
         north::renewal::hand_over(self, tx);
-        north::open(self, base_url)
+        north::open(self, portal, api)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

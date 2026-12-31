@@ -66,6 +66,8 @@ const Connection = Schema.Union([
     method: Schema.Literal("key"),
     identity: digest,
     northAccount: digest,
+    // A separate web instance. Without one, the legacy base must still end in /api.
+    northPortal: Schema.optionalKey(Schema.String),
     account: Schema.optionalKey(Schema.Never),
   }),
   Schema.Struct({
@@ -75,6 +77,7 @@ const Connection = Schema.Union([
       Schema.makeFilter((id) => id !== "cohere-north"),
     ),
     northAccount: Schema.optionalKey(Schema.Never),
+    northPortal: Schema.optionalKey(Schema.Never),
     method: Schema.Literals(["key", "oauth", "external"]),
     // What the login names besides its secret, such as an AWS region or an Azure resource. OpenCode's provider code
     // turns it into addresses, so a request may go only to that account.
@@ -102,7 +105,7 @@ export const keyBases = {
   opencode: "https://opencode.ai/inference",
 }
 
-export function base(provider: string, input?: unknown) {
+export function base(provider: string, input?: unknown, north: "instance" | "api" = "instance") {
   if (input === undefined && Object.hasOwn(keyBases, provider)) return keyBases[provider as keyof typeof keyBases]
   if (typeof input !== "string") return
   const value = input.trim()
@@ -112,18 +115,21 @@ export function base(provider: string, input?: unknown) {
   if (!url || (url.protocol === "http:" && !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) return
   const path = url.pathname.replace(/\/+$/, "")
   if (provider !== "cohere-north") return url.origin + path
-  return url.protocol === "https:" ? northAPI(url, path) : undefined
+  return url.protocol === "https:" ? northAPI(url, path, north) : undefined
 }
 
 /** North takes the instance or its API base. Keep deployment prefixes and reject pasted operations. */
-function northAPI(url: URL, prefix: string) {
+function northAPI(url: URL, prefix: string, kind: "instance" | "api") {
   if (/^api\.cohere\.(ai|com)\.*$/i.test(url.hostname)) return
   const path = prefix.replace(/%([a-f\d]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
   if (/\/(?:v[12]|developer|api\/+api)(?:\/|$)/i.test(path)) return
   if (/\/(?:chat|models|responses|chat\/completions)(?:\/+api)?$/i.test(path)) return
   if (/\/api$/i.test(path) && !prefix.endsWith("/api")) return
-  return url.origin + (prefix.endsWith("/api") ? prefix : prefix + "/api")
+  return url.origin + (kind === "api" || prefix.endsWith("/api") ? prefix : prefix + "/api")
 }
+
+// Desktop has already resolved the instance or explicit API root at sign-in.
+export const northEndpoint = (input: unknown) => base("cohere-north", input, desktop ? "api" : "instance")
 
 /** The API root Connect offers for a provider, given the catalog's address for it. */
 export const defaultBase = (provider: string, endpoint?: unknown) =>
@@ -180,7 +186,9 @@ function read(path = file, expected = receipt) {
     if (Hash.sha256(text) !== expected) return
     const marker = Option.getOrUndefined(decode(text))
     const saved = marker?.connection
-    if (saved && base(saved.providerID, saved.baseURL) !== saved.baseURL) return
+    if (saved?.northPortal !== undefined && base("cohere-north", saved.northPortal) !== saved.northPortal + "/api")
+      return
+    if (saved && base(saved.providerID, saved.baseURL, saved.northPortal ? "api" : "instance") !== saved.baseURL) return
     return marker
   } catch {
     return
@@ -282,7 +290,7 @@ export const authorize = (
     if (
       !installation ||
       !permits("integration.connect", provider) ||
-      base(provider, baseURL) !== baseURL ||
+      base(provider, baseURL, "api") !== baseURL ||
       (method === "oauth" && (provider !== "openai" || baseURL !== keyBases.openai)) ||
       (saved && (saved.method !== method || saved.baseURL !== baseURL))
     )
@@ -340,6 +348,7 @@ export function matches(provider: string, credentialID: string, value: Credentia
     saved.credentialID === credentialID &&
     saved.method === value.type &&
     (saved.northAccount !== undefined ? value.type === "key" && !!value.key.trim() : pin(saved) === identity(value)) &&
+    (provider !== "cohere-north" || saved.northPortal === value.metadata?.northPortal) &&
     (saved.account === undefined ||
       Object.entries(saved.account).every(([name, entry]) => value.metadata?.[name] === entry)) &&
     ((value.metadata?.baseURL === undefined && provider !== "cohere-north") ||
@@ -355,15 +364,22 @@ export const renewable = (value: Credential.Value | undefined) =>
   value.metadata?.authentication === "browser"
 
 // Validate deployment authorization before sending *either* sign-in secret.
-export function northBase(input: unknown) {
+export function northBase(instance: unknown, override: unknown) {
   const installation = active()
   const saved = installation?.connection
-  const url = base("cohere-north", input ?? saved?.baseURL)
-  if (!installation || !permits("integration.connect", "cohere-north") || (saved && saved.baseURL !== url))
-    throw new Error(restore)
-  if (!url)
-    throw new Error("Enter the HTTPS deployment URL with at most one final /api. Omit /developer and operation paths.")
-  return url
+  // People often paste the page they signed in on. Never reinterpret a previously pinned prefix.
+  const portal =
+    !saved && typeof instance === "string"
+      ? instance.trim().replace(/^(https:\/\/[^/]+(?:\/.*)?)\/login\/*$/, "$1")
+      : instance
+  const deployment = base("cohere-north", portal ?? saved?.northPortal ?? saved?.baseURL)
+  const baseURL = override === undefined ? (saved?.baseURL ?? deployment) : base("cohere-north", override, "api")
+  if (!installation || !permits("integration.connect", "cohere-north")) throw new Error(restore)
+  if (!deployment || !baseURL)
+    throw new Error("Enter HTTPS North addresses without credentials, /developer or operation paths such as /v1/chat.")
+  const northPortal = deployment === baseURL ? undefined : deployment.slice(0, -"/api".length)
+  if (saved && (saved.baseURL !== baseURL || saved.northPortal !== northPortal)) throw new Error(restore)
+  return { baseURL, ...(northPortal && { northPortal }) }
 }
 
 /** Which browser sign-ins setup can pin. */
@@ -379,7 +395,7 @@ export function prepare(
   const installation = active()
   const saved = installation?.connection
   const identityKey = identity(value)
-  const baseURL = base(provider, account?.baseURL ?? value.metadata?.baseURL ?? saved?.baseURL)
+  const baseURL = base(provider, account?.baseURL ?? value.metadata?.baseURL ?? saved?.baseURL, "api")
   if (
     !installation ||
     !permits("integration.connect", provider) ||
@@ -395,11 +411,16 @@ export function prepare(
     )
   // North returns an opaque token, so bind the account that /users/me returns for it.
   const northAccount = northUserID && Hash.sha256(northUserID)
+  const northPortal = northAccount && value.metadata?.northPortal
   if (saved) {
     if (saved.method !== value.type) throw new Error(restore)
     if (saved.providerID === copilot && account) return renewed(saved, identityKey, account)
     if (saved.baseURL !== baseURL || !same(saved.account, account?.account)) throw new Error(restore)
-    if (saved.providerID === "cohere-north" && saved.northAccount !== northAccount) throw new Error(restore)
+    if (
+      saved.providerID === "cohere-north" &&
+      (saved.northAccount !== northAccount || saved.northPortal !== northPortal)
+    )
+      throw new Error(restore)
     if (saved.method === "key") return renewed(saved, identityKey)
     if (saved.identity !== identityKey) throw new Error(restore)
     return saved
@@ -412,6 +433,7 @@ export function prepare(
     identity: northAccount ?? identityKey,
     allowFreeModels: provider === "opencode" && value.metadata?.allowFreeModels === true,
     ...(northAccount && { northAccount }),
+    ...(northPortal !== undefined && { northPortal }),
     ...(account && { account: account.account }),
   })
 }
@@ -481,6 +503,7 @@ export function project(info: Integration.Info, manualModels = false, northInteg
     id: marker?.id,
     ...(manualModels && { manualModels }),
     ...(saved?.providerID === "cohere-north" && { northIntegrations }),
+    ...(saved?.northPortal && { northPortal: saved.northPortal }),
     state,
     baseURL: saved?.baseURL ?? (key && defaultEndpoint(key)) ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
@@ -545,8 +568,13 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
         form:
           method.form &&
           Array.map(method.form, (field) =>
-            field.key === "baseURL" && field.type === "string"
-              ? { ...field, hidden: true, required: false, default: saved.baseURL }
+            (field.key === "baseURL" || field.key === "apiURL") && field.type === "string"
+              ? {
+                  ...field,
+                  hidden: true,
+                  required: false,
+                  default: field.key === "baseURL" ? (saved.northPortal ?? saved.baseURL) : saved.baseURL,
+                }
               : field,
           ),
       }
