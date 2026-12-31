@@ -66,10 +66,10 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .link(Link::new(lead.len()..lead.len() + name.len(), "https://github.com/anomalyco/opencode").role("link").label(name).hover(link_hover))
         .link(Link::new(start..start + authors.len(), "https://github.com/anomalyco/opencode/graphs/contributors").role("link").label(authors).hover(link_hover))
         .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
-    content(p, version_button, credit, notices)
+    content(p, version_button, s.update_control(p), credit, notices)
 }
 
-fn content(p: &Pal, version: El, credit: El, notices: El) -> El {
+fn content(p: &Pal, version: El, update: Option<El>, credit: El, notices: El) -> El {
     let line = |key: &'static str, words: &'static str| {
         text(words).key(key).font(BODY).color(p.muted).wrap().align(rune::Align::Center)
     };
@@ -80,6 +80,7 @@ fn content(p: &Pal, version: El, credit: El, notices: El) -> El {
         .gap(12.0)
         .child(text("OpenDiligence").key("settings-about-wordmark").font(TextStyle::new(24.0, 560.0).lh(32.0)).color(p.text))
         .child(version)
+        .children(update)
         .child(line("description", t!("rune.settings.about.description")));
     let details = col()
         .key("settings-about-details")

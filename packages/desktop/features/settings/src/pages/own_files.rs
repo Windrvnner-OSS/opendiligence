@@ -68,7 +68,7 @@ pub fn section<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let line = |words: &str| text(words.to_owned()).font(BODY).color(p.muted).wrap();
     let about = col()
         .gap(8.0)
-        .child(line("Put an AGENTS.md file with your standing instructions in this folder. Every chat follows it. Your other OpenCode settings go in opencode.json. They can't change the AI provider."))
+        .child(line("Put an AGENTS.md file with your standing instructions in this folder. Every chat follows it. Your other OpenDiligence settings go in opencode.json. They can't change the AI provider."))
         .children(own.followed.iter().map(|path| line(&format!("Following {path}")).color(p.text)))
         .children(own.problems.iter().map(|problem| line(problem).color(p.danger)));
     let row = setting_with(p, "settings-own-files", "Your instructions and settings", about, folder_button(s, p)?, false);
