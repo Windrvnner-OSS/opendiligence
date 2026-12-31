@@ -15,7 +15,7 @@ jobs:
           ref: 5b2849ed320dc6d5f18f2d1a6212a952793a615c
           persist-credentials: false
           sparse-checkout: script/owner-test
-      - name: Validate both installers and stage under distinct names
+      - name: Upload checksums for verified staged packages
         working-directory: script/owner-test
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,12 +33,15 @@ jobs:
           assert r.tag_commit("v0.1.3-beta-hotfix.1") == source
           item = r.api("releases/504735205")
           assert item["tag_name"] == r.TAG and item["prerelease"] and not item["draft"]
-          assert {x["id"] for x in item["assets"]} == {975114743,975120107,975113293,975121234}
-          paths = []
-          for target in ("windows-x64", "linux-x64"):
-              r.require_jobs(run_id, target, source)
-              package = r.collect_package(run_id, source, Path(target), target)
-              staged = package.rename(package.with_name(package.name.replace("0.1.3-", "0.1.3-hotfix-")))
-              paths.append(str(staged))
-          r.call("gh", "release", "upload", "--repo", r.REPO, "--", r.TAG, *paths)
+          assets = {a["id"]: a for a in item["assets"]}
+          assert set(assets) == {975114743,975120107,975113293,975121234,975849733,975849732}
+          digests = {}
+          for asset_id in (975114743,975849733,975849732):
+              a = assets[asset_id]
+              assert a["state"] == "uploaded"
+              digests[a["name"].replace("0.1.3-hotfix-", "0.1.3-")] = a["digest"].removeprefix("sha256:")
+          path = Path("SHA256SUMS.hotfix")
+          path.write_text(r.sums(digests))
+          assert r.sha256(path) == "c2d354cb57320f6886995642405c753120e732edc83f95407f2fd0b0e9c3b22a"
+          r.call("gh", "release", "upload", "--repo", r.REPO, "--", r.TAG, str(path))
           PY
