@@ -362,6 +362,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                     .child(text(label).font(NAME).color(p.text))
                     .child(text("Allow this account’s connectors and external MCP tools across projects. My Files and Python stay available when off. Web access is set per project.").font(BODY).color(p.muted).wrap()))
                 .child(control));
+            rows.push(super::north_tools::view(s, p));
         }
         return page(p, "settings-providers-page", header, catalog(p, "connected-providers", rows));
     }

@@ -11,6 +11,7 @@ pub mod general;
 pub mod go_usage;
 pub mod model_entry;
 pub mod models;
+mod north_tools;
 pub mod notifications;
 pub mod own_files;
 pub mod plugin_update;
@@ -66,6 +67,7 @@ pub struct State {
     pub tab: ExtensionsTab,
     /// Server-wide Extensions page state (plugins, skills, Console sources, plugin update machine).
     pub extensions: extensions::State,
+    pub(crate) north_tools: north_tools::State,
     /// The Connected row whose account menu, options or rename field is open on Providers.
     pub accounts: providers::Accounts,
     /// Per-server cached OpenCode Go usage allowance and popover state on Providers (`opencode#68413`).
@@ -148,6 +150,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if host.settings_pages().page == Page::General {
         sidebar_nav::commit_show_days_on_leave(host);
     }
+    host.settings_pages_mut().north_tools.close();
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
     let _ = host.settings_pages_mut().accounts.step(providers::Event::Close);
     if was_confirm {

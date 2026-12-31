@@ -53,6 +53,38 @@ pub enum InstallationState {
     Unavailable { #[serde(rename = "baseURL")] base_url: String, message: Option<String> },
 }
 
+/// Diagnostic exclusions only. The backend still applies the account and project grants.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub struct NorthDisabled {
+    pub local: bool,
+    pub hosted: bool,
+    pub functions: Vec<String>,
+    pub north: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NorthGroup {
+    Local,
+    Hosted,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct NorthTool {
+    pub group: NorthGroup,
+    pub name: String,
+    pub definition: String,
+    /// Zero-based index in the submitted tools array, absent for a filtered definition.
+    pub sent: Option<usize>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct NorthTools {
+    pub disabled: NorthDisabled,
+    pub captured: bool,
+    pub tools: Vec<NorthTool>,
+}
+
 /// One integration as the server lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Integration {
@@ -489,6 +521,16 @@ impl Server {
         let text = String::from_utf8_lossy(&answer.body).into_owned();
         let json = crate::json::from_slice::<Value>(&answer.body).ok();
         Ok((status, json, text))
+    }
+
+    /// Without a filter this only reads the backend's last request. No probe is sent to North.
+    pub fn north_tools(&self, installation: &str, disabled: Option<NorthDisabled>) -> Result<NorthTools, String> {
+        let mut input = json!({ "installation": installation });
+        if let Some(disabled) = disabled {
+            input["disabled"] = json!(disabled);
+        }
+        let mut reply = self.call("POST", "/api/rpc/opendiligence.north/tools", Some(json!({ "input": input })))?;
+        serde_json::from_value(reply["output"].take()).map_err(|_| "Invalid North tool diagnostics response.".to_owned())
     }
 
     pub fn integrations(&self, dir: Option<&str>) -> Result<Vec<Integration>, String> {

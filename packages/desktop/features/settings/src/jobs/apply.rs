@@ -168,6 +168,10 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
             host.sync_catalogs(None);
         }
+        SettingsReply::NorthToolsLoaded { attempt, result } => {
+            tx.instant();
+            host.settings_pages_mut().north_tools.settle(attempt, result);
+        }
         SettingsReply::ModelAdded { attempt, model, result } => {
             tx.instant();
             if result.is_ok() {
