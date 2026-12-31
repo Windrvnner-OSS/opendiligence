@@ -66,6 +66,43 @@ const Content = Schema.Union([
     ]),
   ),
 ])
+const Report = Schema.Struct({
+  error_code: Schema.String,
+  message: Schema.optional(Schema.Unknown),
+  request_id: Schema.optional(Schema.Unknown),
+  details: Schema.optional(Schema.Unknown),
+  context: Schema.optional(Schema.Unknown),
+})
+const decodeReport = Schema.decodeUnknownOption(Report)
+const decodeFields = Schema.decodeUnknownOption(
+  Schema.Struct({
+    field: optionalText,
+    field_errors: Schema.optional(Schema.Array(Schema.Struct({ field: optionalText }))),
+  }),
+)
+
+// Only North's short, curated message belongs in the session. Field-level messages, tool errors
+// and arbitrary details can include the user's input. Never copy a credential, even in an ID.
+function explanation(report: typeof Report.Type | undefined, headers: Readonly<Record<string, string>>, token: string) {
+  const safe = (value: unknown, pattern: RegExp) =>
+    typeof value === "string" && pattern.test(value) && !value.includes(token) ? value : undefined
+  const code = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
+  const requestID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/
+  const bodyCode = safe(report?.error_code, code)
+  const name = bodyCode ?? safe(headers["x-north-error-code"], code)
+  const request = safe(report?.request_id, requestID) ?? safe(headers["x-request-id"], requestID)
+  const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
+  const field = bodyCode && safe(fields?.field ?? fields?.field_errors?.[0]?.field, /^[a-zA-Z_][a-zA-Z0-9_.]{0,95}$/)
+  const text = bodyCode && safe(report?.message, /^[\p{L}\p{N} .,'’"_():!?+<>=\[\]-]{1,240}$/u)?.trim()
+  const unsafe = /<[a-z!]|\b(?:bearer|authorization|password|api[_ -]?key|secret)\b|token\s*[:=]|[\w-]{32}/i
+  const message = text && !unsafe.test(text) ? text : undefined
+  return [
+    name && (message ? ` ${name}: ${message}` : ` ${name}.`),
+    field && ` Field: ${field}.`,
+    request && ` Request ID: ${request}.`,
+  ].join("")
+}
+
 export const Reply = Schema.Struct({
   // North creates a hidden conversation for every request. Its ID is part of a valid reply and is never kept.
   conversation_id: id,
@@ -80,7 +117,7 @@ export const Reply = Schema.Struct({
     }),
   ),
   usage: Schema.optional(Schema.NullOr(Usage)),
-  error: Schema.optional(Schema.NullOr(Schema.Struct({ error_code: Schema.String }))),
+  error: Schema.optional(Schema.NullOr(Report)),
 })
 
 /** A tool that North runs itself, as an agent lists it and as Chat takes it. */
@@ -96,13 +133,12 @@ export type NorthOptions = {
 }
 const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeFailure = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      is_retryable: Schema.Boolean,
-      details: Schema.optional(Schema.Struct({ retry_after_seconds: Schema.optional(Schema.Finite) })),
-    }),
-  ),
+  Schema.Struct({
+    is_retryable: Schema.Boolean,
+    details: Schema.optional(Schema.Struct({ retry_after_seconds: Schema.optional(Schema.Finite) })),
+  }),
 )
 
 const invalid = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
@@ -194,7 +230,8 @@ const chat = Effect.fn("North.chat")(function* (
   file?: { readonly id: string; readonly media: Media.Asset },
 ) {
   const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
-  if (!baseURL || !context.apiKey) return yield* invalid("Restore the North connection before sending.")
+  const token = context.apiKey
+  if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
   const choice = request.toolChoice
   const local = new Set<string>()
   const tools: object[] = []
@@ -231,7 +268,7 @@ const chat = Effect.fn("North.chat")(function* (
             .join(" ")
   const input = yield* history(request, file?.media, notice && notice + " Explain any material gaps.")
   const selection = file || choice?.type === "none" ? undefined : yield* NorthFiles.Current
-  const documents = selection && (yield* NorthFiles.prepare(baseURL, context.apiKey, selection))
+  const documents = selection && (yield* NorthFiles.prepare(baseURL, token, selection))
   if (selection && documents) {
     for (const [call, path] of selection.reads) {
       const entry = input.reads.get(call)
@@ -275,12 +312,13 @@ const chat = Effect.fn("North.chat")(function* (
   const ended = (message: string) => failed(message + next)
   const lost = ended("North's answer didn't arrive.")
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
-    HttpClientRequest.bearerToken(context.apiKey),
+    HttpClientRequest.bearerToken(token),
     HttpClientRequest.bodyJsonUnsafe(body),
     HttpClient.execute,
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     Effect.mapError((error) => {
-      const status = error.response?.status
+      const response = error.response
+      const status = response?.status
       const cause = error.reason.cause
       // A gateway can lose the upstream reply after North has accepted the request.
       if (status === 502 || status === 504) return lost
@@ -288,9 +326,11 @@ const chat = Effect.fn("North.chat")(function* (
       if (cause instanceof AIError && ModelRetry.isCertificateFailure(cause.reason)) return cause
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
         return failed(Installation.unreachable(cause.reason.cause, lost.message).message)
-      if (!status || !(cause instanceof AIError)) return lost
+      if (!response || !status || !(cause instanceof AIError)) return lost
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
-      const failure = Option.getOrUndefined(decodeFailure(cause.reason.body))
+      const data = Option.getOrUndefined(decodeJson(cause.reason.body))
+      const failure = Option.getOrUndefined(decodeFailure(data))
+      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, token)
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
       const http = new HttpContext({ status, url: error.request.url, headers: { "x-should-retry": String(retry) } })
       const seconds = failure?.details?.retry_after_seconds
@@ -301,9 +341,9 @@ const chat = Effect.fn("North.chat")(function* (
             : undefined))
         : undefined
       const message =
-        status === 422
-          ? "North couldn't process this request (422). Check the selected model and request format."
-          : `North Chat failed (HTTP ${status}).${status >= 500 && !retry ? next : ""}`
+        status === 422 && !detail
+          ? "North couldn't process this request (HTTP 422). Check the selected model and request format."
+          : `North Chat failed (HTTP ${status}).${detail}${status >= 500 && !retry ? next : ""}`
       if (status === 404)
         return new AIError({
           reason: new AIError.InvalidRequest({
@@ -332,7 +372,10 @@ const chat = Effect.fn("North.chat")(function* (
     Effect.mapError(() => ended("Invalid North Chat response.")),
   )
   const raw = reply.finish_reason
-  if (reply.error || reply.messages.some((m) => m.error)) return yield* ended("North Chat reported an error.")
+  if (reply.error || reply.messages.some((m) => m.error))
+    return yield* ended(
+      `North Chat reported an error (HTTP 200).${explanation(reply.error ?? undefined, response.headers, token)}`,
+    )
   if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw))
     return yield* ended(
       `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,
