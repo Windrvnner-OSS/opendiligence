@@ -34,6 +34,29 @@ class OwnerChecks(TestCase):
         with self.assertRaisesRegex(ValueError, "unit"):
             release.require_jobs("1", LINUX, SHA)
 
+    def test_mac_release_accepts_the_previous_pair_of_successful_jobs(self):
+        self.jobs[-1]["conclusion"] = "success"
+        with self.assertRaisesRegex(ValueError, "Build macos-arm64"):
+            release.require_jobs("1", MAC, SHA)
+        self.jobs[-2]["conclusion"] = "success"
+        release.require_jobs("1", MAC, SHA)
+
+    def test_combined_mac_job_still_requires_the_exact_commit_and_shared_checks(self):
+        mac = dict(name="Build and verify macos-arm64", conclusion="success", head_sha=SHA)
+        self.jobs[-2:] = [mac]
+        release.require_jobs("1", MAC, SHA)
+        mac["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "Build and verify macos-arm64"):
+            release.require_jobs("1", MAC, SHA)
+        release.require_jobs("1", WINDOWS, SHA)
+        mac.update(conclusion="success", head_sha="b" * 40)
+        with self.assertRaisesRegex(ValueError, "Build and verify macos-arm64"):
+            release.require_jobs("1", MAC, SHA)
+        mac["head_sha"] = SHA
+        self.jobs[:] = [job for job in self.jobs if job["name"] != "tests / egress (linux)"]
+        with self.assertRaisesRegex(ValueError, "egress"):
+            release.require_jobs("1", MAC, SHA)
+
     def test_old_build_can_be_checked_but_requires_exact_tag_before_publish(self):
         run = dict(head_sha=SHA, head_branch="dev", head_repository=dict(full_name=release.REPO),
                    status="completed", conclusion="failure", event="workflow_dispatch", path=".github/workflows/owner-test.yml")

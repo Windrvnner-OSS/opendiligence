@@ -1,8 +1,12 @@
 # Publishing desktop installers
 
-1. Run **OpenDiligence owner tests** manually on `dev`. Copy the run ID from its URL. The installer and verification artifacts last seven days.
+Pushes to `dev` run the usual checks without building desktop installers.
+
+1. Run **OpenDiligence owner tests** once on `dev`. Each platform builds once, then downloads and tests its uploaded installer. Copy the same run ID from its URL for all three platforms. The installer and verification artifacts last seven days.
 2. On `dev`, open **Publish OpenDiligence for Windows**, **Linux** or **macOS**. Use the run ID and leave the mode at `check`. Review the checksums, download links and any tag warning in the summary. A repository admin must run `check` and `publish`.
 3. Select `publish` with the same ID. The first platform creates the beta tag at the tested commit, verifies the draft downloads and publishes the release. The other platforms can follow in any order from the same commit. Each updates the download table and `SHA256SUMS`. Every publish checks the public downloads. Use `verify` to repeat that check while the owner artifacts are available.
+
+Windows and Linux verify on fresh runners. The Mac job removes local build outputs and verifies the downloaded ZIP in a temporary directory using disposable Keychains.
 
 The selected build, its installed checks, both unit suites, Linux egress, client checks and desktop guardrails must pass. A failed or cancelled build for a different platform does not block publication. Only the selected installer, the comparison PDF and the shared checksum file are downloaded for release verification.
 

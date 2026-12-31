@@ -1,22 +1,8 @@
 name: OpenDiligence owner tests
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - packages/**
-      - script/owner-test/**
-      - '!script/owner-test/release.py'
-      - '!script/owner-test/test_release.py'
-      - bun.lock
-      - .github/workflows/owner-test.yml
-  # For a release, run this on dev and give the run ID to each platform's Publish workflow.
+  # Run once on dev and give the same run ID to each platform's Publish workflow.
   workflow_dispatch:
-
-# A newer push to dev replaces a build that is still running. A release run has its own group, so nothing cancels it.
-concurrency:
-  group: owner-test-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -25,24 +11,21 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15, target: macos-arm64 }
-          - { os: windows-2025, target: windows-x64 }
-          - { os: ubuntu-24.04, target: linux-x64 }
-    steps:
+  # Each platform can start verification as soon as its own upload finishes.
+  macos:
+    name: Build and verify macos-arm64
+    runs-on: macos-15
+    timeout-minutes: 195
+    env:
+      OD_TARGET: macos-arm64
+    steps: &build
       - name: Use repository line endings and support long paths
         if: runner.os == 'Windows'
         run: |
           git config --global core.longpaths true
           git config --global core.autocrlf false
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - &checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -62,22 +45,16 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: owner-${{ matrix.target }}-${{ hashFiles('packages/desktop/rust-toolchain.toml', 'packages/**/Cargo.lock', 'bun.lock') }}
+          key: owner-${{ env.OD_TARGET }}-${{ hashFiles('packages/desktop/rust-toolchain.toml', 'packages/**/Cargo.lock', 'bun.lock') }}
+      # Feed check-installed on pull requests. Release builds never restore finished engines.
       - uses: ./.github/actions/engines-key
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/dev'
         id: engines
-      # A release, which is a manual run, builds the engines itself.
-      - name: Reuse finished engines
-        if: github.event_name == 'push'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/engines
-          key: engines-${{ matrix.target }}-${{ steps.engines.outputs.key }}
       - name: Compile engines, backend and desktop, then package
         shell: pwsh
         env:
           OD_ENGINES: ${{ runner.temp }}/engines
           OD_OUTPUT: ${{ runner.temp }}/packages
-          OD_TARGET: ${{ matrix.target }}
           CARGO_PROFILE_RELEASE_DEBUG: '0'
           CARGO_PROFILE_RELEASE_LTO: 'false'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
@@ -96,7 +73,7 @@ jobs:
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: OpenDiligence-${{ matrix.target }}-${{ github.sha }}
+          name: OpenDiligence-${{ env.OD_TARGET }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/packages/OpenDiligence-*.deb
             ${{ runner.temp }}/packages/OpenDiligence-*.zip
@@ -107,110 +84,71 @@ jobs:
           overwrite: true
           retention-days: 7
           compression-level: 0
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/dev'
+        with:
+          path: ${{ runner.temp }}/engines
+          key: engines-linux-x64-${{ steps.engines.outputs.key }}
+      - name: Remove local packages and compiled binaries before downloading the Mac installer
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/packages" "$RUNNER_TEMP/engines" packages/cli/dist packages/core/workbook/target \
+            packages/desktop/target packages/desktop/apps/{browser,office}-engine/target
+      - uses: ./.github/actions/verify-installed
+        if: runner.os == 'macOS'
+        with:
+          target: ${{ env.OD_TARGET }}
 
-  installed:
-    name: Verify installed ${{ matrix.target }}
-    needs: build
-    # Check the packages that built even when another one didn't.
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.os }}
+  windows:
+    name: Build windows-x64
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      OD_TARGET: windows-x64
+    steps: *build
+
+  linux:
+    name: Build linux-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      OD_TARGET: linux-x64
+    steps: *build
+
+  installed-windows:
+    name: Verify installed windows-x64
+    needs: windows
+    runs-on: windows-2025
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15, target: macos-arm64, py: python3 }
-          - { os: windows-2025, target: windows-x64, py: python }
-          - { os: ubuntu-24.04, target: linux-x64, py: python3 }
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: OpenDiligence-${{ matrix.target }}-${{ github.sha }}
-          path: ${{ runner.temp }}/packages
+      - *checkout
       - uses: ./.github/actions/setup-bun
-      # Issue #51: the checks below talk only to local stand-ins, so an installed process that reaches
-      # any other address fails the job.
-      - name: Start recording where installed processes connect
-        shell: pwsh
-        run: ${{ matrix.py }} script/owner-test/egress.py start "${{ runner.temp }}/egress"
-      - name: Install and verify the exact downloaded package
-        env:
-          OD_TEST_RUNNER: ${{ runner.environment }}
-          OD_OUTPUT: ${{ runner.temp }}/packages
-          OD_TARGET: ${{ matrix.target }}
-        shell: pwsh
-        run: |
-          if ($IsLinux) {
-            bash script/owner-test/linux.sh setup
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            python3 script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify bash script/owner-test/linux.sh run python3 script/owner-test/verify.py
-          } else { ${{ matrix.py }} script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify ${{ matrix.py }} script/owner-test/verify.py }
-          exit $LASTEXITCODE
-      - name: Crash the backend, and load a page in the browser engine with DNS at 8.8.8.8
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          ${{ matrix.py }} script/owner-test/egress.py install "${{ runner.temp }}/egress" "${{ runner.temp }}/packages"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ${{ matrix.py }} script/owner-test/egress.py crash "${{ runner.temp }}/egress"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ${{ matrix.py }} script/owner-test/egress.py doh "${{ runner.temp }}/egress"
-          exit $LASTEXITCODE
-      - name: Fail if an installed process left the machine
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: ${{ matrix.py }} script/owner-test/egress.py check "${{ runner.temp }}/egress"
-      - name: Prepare pinned ripgrep for offline Q&A evidence tests
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          bun -e '
-            import { appendFile } from "node:fs/promises"
-            import { dirname } from "node:path"
-            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
-            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
-            if (!helper) throw new Error("No pinned ripgrep for this runner")
-            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
-          '
-      - name: Verify workbook file replacement, permission and restore on the native filesystem
-        if: ${{ !cancelled() }}
-        shell: bash
-        working-directory: packages/core
-        run: bun run test ./test/diligence/qa*.test.ts
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
+      - uses: ./.github/actions/verify-installed
         with:
-          name: verification-${{ matrix.target }}-${{ github.sha }}
-          path: ${{ runner.temp }}/packages/verification.json
-          if-no-files-found: warn
-          overwrite: true
-          retention-days: 7
-      # Processes, names, addresses and counts only; never the capture itself.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: egress-${{ matrix.target }}-${{ github.sha }}
-          path: ${{ runner.temp }}/egress/summary.json
-          if-no-files-found: warn
-          overwrite: true
-          retention-days: 30
+          target: windows-x64
+          python: python
 
-  # A push gets these from the workflows themselves, for what it changed. A release runs all of them.
+  installed-linux:
+    name: Verify installed linux-x64
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/verify-installed
+        with:
+          target: linux-x64
+
   tests:
-    if: github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       checks: write
     uses: ./.github/workflows/check-test.yml
 
   client:
-    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/check-cli-rs.yml
 
   desktop:
-    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/check-desktop.yml

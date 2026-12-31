@@ -1,0 +1,82 @@
+name: Verify installed OpenDiligence
+description: Download the uploaded installer and exercise it on the native runner
+inputs:
+  target:
+    description: Platform and architecture in the installer artifact name
+    required: true
+  python:
+    description: Python executable on the runner
+    default: python3
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: OpenDiligence-${{ inputs.target }}-${{ github.sha }}
+        path: ${{ runner.temp }}/packages
+    # Issue #51: the checks below talk only to local stand-ins, so an installed process that reaches
+    # any other address fails the job.
+    - name: Start recording where installed processes connect
+      shell: pwsh
+      run: ${{ inputs.python }} script/owner-test/egress.py start "${{ runner.temp }}/egress"
+    - name: Install and verify the exact downloaded package
+      env:
+        OD_TEST_RUNNER: ${{ runner.environment }}
+        OD_OUTPUT: ${{ runner.temp }}/packages
+        OD_TARGET: ${{ inputs.target }}
+      shell: pwsh
+      run: |
+        if ($IsLinux) {
+          bash script/owner-test/linux.sh setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python3 script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify bash script/owner-test/linux.sh run python3 script/owner-test/verify.py
+        } else { ${{ inputs.python }} script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify ${{ inputs.python }} script/owner-test/verify.py }
+        exit $LASTEXITCODE
+    - name: Crash the backend, and load a page in the browser engine with DNS at 8.8.8.8
+      if: ${{ !cancelled() }}
+      shell: pwsh
+      run: |
+        ${{ inputs.python }} script/owner-test/egress.py install "${{ runner.temp }}/egress" "${{ runner.temp }}/packages"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        ${{ inputs.python }} script/owner-test/egress.py crash "${{ runner.temp }}/egress"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        ${{ inputs.python }} script/owner-test/egress.py doh "${{ runner.temp }}/egress"
+        exit $LASTEXITCODE
+    - name: Fail if an installed process left the machine
+      if: ${{ !cancelled() }}
+      shell: pwsh
+      run: ${{ inputs.python }} script/owner-test/egress.py check "${{ runner.temp }}/egress"
+    - name: Prepare pinned ripgrep for offline Q&A evidence tests
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: |
+        bun -e '
+          import { appendFile } from "node:fs/promises"
+          import { dirname } from "node:path"
+          import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+          const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+          if (!helper) throw new Error("No pinned ripgrep for this runner")
+          await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+        '
+    - name: Verify workbook file replacement, permission and restore on the native filesystem
+      if: ${{ !cancelled() }}
+      shell: bash
+      working-directory: packages/core
+      run: bun run test ./test/diligence/qa*.test.ts
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always()
+      with:
+        name: verification-${{ inputs.target }}-${{ github.sha }}
+        path: ${{ runner.temp }}/packages/verification.json
+        if-no-files-found: warn
+        overwrite: true
+        retention-days: 7
+    # Processes, names, addresses and counts only; never the capture itself.
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always()
+      with:
+        name: egress-${{ inputs.target }}-${{ github.sha }}
+        path: ${{ runner.temp }}/egress/summary.json
+        if-no-files-found: warn
+        overwrite: true
+        retention-days: 30
