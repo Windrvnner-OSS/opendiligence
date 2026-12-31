@@ -730,7 +730,7 @@ it.live("sidecar connection: " + scenario, () =>
         const initial = (yield* ask(empty.id, "Empty opening")).turn
         expect(names(initial)).toEqual(withoutFiles)
         expect(parameters(initial, "automation_list").properties).toEqual({})
-        expect(parameters(initial, "subagent").required).toEqual(["agent", "description", "prompt"])
+        expect(parameters(initial, "subagent").required?.toSorted()).toEqual(["agent", "description", "prompt"])
         expect(parameters(initial, "question").properties.questions).toMatchObject({
           type: "array",
           items: { type: "object", properties: { options: { type: "array" } } },
@@ -770,6 +770,7 @@ it.live("sidecar connection: " + scenario, () =>
           properties: { source: { type: "string" } },
           required: ["source"],
         })
+        expect(names(opening.turn)).toContain("qa_select")
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
 
         // The settings worker changes consent without a new login or a discovery refresh.
@@ -786,11 +787,26 @@ it.live("sidecar connection: " + scenario, () =>
         expect(plain(opening.turn.messages[0].content)).toContain("Additional North integrations are off")
         yield* setExtras(true)
         expect(yield* settings).toMatchObject({ northIntegrations: true })
+        const log = { file: "log.xlsx", sheet: "Requests", create: false }
+        yield* Effect.promise(() =>
+          Bun.write(path.join(location.directory, log.file), Bun.file(path.join(import.meta.dir, log.file))),
+        )
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", log.file], folders: [] } })
+        const database = yield* Database.Service
+        const scope = yield* Diligence.current(database.db, atlas.id, atlas.canonical)
+        yield* Diligence.saveLog(kv, scope, log)
         const market = yield* sessions.create({ location, model, title: "Market" })
         const quote = yield* ask(market.id, "Use prices")
         expect(quote.made).toHaveLength(1)
         expect(quote.turn.tools).toContainEqual(prices)
         expect(names(quote.turn)).toContain("read")
+        expect(names(quote.turn).filter((name) => name.startsWith("qa_"))).toEqual([
+          "qa_inspect",
+          "qa_propose",
+          "qa_write",
+        ])
+        expect(parameters(quote.turn, "qa_propose").required).toContain("inspection")
+        expect(parameters(quote.turn, "qa_write").required).toEqual(["proposal"])
         expect(quote.turn.tools).not.toContainEqual(web)
         yield* setExtras(false)
         expect(yield* settings).toMatchObject({ northIntegrations: false })

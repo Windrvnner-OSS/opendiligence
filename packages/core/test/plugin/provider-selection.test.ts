@@ -7,7 +7,14 @@ import { tmpdir } from "../fixture/tmpdir"
 const launchCore = (file: string, scenario: string, timeout?: number) =>
   runInstalled(
     file,
-    ["./test/diligence/connection.ts", ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : [])],
+    [
+      // Include the installed workbook tools in North's request. This scenario never opens the workbook.
+      ...(["north-sessions", "north-restored"].includes(scenario)
+        ? ["--define", 'OPENDILIGENCE_WORKBOOK_SHA256:"fixture"']
+        : []),
+      "./test/diligence/connection.ts",
+      ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : []),
+    ],
     {
       timeout,
       exit: scenario.endsWith("-crash") ? 78 : 0,
