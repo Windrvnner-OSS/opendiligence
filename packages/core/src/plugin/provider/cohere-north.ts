@@ -161,12 +161,26 @@ export const CohereNorthPlugin = define({
       }),
     })
     if (Installation.desktop) yield* ProviderRefresh.onModelEdit(inventory.refresh)
+    const settings = Effect.fnUntraced(function* (installation: string) {
+      const login = yield* Effect.promise(Installation.verified)
+      const active = yield* integrations.connection.active(integrationID)
+      if (login?.id === installation && active?.type === "credential" && active.id === login.connection?.credentialID)
+        return NorthTools.preference()
+    })
     if (Installation.desktop)
       yield* ctx.rpc
         .register(
           {
             id: "opendiligence.north",
             methods: {
+              tools: {
+                input: Schema.Struct({
+                  installation: Schema.String,
+                  disabled: Schema.optionalKey(NorthTools.Disabled),
+                }),
+                output: NorthTools.Snapshot,
+                errors: { unavailable: Schema.Undefined },
+              },
               integrations: {
                 input: Schema.Struct({ installation: Schema.String, enabled: Schema.Boolean }),
                 output: Schema.Undefined,
@@ -176,18 +190,18 @@ export const CohereNorthPlugin = define({
             events: {},
           },
           {
+            tools: (input, call) =>
+              Effect.gen(function* () {
+                const at = yield* settings(input.installation)
+                if (!at) return yield* Effect.fail(call.error("unavailable", Installation.restore))
+                const state = NorthTools.diagnostics(at)
+                if (input.disabled) state.disabled = input.disabled
+                return { disabled: state.disabled, captured: state.tools.length > 0, tools: state.tools }
+              }),
             integrations: (input, call) =>
               Effect.gen(function* () {
-                const login = yield* Effect.promise(Installation.verified)
-                const active = yield* integrations.connection.active(integrationID)
-                const at = NorthTools.preference()
-                if (
-                  !at ||
-                  login?.id !== input.installation ||
-                  active?.type !== "credential" ||
-                  active.id !== login.connection?.credentialID
-                )
-                  return yield* Effect.fail(call.error("unavailable", Installation.restore))
+                const at = yield* settings(input.installation)
+                if (!at) return yield* Effect.fail(call.error("unavailable", Installation.restore))
                 yield* input.enabled ? kv.set(at, true) : kv.remove(at)
               }),
           },

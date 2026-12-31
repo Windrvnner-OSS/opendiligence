@@ -1,7 +1,7 @@
 export * as NorthTools from "./north-tools.js"
 
 import { Hash } from "@opencode/util/hash"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import type { KV } from "../kv.js"
 import { Installation } from "./installation.js"
 
@@ -23,4 +23,32 @@ export function permitted(name: string, additional: boolean, web: boolean) {
   if (name === "my_drive" || name === "python_interpreter") return true
   if (name === "web_tools" || name === "web_search") return additional && web
   return additional
+}
+
+// Temporary exclusions only narrow the definitions that already passed discovery and project permissions.
+export const Disabled = Schema.Struct({
+  local: Schema.Boolean,
+  hosted: Schema.Boolean,
+  functions: Schema.Array(Schema.NonEmptyString),
+  north: Schema.Array(Schema.NonEmptyString),
+})
+const Definition = Schema.Struct({
+  group: Schema.Literals(["local", "hosted"]),
+  name: Schema.String,
+  definition: Schema.String,
+  sent: Schema.optionalKey(Schema.Int),
+})
+export const Snapshot = Schema.Struct({
+  disabled: Disabled,
+  captured: Schema.Boolean,
+  tools: Schema.Array(Definition),
+})
+
+// The settings worker and chat can be in different project locations. Keep only this installation's latest
+// definitions in the desktop process, never a request, its headers, or its messages.
+let current: { key: string; disabled: typeof Disabled.Type; tools: readonly (typeof Definition.Type)[] } | undefined
+export function diagnostics(key: string) {
+  if (current?.key !== key)
+    current = { key, disabled: { local: false, hosted: false, functions: [], north: [] }, tools: [] }
+  return current
 }

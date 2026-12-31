@@ -14,6 +14,7 @@ import { Automation } from "@opencode/schema/automation"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option, Schema, Stream, Struct } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import { NorthTools } from "../../diligence/north-tools.js"
 import { NorthFiles } from "../../diligence/north-files.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
@@ -91,6 +92,7 @@ export const Hosted = Schema.Struct({
   name: id,
   options: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
 })
+const credentialOption = /^(authorization|cookie|password|x?apikey|(access|refresh|id)?token|(client)?secret)$/i
 const decodeHosted = Schema.decodeUnknownOption(Schema.Array(Hosted))
 export type NorthOptions = {
   northTools: readonly (typeof Hosted.Type)[]
@@ -231,26 +233,41 @@ const chat = Effect.fn("North.chat")(function* (
   const redact = redactor(token, request.http?.fetch)
   const choice = request.toolChoice
   // Local functions precede all hosted tools. Preserve their submitted order for indexed field errors.
-  const local = new Set<string>()
-  const tools: object[] = []
+  const names = new Set<string>()
+  const functions = []
   for (const tool of request.tools) {
     if (tool.type !== "tool" || tool.native || choice?.type === "none") continue
     if (choice?.type === "tool" && choice.name !== tool.name) continue
-    if (local.has(tool.name)) return yield* invalid("Ambiguous North tool name.")
-    local.add(tool.name)
-    tools.push({
-      type: "function",
+    if (names.has(tool.name)) return yield* invalid("Ambiguous North tool name.")
+    names.add(tool.name)
+    functions.push({
+      type: "function" as const,
       function: { name: tool.name, description: tool.description, parameters: parameters(tool) },
     })
   }
-  const hosted =
+  // Resolve collisions before applying exclusions. Hiding a local tool must never enable a hosted one.
+  const candidates =
     choice?.type === "none" || choice?.type === "tool"
       ? []
-      : Option.getOrElse(decodeHosted(request.native?.northTools), () => []).filter((tool) => !local.has(tool.name))
-  tools.push(...hosted.map((tool) => ({ type: "north_tool", north_tool: tool })))
+      : Option.getOrElse(decodeHosted(request.native?.northTools), () => [])
+          .filter((tool) => !names.has(tool.name))
+          .map((tool) => ({ type: "north_tool" as const, north_tool: tool }))
+  const key = Installation.desktop && NorthTools.preference()
+  const state = key ? NorthTools.diagnostics(key) : undefined
+  const disabled = state?.disabled
+  const selected = functions.filter((tool) => !disabled?.local && !disabled?.functions.includes(tool.function.name))
+  const local = new Set(selected.map((tool) => tool.function.name))
+  const hosted = candidates.filter(({ north_tool }) => {
+    if (!disabled) return true
+    if (disabled.hosted || disabled.north.includes(north_tool.name)) return false
+    return NorthTools.permitted(north_tool.name, request.native?.northAdditional === true, local.has("webfetch"))
+  })
+  const tools = [...selected, ...hosted]
   const required = choice?.type === "tool" || choice?.type === "required"
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
-  const missing = ["my_drive", "python_interpreter"].filter((name) => !hosted.some((tool) => tool.name === name))
+  const missing = ["my_drive", "python_interpreter"].filter(
+    (name) => !hosted.some((tool) => tool.north_tool.name === name),
+  )
   const notice =
     choice?.type === "none" ||
     choice?.type === "tool" ||
@@ -311,6 +328,25 @@ const chat = Effect.fn("North.chat")(function* (
     : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
   const ended = (message: string) => failed(message + next)
   const lost = ended("North's answer didn't arrive.")
+  // Record the attempted wire order even when North rejects the request. A title or summary has no candidates.
+  if (!file && state && (functions.length || candidates.length)) {
+    state.tools = [...functions, ...candidates].map((tool) => {
+      const group = tool.type === "function" ? "local" : "hosted"
+      const name = tool.type === "function" ? tool.function.name : tool.north_tool.name
+      const sent = tools.indexOf(tool)
+      // Hosted options can carry literal credentials. Local parameter names only describe the input schema.
+      const definition = JSON.stringify(
+        tool,
+        (key, value: unknown) => {
+          if (typeof value !== "string") return value
+          if (group === "hosted" && credentialOption.test(key.replace(/[-_]/g, ""))) return "[redacted]"
+          return redact(value)
+        },
+        2,
+      )
+      return { group, name: redact(name), definition, ...(sent >= 0 && { sent }) }
+    })
+  }
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
     HttpClientRequest.bearerToken(token),
     HttpClientRequest.bodyJsonUnsafe(body),
