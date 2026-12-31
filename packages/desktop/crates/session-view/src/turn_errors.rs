@@ -466,12 +466,20 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
         });
         return status_line::<S>(p, words, action.into_iter().collect());
     }
-    let message = unwrap_error(a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()));
+    let raw = a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str());
+    let message = if is_north(a) { raw.to_owned() } else { unwrap_error(raw) };
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
-fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
-    let message = if r.message.contains("exceeded your current quota") && r.message.contains("gemini") {
+// North's entire error body is the message. Unwrapping JSON drops validation details.
+fn is_north(a: &Assistant) -> bool {
+    a.model.as_ref().is_some_and(|model| model.provider == "cohere-north")
+}
+
+fn retry_copy_secs(r: &Retry, secs: i64, north: bool) -> (String, String) {
+    let message = if north {
+        r.message.clone()
+    } else if r.message.contains("exceeded your current quota") && r.message.contains("gemini") {
         opencode_i18n::t!("ui.sessionTurn.retry.geminiHot").to_owned()
     } else {
         unwrap_error(&r.message)
@@ -486,13 +494,14 @@ fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
 
 /// Retry lines driven by `Working::retry_shown` and an untracked millisecond fallback so
 /// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
-pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
+pub fn retry_copy_for<S: TimelineHost>(s: &S, a: &Assistant) -> Option<(String, String)> {
+    let r = a.retry()?;
     let secs = s
         .working_state()
         .retry_shown
         .filter(|&(attempt, at, _)| attempt == r.attempt && at == r.at)
         .map_or_else(|| countdown(r.at, s.now_ms_untracked()), |(_, _, secs)| secs);
-    retry_copy_secs(r, secs)
+    Some(retry_copy_secs(r, secs, is_north(a)))
 }
 
 /// Whole seconds to the next attempt, as Desktop rounds them.
