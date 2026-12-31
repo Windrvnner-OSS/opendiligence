@@ -482,7 +482,7 @@ const chat = Effect.fn("North.chat")(function* (
       // Each request is a new hidden conversation, so a reply can reuse an ID from the history it was sent. That is
       // a new call. Like the IDs the Gemini adapter generates, a fresh ID keeps each call paired with one result.
       const fresh = id && input.sent.has(id) ? `call_${crypto.randomUUID().replaceAll("-", "")}` : id
-      if (call.state === "rejected") text("[North tool request rejected.]")
+      if (call.state === "rejected") text(result ? redact(result, "[REDACTED]") : "[North tool request rejected.]")
       else if (call.state === "pending_approval")
         text(
           `[North needs your approval to use ${call.display_name || name}. Review the request in North. If this connector requires approval for each action, finish it there.]`,
