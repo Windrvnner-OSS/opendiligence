@@ -444,6 +444,19 @@ const it = testEffect(
             })
           if (req.url === base + "/v2/models" && scenario === "north-manual" && northList !== "listed")
             return northList === "refused" ? new Response(null, { status: 403 }) : Response.json(null)
+          if (req.url === base + "/v1/chat" && req.headers.get("authorization") === "Bearer refreshed-key")
+            return Response.json(
+              {
+                conversation_id: "hidden",
+                messages: [{ role: "assistant", error: "Rejected refreshed-key" }],
+                error: {
+                  error_code: "INVALID_FUNCTION_TOOL",
+                  message: "Bad request for Bearer refreshed-key",
+                  context: { field_errors: [{ field: "tools[0]", message: "Invalid refreshed-key" }] },
+                },
+              },
+              { headers: { "x-request-id": "req-refreshed-key" } },
+            )
           if (req.url === base + "/v1/chat" && echo)
             return Response.json({
               conversation_id: "hidden",
@@ -2507,6 +2520,20 @@ it.live("sidecar connection: " + scenario, () =>
       yield* browser("scan")
       expect(Message.text((yield* Fiber.join(copying)).message)).toBe("done")
       expect(uploads).toEqual(["%PDF-", "DELETE"])
+
+      // A renewed HTTP 200 can contain an error that echoes the token used for the resend.
+      expire("refreshed-key")
+      const rejected = yield* ask.pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* asked
+      yield* browser("refreshed-key")
+      const error = yield* Fiber.join(rejected)
+      expect(chats().slice(-2)).toEqual(["scan", "refreshed-key"])
+      expect(JSON.stringify(error)).not.toContain("refreshed-key")
+      expect(error.message).toContain("Bad request for Bearer [redacted]")
+      expect(error.message).toContain("tools[0]: Invalid [redacted]")
+      expect(error.message).toContain("Request ID: req-[redacted]")
+      expect(error.message).toContain("Rejected [redacted]")
+      expect(error).toHaveProperty("isRetryable", false)
 
       // A message prepared with the old token is sent with the new one.
       const [choice] = yield* models.available()

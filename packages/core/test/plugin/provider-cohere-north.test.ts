@@ -1217,6 +1217,11 @@ for (const [name, response, message] of [
     ),
     `North Chat reported an error (HTTP 200). LIMIT: This conversation is too long. Request ID: req-3. ${unsent}`,
   ],
+  [
+    "assistant message error",
+    { messages: [{ error: "Tool arguments were rejected." }, { error: "Invalid synthetic." }] },
+    `North Chat reported an error (HTTP 200). Tool arguments were rejected. Invalid [redacted]. ${unsent}`,
+  ],
   ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, `North Chat did not complete (TIMEOUT). ${unsent}`],
   ["lost response", new Error("connection lost"), `North's answer didn't arrive. ${unsent}`],
   [

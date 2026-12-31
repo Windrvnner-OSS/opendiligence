@@ -12,6 +12,7 @@ import {
 import { Effect, Option, Schedule, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { NorthFiles } from "../../diligence/north-files.js"
+import type { GuardedFetch } from "../../diligence/send.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
 import { ModelRetry } from "../../model-retry.js"
@@ -81,13 +82,18 @@ const decodeField = Schema.decodeUnknownOption(
   Schema.Struct({ field: optionalText, message: optionalText, code: optionalText }),
 )
 
-function explanation(report: typeof Report.Type | undefined, headers: Readonly<Record<string, string>>, token: string) {
+function explanation(
+  report: typeof Report.Type | undefined,
+  headers: Readonly<Record<string, string>>,
+  redact: (message: string) => string,
+  errors: string[] = [],
+) {
   const code = report?.error_code || headers["x-north-error-code"]
   const request = (typeof report?.request_id === "string" && report.request_id) || headers["x-request-id"]
   const message = typeof report?.message === "string" && report.message
   const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
   // Only the selected diagnostics belong in saved chat. Decode entries independently so a bad one can't hide the rest.
-  return [
+  const details = [
     code && (message ? ` ${code}: ${message}` : ` ${code}.`),
     fields?.field && ` Field: ${fields.field}.`,
     ...(fields?.field_errors ?? []).map((item) => {
@@ -96,10 +102,10 @@ function explanation(report: typeof Report.Type | undefined, headers: Readonly<R
       const detail = [entry.field, entry.message].filter(Boolean).join(": ")
       if (detail) return ` Field: ${detail}${entry.code ? ` (${entry.code})` : ""}.`
     }),
+    ...errors.map((error) => ` ${error}`),
     request && ` Request ID: ${request}.`,
   ]
-    .join("")
-    .replaceAll(token, "[redacted]")
+  return redact(details.join(""))
 }
 
 export const Reply = Schema.Struct({
@@ -231,6 +237,8 @@ const chat = Effect.fn("North.chat")(function* (
   const baseURL = Installation.northEndpoint(request.model.api.baseURL)
   const token = context.apiKey
   if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
+  const transport: GuardedFetch | undefined = request.http?.fetch
+  const redact = transport?.redactNorth ?? ((message: string) => message.replaceAll(token, "[redacted]"))
   const choice = request.toolChoice
   const local = new Set<string>()
   const tools: object[] = []
@@ -327,7 +335,7 @@ const chat = Effect.fn("North.chat")(function* (
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const data = Option.getOrUndefined(decodeJson(cause.reason.body))
       const failure = Option.getOrUndefined(decodeFailure(data))
-      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, token)
+      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, redact)
       // A gateway can lose the upstream reply after North has accepted the request.
       if ((status === 502 || status === 504) && !detail) return lost
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
@@ -373,10 +381,11 @@ const chat = Effect.fn("North.chat")(function* (
     Effect.mapError(() => ended("Invalid North Chat response.")),
   )
   const raw = reply.finish_reason
-  if (reply.error || reply.messages.some((m) => m.error))
-    return yield* ended(
-      `North Chat reported an error (HTTP 200).${explanation(reply.error ?? undefined, response.headers, token)}`,
-    )
+  const errors = reply.messages.flatMap((message) => (message.error ? [message.error] : []))
+  if (reply.error || errors.length) {
+    const detail = explanation(reply.error ?? undefined, response.headers, redact, errors)
+    return yield* ended(`North Chat reported an error (HTTP 200).${detail}`)
+  }
   if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw))
     return yield* ended(
       `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,
