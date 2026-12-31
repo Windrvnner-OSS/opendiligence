@@ -197,6 +197,7 @@ const chat = Effect.fn("North.chat")(function* (
   if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
   const redact = redactor(token, request.http?.fetch)
   const choice = request.toolChoice
+  // Local functions precede all hosted tools. Preserve their submitted order for indexed field errors.
   const local = new Set<string>()
   const tools: object[] = []
   for (const tool of request.tools) {
@@ -294,7 +295,9 @@ const chat = Effect.fn("North.chat")(function* (
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const data = Option.getOrUndefined(decodeJson(cause.reason.body))
       const failure = Option.getOrUndefined(decodeFailure(data))
-      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, redact)
+      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, redact, {
+        functions: [...local],
+      })
       // A gateway can lose the upstream reply after North has accepted the request.
       if ((status === 502 || status === 504) && !detail) return lost
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
@@ -342,7 +345,7 @@ const chat = Effect.fn("North.chat")(function* (
   const raw = reply.finish_reason
   const errors = reply.messages.flatMap((message) => (message.error ? [message.error] : []))
   if (reply.error || errors.length) {
-    const detail = explanation(reply.error ?? undefined, response.headers, redact, errors)
+    const detail = explanation(reply.error ?? undefined, response.headers, redact, { functions: [...local], errors })
     return yield* ended(`North Chat reported an error (HTTP 200).${detail}`)
   }
   if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw))

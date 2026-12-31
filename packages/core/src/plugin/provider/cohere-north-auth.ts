@@ -28,23 +28,28 @@ export function explanation(
   report: typeof Report.Type | undefined,
   headers: Readonly<Record<string, string>>,
   redact: (message: string) => string,
-  errors: string[] = [],
+  chat?: { functions: string[]; errors?: string[] },
 ) {
   const code = report?.error_code || headers["x-north-error-code"]
   const request = (typeof report?.request_id === "string" && report.request_id) || headers["x-request-id"]
   const message = typeof report?.message === "string" && report.message
   const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
+  const identify = (field?: string | null) => {
+    const index = field && /^tools(?:\[(\d+)\]|\.(\d+))(?:\.|\[|$)/.exec(field)
+    const name = index && chat?.functions[Number(index[1] ?? index[2])]
+    return name ? ` Function: ${name}.` : ""
+  }
   // Only the selected diagnostics belong in saved chat. Decode entries independently so a bad one can't hide the rest.
   const details = [
     code && (message ? ` ${code}: ${message}` : ` ${code}.`),
-    fields?.field && ` Field: ${fields.field}.`,
+    fields?.field && ` Field: ${fields.field}.${identify(fields.field)}`,
     ...(fields?.field_errors ?? []).map((item) => {
       const entry = Option.getOrUndefined(decodeField(item))
       if (!entry) return
       const detail = [entry.field, entry.message].filter(Boolean).join(": ")
-      if (detail) return ` Field: ${detail}${entry.code ? ` (${entry.code})` : ""}.`
+      if (detail) return ` Field: ${detail}${entry.code ? ` (${entry.code})` : ""}.${identify(entry.field)}`
     }),
-    ...errors.map((error) => ` ${error}`),
+    ...(chat?.errors ?? []).map((error) => ` ${error}`),
     request && ` Request ID: ${request}.`,
   ]
   return redact(details.join(""))

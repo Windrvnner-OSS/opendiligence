@@ -817,6 +817,44 @@ it.effect("shows North's HTTP error, field and support ID without copying the re
   }),
 )
 
+it.effect("North identifies the submitted function for bracket and dot paths without copying tool definitions", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const log = recording(
+      Response.json(
+        {
+          error_code: "INVALID_FUNCTION_TOOL",
+          message: "Check the parameters",
+          request_id: "index-request",
+          details: {
+            field: "tools[0].function.parameters",
+            field_errors: [
+              { field: "tools.0.function.name", message: "Check the name", code: "invalid" },
+              { field: "tools[1]" },
+              { field: "tools.20" },
+            ],
+          },
+        },
+        { status: 400 },
+      ),
+    )
+    const error = yield* ai
+      .generate({
+        model,
+        prompt: "hello",
+        tools: [double],
+        native: { northTools: [{ name: "my_drive" }] },
+      })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+    expect(error.message).toContain("tools[0].function.parameters. Function: double.")
+    expect(error.message).toContain("tools.0.function.name: Check the name (invalid). Function: double.")
+    expect(error.message).toContain("Field: tools[1]. Field: tools.20. Request ID: index-request.")
+    expect(error.message).not.toContain("Double a number")
+    expect(error.message).not.toContain("my_drive")
+    expect(log.sent).toHaveLength(1)
+  }),
+)
+
 it.effect("keeps North's own explanations for common and unknown errors", () =>
   Effect.gen(function* () {
     const model = yield* language()
