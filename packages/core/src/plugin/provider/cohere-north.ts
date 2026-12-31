@@ -174,12 +174,9 @@ export const CohereNorthPlugin = define({
             id: "opendiligence.north",
             methods: {
               tools: {
-                input: Schema.Struct({
-                  installation: Schema.String,
-                  disabled: Schema.optionalKey(NorthTools.Disabled),
-                }),
+                input: NorthTools.Settings,
                 output: NorthTools.Snapshot,
-                errors: { unavailable: Schema.Undefined },
+                errors: { unavailable: Schema.Undefined, invalid: Schema.Undefined },
               },
               integrations: {
                 input: Schema.Struct({ installation: Schema.String, enabled: Schema.Boolean }),
@@ -194,9 +191,9 @@ export const CohereNorthPlugin = define({
               Effect.gen(function* () {
                 const at = yield* settings(input.installation)
                 if (!at) return yield* Effect.fail(call.error("unavailable", Installation.restore))
-                const state = NorthTools.diagnostics(at)
-                if (input.disabled) state.disabled = input.disabled
-                return { disabled: state.disabled, captured: state.tools.length > 0, tools: state.tools }
+                const result = NorthTools.configure(at, input)
+                if (Result.isFailure(result)) return yield* Effect.fail(call.error("invalid", result.failure))
+                return result.success
               }),
             integrations: (input, call) =>
               Effect.gen(function* () {

@@ -263,6 +263,10 @@ const chat = Effect.fn("North.chat")(function* (
     return NorthTools.permitted(north_tool.name, request.native?.northAdditional === true, local.has("webfetch"))
   })
   const tools = [...selected, ...hosted]
+  // Only the outbound definitions change. The registered tool and its execution schema stay untouched.
+  const wire = tools.map((tool) =>
+    !file && tool.type === "function" ? (state?.edits.get(tool.function.name) ?? tool) : tool,
+  )
   const required = choice?.type === "tool" || choice?.type === "required"
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
   const missing = ["my_drive", "python_interpreter"].filter(
@@ -313,7 +317,7 @@ const chat = Effect.fn("North.chat")(function* (
     messages: input.messages,
     // Omission inherits all tools from the default agent, including on a file request.
     file_ids: file ? [file.id] : documents?.ids.length ? documents.ids : undefined,
-    tools,
+    tools: wire,
     tool_choice: required ? "REQUIRED" : undefined,
     temperature: request.temperature,
     p: request.topP,
@@ -335,16 +339,24 @@ const chat = Effect.fn("North.chat")(function* (
       const name = tool.type === "function" ? tool.function.name : tool.north_tool.name
       const sent = tools.indexOf(tool)
       // Hosted options can carry literal credentials. Local parameter names only describe the input schema.
-      const definition = JSON.stringify(
-        tool,
-        (key, value: unknown) => {
-          if (typeof value !== "string") return value
-          if (group === "hosted" && credentialOption.test(key.replace(/[-_]/g, ""))) return "[redacted]"
-          return redact(value)
-        },
-        2,
-      )
-      return { group, name: redact(name), definition, ...(sent >= 0 && { sent }) }
+      const format = (item: object) =>
+        JSON.stringify(
+          item,
+          (key, value: unknown) => {
+            if (typeof value !== "string") return value
+            if (group === "hosted" && credentialOption.test(key.replace(/[-_]/g, ""))) return "[redacted]"
+            return redact(value)
+          },
+          2,
+        )
+      const submitted = wire[sent] ?? tool
+      return {
+        group,
+        name: redact(name),
+        definition: format(submitted),
+        ...(submitted !== tool && { original: format(tool) }),
+        ...(sent >= 0 && { sent }),
+      }
     })
   }
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(

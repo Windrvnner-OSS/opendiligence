@@ -748,13 +748,14 @@ it.live("sidecar connection: " + scenario, () =>
         // Settings uses the same ordered definitions as Chat, including on a rejected first message.
         const rpc = yield* Rpc.Service
         const installation = Installation.current()!.id
-        const tools = (disabled?: typeof NorthTools.Disabled.Type, id = installation) =>
+        const configure = (input: Omit<typeof NorthTools.Settings.Type, "installation">, id = installation) =>
           rpc
-            .call("opendiligence.north", "tools", { installation: id, ...(disabled && { disabled }) })
+            .call("opendiligence.north", "tools", { installation: id, ...input })
             .pipe(Effect.map(Schema.decodeUnknownSync(NorthTools.Snapshot)))
+        const tools = (disabled?: typeof NorthTools.Disabled.Type) => configure(disabled ? { disabled } : {})
         const reset = { local: false, hosted: false, functions: [], north: [] }
-        expect((yield* tools(reset, "other").pipe(Effect.result))._tag).toBe("Failure")
-        expect(yield* tools()).toEqual({ disabled: reset, captured: false, tools: [] })
+        expect((yield* configure({ disabled: reset }, "other").pipe(Effect.result))._tag).toBe("Failure")
+        expect(yield* tools()).toEqual({ disabled: reset, captured: false, modified: 0, tools: [] })
         yield* projects.update({
           projectID: atlas.id,
           selection: { files: [], folders: [], experimental: { web: true } },
@@ -788,8 +789,38 @@ it.live("sidecar connection: " + scenario, () =>
         const both = (yield* ask(diagnostics.id, "Reset")).turn.tools
         expect(both).toContainEqual(web)
         expect(snapshot.tools.map((tool) => JSON.parse(tool.definition))).toEqual(both)
+        // Edit only the wire copy. The last submission and the next definition are distinct until another chat.
+        const name = "read"
+        const at = both.findIndex((tool) => tool.function?.name === name)
+        const original = snapshot.tools[at].definition
+        const edited = {
+          type: "function",
+          function: { name, description: "Try a smaller schema", parameters: { properties: {} } },
+        }
+        const definition = JSON.stringify(edited, null, 2)
+        const pending = yield* configure({ edit: { name, definition } })
+        expect(pending.modified).toBe(1)
+        expect(pending.tools[at]).toMatchObject({ definition: original, override: definition })
+        for (const edit of [
+          { name, definition: "{" },
+          { name, definition: JSON.stringify({ type: "function", function: { name: "skill" } }) },
+          { name, definition: JSON.stringify({ ...edited, extra: "not allowed" }) },
+          { name, definition: JSON.stringify({ type: "function", function: { name, parameters: [] } }) },
+          { name: "my_drive", definition: JSON.stringify({ type: "function", function: { name: "my_drive" } }) },
+        ])
+          expect(yield* configure({ edit }).pipe(Effect.flip)).toMatchObject({ type: "invalid" })
+        expect((yield* ask(diagnostics.id, "Edited")).turn.tools).toEqual(both.with(at, edited))
+        const restored = yield* configure({ edit: { name } })
+        expect(restored.modified).toBe(0)
+        expect(restored.tools[at]).toMatchObject({ definition, original })
+        expect(restored.tools[at].override).toBeUndefined()
+        expect((yield* ask(diagnostics.id, "Restored")).turn.tools).toEqual(both)
         yield* tools({ ...reset, local: true })
+        yield* configure({
+          edit: { name, definition: JSON.stringify({ type: "function", function: { name, parameters: null } }) },
+        })
         expect((yield* ask(diagnostics.id, "Hosted only")).turn.tools).toEqual([...defaults, prices])
+        expect(yield* configure({ reset: true })).toMatchObject({ disabled: reset, modified: 0 })
         yield* tools({ ...reset, hosted: true })
         expect((yield* ask(diagnostics.id, "Local only")).turn.tools).toEqual(both.filter((tool) => tool.function))
         yield* tools({ ...reset, local: true, hosted: true })
