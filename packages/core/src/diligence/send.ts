@@ -331,7 +331,7 @@ export function guarded(
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
       // A 403 can mean that the cloud account or API key may not use this model, and only the provider's message says so.
       const key = saved.method === "key" && saved.providerID !== "cohere-north"
-      if (status === 401 || (status === 403 && !saved.account && !key && !northChat)) {
+      if (!northChat && (status === 401 || (status === 403 && !saved.account && !key))) {
         await response.body?.cancel().catch(() => undefined)
         return Response.json(
           { error: { message: Installation.credentialRecovery(saved) } },

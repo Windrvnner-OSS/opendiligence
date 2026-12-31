@@ -1105,6 +1105,8 @@ it.live("sidecar connection: " + scenario, () =>
         const title = yield* SessionTitle.Service
         for (const [text, steer, requestsMade] of [
           ["Auth rejected", true, 2],
+          ["Token invalid", true, 2],
+          ["Tool invalid", true, 2],
           ["Forbidden", true, 2],
           ["Read pair then forbidden", false, 2],
           ["Switch rejected", true, 2],
@@ -1144,10 +1146,17 @@ it.live("sidecar connection: " + scenario, () =>
             expect(background).toHaveLength(2)
             for (const turn of background) expect(turn.tools).toEqual([])
           }
+          if (text === "Token invalid") {
+            const transcript = JSON.stringify(yield* sessions.messages({ sessionID: id }))
+            expect(transcript).toContain("HTTP 401")
+            expect(transcript).toContain("TOKEN_EXPIRED: The session expired")
+            expect(transcript).not.toContain("rotated-token")
+          }
+          if (text === "Tool invalid") yield* kv.set("tool-error", id)
           if (text === "Forbidden") {
             const transcript = JSON.stringify(yield* sessions.messages({ sessionID: id }))
             expect(transcript).toContain("MODEL_NOT_ALLOWED")
-            expect(transcript).toContain("Choose another model")
+            expect(transcript).toContain("Your group may not use this model")
             expect(transcript).toContain("Request ID: denied-123")
             expect(transcript).not.toContain("private document")
           }
@@ -1195,6 +1204,13 @@ it.live("sidecar connection: " + scenario, () =>
       }
       if (scenario === "north-restored") {
         // This process has a new recorder. Only OpenCode's own history can answer.
+        const failed = Session.ID.make(String(yield* kv.get("tool-error")))
+        const transcript = JSON.stringify(yield* sessions.messages({ sessionID: failed }))
+        expect(transcript).toContain("HTTP 400")
+        expect(transcript).toContain("INVALID_FUNCTION_TOOL: Missing parameter type")
+        expect(transcript).toContain("tools[0].function.parameters: Expected an object (object_type)")
+        expect(transcript).toContain("Request ID: tool-123")
+        expect(transcript).not.toMatch(/rotated-token|private document/)
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const restoredReviewer = Session.ID.make(String(yield* kv.get("reviewer")))
         const restoredParent = Session.ID.make(String(yield* kv.get("parent")))
@@ -3118,9 +3134,31 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
       { status: text === "Lost body" ? 200 : 401 },
     )
+  if (text === "Token invalid")
+    return Response.json(
+      { error_code: "TOKEN_EXPIRED", message: "The session expired for rotated-token" },
+      { status: 401 },
+    )
+  if (text === "Tool invalid")
+    return Response.json(
+      {
+        error_code: "INVALID_FUNCTION_TOOL",
+        message: "Missing parameter type",
+        request_id: "tool-123",
+        details: {
+          field_errors: [{ field: "tools[0].function.parameters", message: "Expected an object", code: "object_type" }],
+          input: "private document",
+        },
+      },
+      { status: 400 },
+    )
   if (text === "Forbidden")
     return Response.json(
-      { error_code: "MODEL_NOT_ALLOWED", message: "private document" },
+      {
+        error_code: "MODEL_NOT_ALLOWED",
+        message: "Your group may not use this model",
+        details: { input: "private document" },
+      },
       { status: 403, headers: { "x-request-id": "denied-123" } },
     )
   if (text === "Read pair then forbidden results") return new Response(null, { status: 403 })
