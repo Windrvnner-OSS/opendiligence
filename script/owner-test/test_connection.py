@@ -112,13 +112,13 @@ class NorthUploads(TestCase):
         self.reply(f"[My Files ID {key}.]", [key], 422)
 
     def test_pending_and_failed_files_only_allow_explicit_local_evidence(self):
-        for status, reason in (("uploaded", "still processing"), ("error", "could not process")):
+        for status, reason in (("uploaded", "is still processing"), ("error", "could not process")):
             with self.subTest(status=status):
                 self.read(status=status)
                 key = self.upload()["id"]
                 self.assertEqual(self.send(FILES + "/" + key)["status"], status)
                 self.reply(f"[My Files ID {key}.]", [key], 422)
                 self.reply("First line", status=422)
-                wrong = "could not process" if status == "uploaded" else "still processing"
+                wrong = "could not process" if status == "uploaded" else "is still processing"
                 self.reply(f"[Original unavailable: North {wrong} this file.]", status=422)
                 self.assertIn("local evidence only", self.reply(f"[Original unavailable: North {reason} this file.]"))

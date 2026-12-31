@@ -150,7 +150,7 @@ class Files:
                     or "[Original unavailable:" in content):
                 return None
         else:
-            reason = "still processing" if self.status == "uploaded" else "could not"
+            reason = "is still processing" if self.status == "uploaded" else "could not"
             if body.get("file_ids") or not content.startswith(f"[Original unavailable: North {reason}"):
                 return None
         self.events.clear()
