@@ -546,7 +546,7 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
     { interruptible: true },
   )
   // North also makes an "uploaded" PDF available for direct use if processing takes longer.
-  const file = yield* NorthFiles.ready(uploaded, allowed.pipe(Effect.andThen(files.check(uploaded.id)))).pipe(
+  const file = yield* NorthFiles.ready(allowed.pipe(Effect.andThen(files.check(uploaded.id))), uploaded).pipe(
     Effect.mapError((error) => failed(error.message)),
   )
   if (file.status === "error")

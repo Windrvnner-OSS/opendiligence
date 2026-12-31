@@ -104,17 +104,18 @@ export function client(baseURL: string, token: string, redact: (message: string)
   }
 }
 
-// Poll the same ID only while it is pending. A cached ID already had its first GET.
-export const ready = <R>(
-  file: typeof Uploaded.Type,
-  poll: Effect.Effect<typeof Uploaded.Type, Error, R>,
-  cached = false,
-) =>
-  (file.status === "uploaded"
+// A cached ID has no fresh status. Its first GET shares the same deadline as subsequent checks.
+export const ready = <R>(poll: Effect.Effect<typeof Uploaded.Type, Error, R>, file?: typeof Uploaded.Type) =>
+  (!file || file.status === "uploaded"
     ? poll.pipe(
         Effect.repeat({ schedule: Schedule.spaced("1 second"), until: (current) => current.status !== "uploaded" }),
-        (repeat) => (cached ? Effect.delay(repeat, "1 second") : repeat),
-        Effect.timeoutOrElse({ duration: "2 minutes", orElse: () => Effect.succeed(file) }),
+        Effect.timeoutOrElse({
+          duration: "2 minutes",
+          orElse: () =>
+            file
+              ? Effect.succeed(file)
+              : Effect.fail(new Error("North file check timed out. Try reading it again later.")),
+        }),
       )
     : Effect.succeed(file)
   ).pipe(
@@ -174,7 +175,9 @@ export const prepare = Effect.fn("North.files")(function* (
       const digest = Hash.sha256(bytes) + ext
       const cached = entries.get(digest)
       const poll = (id: string) => read(file).pipe(Effect.andThen(files.check(id)))
-      const found = cached ? yield* poll(cached).pipe(Effect.catchIf(missing, () => Effect.undefined)) : undefined
+      const found = cached
+        ? yield* ready(poll(cached)).pipe(Effect.catchIf(missing, () => Effect.undefined))
+        : undefined
       if (cached) entries.delete(digest)
       const create = () =>
         read(file).pipe(
@@ -197,7 +200,7 @@ export const prepare = Effect.fn("North.files")(function* (
         if (!(yield* Effect.isSuccess(evict()))) break
       }
       // Keep the ID even if indexing takes longer, fails or the check is interrupted.
-      const current = yield* ready(remote, poll(remote.id), !!found)
+      const current = found ?? (yield* ready(poll(remote.id), remote))
       if (current.status === "error")
         return yield* Effect.fail(
           new Error(
@@ -209,13 +212,14 @@ export const prepare = Effect.fn("North.files")(function* (
       return current.id
     })
 
-    for (const file of new Set(selection.reads.values())) {
+    const paths = new Set(selection.reads.values())
+    for (const file of paths) {
       const result = yield* resolve(file).pipe(Effect.result)
       if (result._tag === "Success") attached.set(file, result.success)
       else notes.set(file, result.failure.message)
     }
     // Another upload or an indexing check could have outlived any earlier grant.
-    for (const file of attached.keys()) {
+    for (const file of paths) {
       if (yield* Effect.isSuccess(read(file))) continue
       attached.delete(file)
       notes.set(file, Diligence.removed)
