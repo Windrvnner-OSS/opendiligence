@@ -62,6 +62,7 @@ Examples: `fix(tui): simplify thinking toggle styling`, `docs: update contributi
 - Simplifying must not remove a feature or OpenCode's own code. Keep our changes to OpenCode's files small so that updates from OpenCode still merge.
 
 ## Style Guide
+> Never introduce a discretionary restriction, safeguard, filter or behavioural change that contradicts an agreed decision. If there is a legitimate concern, raise it with the user before implementing it.
 
 ### General Principles
 
