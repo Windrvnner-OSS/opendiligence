@@ -8,7 +8,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import type { KV } from "../kv.js"
-import { send } from "../plugin/provider/cohere-north-auth.js"
+import { redactor, send } from "../plugin/provider/cohere-north-auth.js"
 import type { SessionMessage } from "../session/message.js"
 import { Installation } from "./installation.js"
 import { Diligence } from "./scope.js"
@@ -65,44 +65,44 @@ const locks = KeyedMutex.makeUnsafe<string>()
 const missing = (error: Error) => "status" in error && error.status === 404
 const invalid = "Invalid North file reply. Check My Files."
 
-const url = (baseURL: string, id: string) => `${baseURL}/v1/files/${encodeURIComponent(id)}`
-
-export function upload(baseURL: string, token: string, blob: Blob, ext: string) {
-  const form = new FormData()
-  form.append("file", blob, `opendiligence-${crypto.randomUUID()}${ext}`)
-  return send(
-    baseURL,
-    HttpClientRequest.post(baseURL + "/v1/files").pipe(
-      HttpClientRequest.bodyFormData(form),
-      HttpClientRequest.bearerToken(token),
-    ),
-    { operation: "file upload", schema: Uploaded, invalid },
-  )
+// Normal reads and temporary excerpts share file transport and identity checks, but differ in retention.
+export function client(baseURL: string, token: string, redact: (message: string) => string) {
+  const url = (id: string) => `${baseURL}/v1/files/${encodeURIComponent(id)}`
+  const signed = (request: HttpClientRequest.HttpClientRequest) => HttpClientRequest.bearerToken(request, token)
+  const mismatch = () => new Error(invalid)
+  return {
+    upload(blob: Blob, ext: string) {
+      const form = new FormData()
+      form.append("file", blob, `opendiligence-${crypto.randomUUID()}${ext}`)
+      return send(
+        baseURL,
+        signed(HttpClientRequest.bodyFormData(HttpClientRequest.post(baseURL + "/v1/files"), form)),
+        {
+          operation: "file upload",
+          schema: Uploaded,
+          invalid,
+          redact,
+        },
+      )
+    },
+    check(id: string) {
+      return send(baseURL, signed(HttpClientRequest.get(url(id))), {
+        operation: "file check",
+        schema: Uploaded,
+        invalid,
+        redact,
+      }).pipe(Effect.filterOrFail((result) => result.id === id, mismatch))
+    },
+    remove(id: string) {
+      return send(baseURL, signed(HttpClientRequest.delete(url(id))), {
+        operation: "file removal",
+        schema: deleted,
+        invalid,
+        redact,
+      }).pipe(Effect.filterOrFail((result) => result.id === id, mismatch))
+    },
+  }
 }
-
-export const check = (baseURL: string, token: string, id: string) =>
-  send(baseURL, HttpClientRequest.bearerToken(HttpClientRequest.get(url(baseURL, id)), token), {
-    operation: "file check",
-    schema: Uploaded,
-    invalid,
-  }).pipe(
-    Effect.filterOrFail(
-      (file) => file.id === id,
-      () => new Error(invalid),
-    ),
-  )
-
-export const remove = (baseURL: string, token: string, id: string) =>
-  send(baseURL, HttpClientRequest.bearerToken(HttpClientRequest.delete(url(baseURL, id)), token), {
-    operation: "file removal",
-    schema: deleted,
-    invalid,
-  }).pipe(
-    Effect.filterOrFail(
-      (result) => result.id === id,
-      () => new Error(invalid),
-    ),
-  )
 
 // Poll the same ID only while it is pending. A cached ID already had its first GET.
 export const ready = <R>(
@@ -125,7 +125,13 @@ export const ready = <R>(
   )
 
 // The list contains only IDs returned by our own uploads, in access order. Neither project nor token is its owner.
-export const prepare = Effect.fn("North.files")(function* (baseURL: string, token: string, selection: Selection) {
+export const prepare = Effect.fn("North.files")(function* (
+  baseURL: string,
+  token: string,
+  selection: Selection,
+  redact = redactor(token),
+) {
+  const files = client(baseURL, token, redact)
   const key = "diligence.north-files:" + Hash.sha256(JSON.stringify([baseURL, selection.account]))
   const read = (file: string) =>
     selection.scope.pipe(
@@ -151,7 +157,7 @@ export const prepare = Effect.fn("North.files")(function* (baseURL: string, toke
       const oldest = entries.entries().next().value
       if (!oldest || [...attached.values()].includes(oldest[1]))
         return yield* Effect.fail(new Error("North My Files is full. Check the account's storage limits."))
-      yield* remove(baseURL, token, oldest[1]).pipe(Effect.catchIf(missing, () => Effect.void))
+      yield* files.remove(oldest[1]).pipe(Effect.catchIf(missing, () => Effect.void))
       entries.delete(oldest[0])
       yield* save()
     })
@@ -163,17 +169,17 @@ export const prepare = Effect.fn("North.files")(function* (baseURL: string, toke
           (await fs.stat(absolute)).size <= 100_000_000 ? fs.readFile(absolute, { signal }) : undefined,
         catch: () => new Error("File unavailable. Check access."),
       })
-      if (!bytes) return yield* Effect.fail(new Error("Exceeds North's 100 MB indexing limit."))
+      if (!bytes) return yield* Effect.fail(new Error("Exceeds OpenDiligence’s 100 MB limit for uploading originals."))
       const ext = path.extname(file).toLowerCase()
       const digest = Hash.sha256(bytes) + ext
       const cached = entries.get(digest)
-      const poll = (id: string) => read(file).pipe(Effect.andThen(check(baseURL, token, id)))
+      const poll = (id: string) => read(file).pipe(Effect.andThen(files.check(id)))
       const found = cached ? yield* poll(cached).pipe(Effect.catchIf(missing, () => Effect.undefined)) : undefined
       if (cached) entries.delete(digest)
       const create = () =>
         read(file).pipe(
           Effect.flatMap(() =>
-            upload(baseURL, token, new Blob([bytes], { type: lookup(ext) || "application/octet-stream" }), ext),
+            files.upload(new Blob([bytes], { type: lookup(ext) || "application/octet-stream" }), ext),
           ),
         )
       const remote =
@@ -194,7 +200,9 @@ export const prepare = Effect.fn("North.files")(function* (baseURL: string, toke
       const current = yield* ready(remote, poll(remote.id), !!found)
       if (current.status === "error")
         return yield* Effect.fail(
-          new Error("North could not index this file. Check My Files and the deployment's file settings."),
+          new Error(
+            `North could not process this file. ${current.status_details ? redact(current.status_details) + " " : ""}Check My Files and the deployment's file settings.`,
+          ),
         )
       if (current.status !== "processed")
         return yield* Effect.fail(new Error("North is still processing this file. Try reading it again later."))

@@ -322,9 +322,9 @@ export function guarded(
       if (response.ok) return response
       // Provider errors can echo credentials and become persisted session diagnostics.
       const headersOut = new Headers()
-      const northChat = saved.providerID === "cohere-north" && !file
+      const north = saved.providerID === "cohere-north"
       const names = ["content-type", "retry-after", "retry-after-ms", "x-should-retry"]
-      if (northChat) names.push("x-request-id", "x-north-error-code")
+      if (north) names.push("x-request-id", "x-north-error-code")
       for (const name of names) {
         const value = response.headers.get(name)
         if (value && !value.includes(token)) headersOut.set(name, value)
@@ -333,7 +333,7 @@ export function guarded(
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
       // A 403 can mean that the cloud account or API key may not use this model, and only the provider's message says so.
       const key = saved.method === "key" && saved.providerID !== "cohere-north"
-      if (!northChat && (status === 401 || (status === 403 && !saved.account && !key))) {
+      if (!north && (status === 401 || (status === 403 && !saved.account && !key))) {
         await response.body?.cancel().catch(() => undefined)
         return Response.json(
           { error: { message: Installation.credentialRecovery(saved) } },

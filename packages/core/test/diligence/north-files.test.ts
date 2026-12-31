@@ -82,6 +82,7 @@ const fixture = Effect.gen(function* () {
       return Response.json({
         id: state.checkedId || id,
         status: checks.length >= state.readyAt ? "processed" : state.status,
+        status_details: state.status === "error" ? "Cannot read this document for synthetic" : null,
       })
     },
     { preconnect: fetch.preconnect },
@@ -217,6 +218,23 @@ it.effect("North retains pending IDs and uses local results on unavailable index
   }),
 )
 
+it.effect("North stops polling if access is withdrawn and keeps the ID for another authorized read", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    yield* north.write("scan.pdf", pdfOf(12))
+    north.state.status = "uploaded"
+    const job = yield* north.read("scan.pdf").pipe(Effect.forkChild)
+    yield* advance(() => north.checks.length > 0)
+    north.state.granted = false
+    yield* advance(() => !!job.pollUnsafe())
+    expect((yield* Fiber.join(job)).notes.get("scan.pdf")).toBe(Diligence.removed)
+    expect(north.checks).toEqual(["upload-1"])
+    north.state.status = "processed"
+    expect((yield* north.read("scan.pdf", { project: "Beacon" })).ids).toEqual(["upload-1"])
+    expect(north.uploaded).toHaveLength(1)
+  }),
+)
+
 it.live("North withholds a file revoked during processing, retains the upload for another project", () =>
   Effect.gen(function* () {
     const north = yield* fixture
@@ -306,6 +324,8 @@ it.live(
       expect(north.chats[1]).not.toHaveProperty("file_ids")
       expect(JSON.stringify(north.chats[1])).toContain("Last clause")
       expect(JSON.stringify(north.chats[1])).toContain("Check My Files")
+      expect(JSON.stringify(north.chats[1])).toContain("Cannot read this document for [redacted]")
+      expect(JSON.stringify(north.chats[1])).not.toContain("synthetic")
       expect(north.chats).toHaveLength(2)
       expect(north.uploaded).toHaveLength(1)
     }),

@@ -509,6 +509,25 @@ it.effect("reports missing hosted capabilities and discovery failures separately
   }),
 )
 
+it.effect("hosted tool discovery keeps the service diagnostic and removes the bearer credential", () =>
+  Effect.gen(function* () {
+    const log = recording(
+      Response.json(
+        { error_code: "TOOLS_UNAVAILABLE", message: "Unavailable for synthetic", request_id: "hosted-request" },
+        { status: 403 },
+      ),
+    )
+    const error = yield* agentTools("https://north.example/api", "synthetic", "agent").pipe(
+      Effect.provide(log.http),
+      Effect.flip,
+    )
+    expect(error.message).toContain("North tool discovery failed (HTTP 403).")
+    expect(error.message).toContain("TOOLS_UNAVAILABLE: Unavailable for [redacted]")
+    expect(error.message).toContain("Request ID: hosted-request")
+    expect(error).toHaveProperty("transient", false)
+  }),
+)
+
 for (const [failure, seconds] of [
   [500, 30],
   ["offline", 30],
@@ -686,9 +705,25 @@ it.effect("says why North could not take a PDF and leaves no upload behind", () 
     )
     expect(refused.log.sent).toHaveLength(1)
 
+    const rejected = yield* askPdf(
+      Response.json(
+        {
+          error_code: "FILE_SIZE_LIMIT_EXCEEDED",
+          message: "File too large for synthetic",
+          request_id: "file-request",
+          details: { input: "private value" },
+        },
+        { status: 400 },
+      ),
+    )
+    expect(failure(rejected.result)).toBe(
+      "North file upload failed (HTTP 400). FILE_SIZE_LIMIT_EXCEEDED: File too large for [redacted] Request ID: file-request.",
+    )
+    expect(rejected.log.sent).toHaveLength(1)
+
     const deleted = () => Response.json({ id: "file-1", deleted: true })
-    const unread = yield* askPdf(uploaded("uploaded"), uploaded("error", "No text layer"), deleted())
-    expect(failure(unread.result)).toBe("North could not process the file: No text layer")
+    const unread = yield* askPdf(uploaded("uploaded"), uploaded("error", "No text layer for synthetic"), deleted())
+    expect(failure(unread.result)).toBe("North could not process the file: No text layer for [redacted]")
     expect(unread.log.sent.map((r) => r.method)).toEqual(["POST", "GET", "DELETE"])
 
     const denied = yield* askPdf(uploaded("processed"), new Response(null, { status: 403 }), deleted())

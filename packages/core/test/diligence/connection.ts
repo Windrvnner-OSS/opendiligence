@@ -334,10 +334,15 @@ const it = testEffect(
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
             return new Response(null, { status: 401 })
           if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
+            if (req.headers.get("authorization") === "Bearer refreshed-key")
+              return Response.json(
+                { error_code: "FILE_REJECTED", message: "Rejected refreshed-key" },
+                { status: 403, headers: { "x-request-id": "file-request" } },
+              )
             const file = req.method === "POST" && (await req.clone().formData()).get("file")
             uploads.push(file instanceof Blob ? (await file.text()).slice(0, 5) : req.method)
             const id = file instanceof Blob ? "file-" + files.push(file) : req.url.split("/").at(-1)
-            return Response.json({ id, status: "processed" })
+            return Response.json(req.method === "DELETE" ? { id, deleted: true } : { id, status: "processed" })
           }
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
@@ -2504,7 +2509,7 @@ it.live("sidecar connection: " + scenario, () =>
       const [reader] = yield* models.available()
       const scanned = yield* resolver.resolveModel(reader)
       const media = Media.bytes(pdfOf(1), "application/pdf")
-      const copying = yield* ai
+      const scan = ai
         .generate({
           model: scanned.model,
           http: { fetch: scanned.fetch },
@@ -2515,7 +2520,8 @@ it.live("sidecar connection: " + scenario, () =>
             ]),
           ],
         })
-        .pipe(Effect.provide(AI.layer), Effect.forkChild({ startImmediately: true }))
+        .pipe(Effect.provide(AI.layer))
+      const copying = yield* scan.pipe(Effect.forkChild({ startImmediately: true }))
       yield* asked
       yield* browser("scan")
       expect(Message.text((yield* Fiber.join(copying)).message)).toBe("done")
@@ -2534,6 +2540,12 @@ it.live("sidecar connection: " + scenario, () =>
       expect(error.message).toContain("Request ID: req-[redacted]")
       expect(error.message).toContain("Rejected [redacted]")
       expect(error).toHaveProperty("isRetryable", false)
+
+      // A file rejection through an older transport also retains the request ID and redacts the current key.
+      const denied = yield* scan.pipe(Effect.flip)
+      expect(denied.message).toContain("North file upload failed (HTTP 403). FILE_REJECTED: Rejected [redacted]")
+      expect(denied.message).toContain("Request ID: file-request")
+      expect(JSON.stringify(denied)).not.toContain("refreshed-key")
 
       // A message prepared with the old token is sent with the new one.
       const [choice] = yield* models.available()

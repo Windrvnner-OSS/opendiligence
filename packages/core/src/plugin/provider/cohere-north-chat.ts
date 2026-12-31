@@ -12,10 +12,10 @@ import {
 import { Effect, Option, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { NorthFiles } from "../../diligence/north-files.js"
-import type { GuardedFetch } from "../../diligence/send.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
 import { ModelRetry } from "../../model-retry.js"
+import { decodeReport, explanation, Report, redactor } from "./cohere-north-auth.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
 const TokenCounts = Schema.Struct({
@@ -66,47 +66,6 @@ const Content = Schema.Union([
     ]),
   ),
 ])
-const Report = Schema.Struct({
-  error_code: Schema.String,
-  message: Schema.optional(Schema.Unknown),
-  request_id: Schema.optional(Schema.Unknown),
-  details: Schema.optional(Schema.Unknown),
-  context: Schema.optional(Schema.Unknown),
-})
-const decodeReport = Schema.decodeUnknownOption(Report)
-const decodeFields = Schema.decodeUnknownOption(
-  Schema.Struct({ field: optionalText, field_errors: Schema.optional(Schema.Array(Schema.Unknown)) }),
-)
-const decodeField = Schema.decodeUnknownOption(
-  Schema.Struct({ field: optionalText, message: optionalText, code: optionalText }),
-)
-
-function explanation(
-  report: typeof Report.Type | undefined,
-  headers: Readonly<Record<string, string>>,
-  redact: (message: string) => string,
-  errors: string[] = [],
-) {
-  const code = report?.error_code || headers["x-north-error-code"]
-  const request = (typeof report?.request_id === "string" && report.request_id) || headers["x-request-id"]
-  const message = typeof report?.message === "string" && report.message
-  const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
-  // Only the selected diagnostics belong in saved chat. Decode entries independently so a bad one can't hide the rest.
-  const details = [
-    code && (message ? ` ${code}: ${message}` : ` ${code}.`),
-    fields?.field && ` Field: ${fields.field}.`,
-    ...(fields?.field_errors ?? []).map((item) => {
-      const entry = Option.getOrUndefined(decodeField(item))
-      if (!entry) return
-      const detail = [entry.field, entry.message].filter(Boolean).join(": ")
-      if (detail) return ` Field: ${detail}${entry.code ? ` (${entry.code})` : ""}.`
-    }),
-    ...errors.map((error) => ` ${error}`),
-    request && ` Request ID: ${request}.`,
-  ]
-  return redact(details.join(""))
-}
-
 export const Reply = Schema.Struct({
   // North creates a hidden conversation for every request. Its ID is part of a valid reply and is never kept.
   conversation_id: id,
@@ -236,8 +195,7 @@ const chat = Effect.fn("North.chat")(function* (
   const baseURL = Installation.northEndpoint(request.model.api.baseURL)
   const token = context.apiKey
   if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
-  const transport: GuardedFetch | undefined = request.http?.fetch
-  const redact = transport?.redactNorth ?? ((message: string) => message.replaceAll(token, "[redacted]"))
+  const redact = redactor(token, request.http?.fetch)
   const choice = request.toolChoice
   const local = new Set<string>()
   const tools: object[] = []
@@ -274,7 +232,7 @@ const chat = Effect.fn("North.chat")(function* (
             .join(" ")
   const input = yield* history(request, file?.media, notice && notice + " Explain any material gaps.")
   const selection = file || choice?.type === "none" ? undefined : yield* NorthFiles.Current
-  const documents = selection && (yield* NorthFiles.prepare(baseURL, token, selection))
+  const documents = selection && (yield* NorthFiles.prepare(baseURL, token, selection, redact))
   if (selection && documents) {
     for (const [call, path] of selection.reads) {
       const entry = input.reads.get(call)
@@ -531,31 +489,32 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   if (!baseURL || !context.apiKey || !inline) return yield* invalid("Restore the North connection before sending.")
   const access = yield* NorthFiles.ScanAccess
   const token = context.apiKey
+  const redact = redactor(token, request.http?.fetch)
+  const files = NorthFiles.client(baseURL, token, redact)
   const allowed = access.pipe(Effect.filterOrFail(Boolean, () => new Error(Diligence.removed)))
   const pdf = new Blob([Buffer.from(inline.base64, "base64")], { type: inline.mediaType })
   // Stopping the chat also stops an upload that is under way.
   const uploaded = yield* Effect.acquireRelease(
     allowed.pipe(
-      Effect.andThen(NorthFiles.upload(baseURL, token, pdf, ".pdf")),
+      Effect.andThen(files.upload(pdf, ".pdf")),
       Effect.mapError((error) => failed(error.message)),
     ),
     (file) =>
-      NorthFiles.remove(baseURL, token, file.id).pipe(
+      files.remove(file.id).pipe(
         Effect.timeout("5 seconds"),
         Effect.ignore({
           log: "Warn",
-          message: `Could not confirm removal of upload ${file.id} from North's My Files.`,
+          message: `Could not confirm removal of upload ${redact(file.id)} from North's My Files.`,
         }),
       ),
     { interruptible: true },
   )
   // North also makes an "uploaded" PDF available for direct use if processing takes longer.
-  const file = yield* NorthFiles.ready(
-    uploaded,
-    allowed.pipe(Effect.andThen(NorthFiles.check(baseURL, token, uploaded.id))),
-  ).pipe(Effect.mapError((error) => failed(error.message)))
+  const file = yield* NorthFiles.ready(uploaded, allowed.pipe(Effect.andThen(files.check(uploaded.id)))).pipe(
+    Effect.mapError((error) => failed(error.message)),
+  )
   if (file.status === "error")
-    return yield* failed(`North could not process the file: ${file.status_details || "no reason given"}`)
+    return yield* failed(`North could not process the file: ${redact(file.status_details || "no reason given")}`)
   if (!(yield* access)) return yield* invalid(Diligence.removed)
   return yield* chat(request, context, { id: file.id, media })
 }, Effect.scoped)
