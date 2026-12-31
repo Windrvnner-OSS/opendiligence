@@ -93,12 +93,17 @@ impl Target {
                     && url.password().is_none() && url.query().is_none() && url.fragment().is_none()
             }).ok_or_else(|| "Enter North HTTPS addresses without credentials, queries or fragments.".to_owned())
         };
-        let mut login = parse(portal)?;
-        let prefix = login.path().trim_end_matches('/').to_owned();
-        login.set_path(&format!("{prefix}/login"));
-        let login_host = login.host_str().ok_or("Enter a valid North HTTPS portal address.")?.to_owned();
+        let mut login = parse(portal.trim_end_matches('/'))?;
         let mut api = parse(api)?;
         api.set_path(&format!("{}/", api.path().trim_end_matches('/')));
+        // A host or a deployment paired with its own /api uses the standard login page.
+        // With a separate API, the portal path is the entry page itself.
+        let path = login.path().trim_end_matches('/');
+        let prefix = path.strip_suffix("/login").unwrap_or(path).to_owned();
+        if path.is_empty() || api.as_str().strip_suffix("/api/") == Some(login.as_str()) {
+            login.set_path(&format!("{prefix}/login"));
+        }
+        let login_host = login.host_str().ok_or("Enter a valid North HTTPS portal address.")?.to_owned();
         Ok(Self { login, api, login_host, prefix })
     }
 
@@ -107,7 +112,9 @@ impl Target {
         if url.origin() != self.login.origin() {
             return Place::Elsewhere;
         }
-        if url.path().trim_end_matches('/') == self.login.path() {
+        // A portal prefix can redirect to its own login page before showing the SSO button.
+        let path = url.path().trim_end_matches('/');
+        if path == self.login.path() || path.strip_suffix("/login") == Some(self.prefix.as_str()) {
             return Place::Login;
         }
         let inside = url.path().strip_prefix(&self.prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/'));

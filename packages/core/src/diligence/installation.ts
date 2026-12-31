@@ -364,12 +364,13 @@ export const renewable = (value: Credential.Value | undefined) =>
   value.metadata?.authentication === "browser"
 
 // Validate deployment authorization before sending *either* sign-in secret.
-export function northBase(instance: unknown, override: unknown) {
+export function northBase(instance: unknown, override: unknown, authentication?: unknown) {
   const installation = active()
   const saved = installation?.connection
-  // People often paste the page they signed in on. Never reinterpret a previously pinned prefix.
+  // Keep the browser entry path for renewal. Only strip /login when treating the address as an instance.
+  const entry = authentication === "browser" && override !== undefined
   const portal =
-    !saved && typeof instance === "string"
+    !saved && !entry && typeof instance === "string"
       ? instance.trim().replace(/^(https:\/\/[^/]+(?:\/.*)?)\/login\/*$/, "$1")
       : instance
   const deployment = base("cohere-north", portal ?? saved?.northPortal ?? saved?.baseURL)
