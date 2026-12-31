@@ -3,16 +3,38 @@ name: OpenDiligence owner tests
 on:
   # Run once on dev and give the same run ID to each platform's Publish workflow.
   workflow_dispatch:
+    inputs:
+      version:
+        description: Package version, e.g. 0.1.4-rc.1 or 0.1.4 (beta)
+        required: true
+        type: string
+
+run-name: OpenDiligence ${{ inputs.version }}
 
 permissions:
   contents: read
 
 env:
+  OD_PACKAGE_VERSION: ${{ inputs.version }}
   CARGO_INCREMENTAL: '0'
 
 jobs:
+  version:
+    name: Check package version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          sparse-checkout: script/owner-test
+      - name: Reject invalid or already published versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 script/owner-test/release.py preflight
+
   # Each platform can start verification as soon as its own upload finishes.
   macos:
+    needs: version
     name: Build and verify macos-arm64
     runs-on: macos-15
     timeout-minutes: 195
@@ -101,6 +123,7 @@ jobs:
           target: ${{ env.OD_TARGET }}
 
   windows:
+    needs: version
     name: Build windows-x64
     runs-on: windows-2025
     timeout-minutes: 150
@@ -109,6 +132,7 @@ jobs:
     steps: *build
 
   linux:
+    needs: version
     name: Build linux-x64
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -142,13 +166,16 @@ jobs:
           target: linux-x64
 
   tests:
+    needs: version
     permissions:
       contents: read
       checks: write
     uses: ./.github/workflows/check-test.yml
 
   client:
+    needs: version
     uses: ./.github/workflows/check-cli-rs.yml
 
   desktop:
+    needs: version
     uses: ./.github/workflows/check-desktop.yml

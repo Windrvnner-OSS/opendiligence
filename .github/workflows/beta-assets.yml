@@ -22,6 +22,7 @@ concurrency:
 
 env:
   OD_TARGET: ${{ inputs.target }}
+  OD_RELEASE_MODE: ${{ inputs.mode }}
   OD_RELEASE_RUN: ${{ inputs.run_id }}
 
 jobs:
@@ -43,7 +44,13 @@ jobs:
       - name: Check the tested package, then publish it
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 script/owner-test/release.py publish
+        run: &release |
+          # Use the installed version from this run. release.py verifies it against the package and commit.
+          [[ "$OD_RELEASE_RUN" =~ ^[1-9][0-9]*$ ]]
+          sha=$(gh run view "$OD_RELEASE_RUN" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)
+          gh run download "$OD_RELEASE_RUN" --repo "$GITHUB_REPOSITORY" --name "verification-$OD_TARGET-$sha" --dir "$RUNNER_TEMP/report"
+          version=$(jq -er .version "$RUNNER_TEMP/report/verification.json")
+          OD_PACKAGE_VERSION="$version" python3 script/owner-test/release.py "$OD_RELEASE_MODE"
 
   # The same checks, without permission to change anything.
   check:
@@ -64,5 +71,4 @@ jobs:
       - name: Check the tested package or the public downloads
         env:
           GH_TOKEN: ${{ github.token }}
-          OD_RELEASE_MODE: ${{ inputs.mode }}
-        run: python3 script/owner-test/release.py "$OD_RELEASE_MODE"
+        run: *release

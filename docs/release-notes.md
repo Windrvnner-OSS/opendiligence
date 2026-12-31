@@ -1,4 +1,4 @@
-OpenDiligence 0.1.4-rc.1 adds North sign-in and tool compatibility improvements, a manual update check in Settings and price estimates for models with missing rates.
+OpenDiligence {version} adds North sign-in and tool compatibility improvements, a manual update check in Settings and price estimates for models with missing rates.
 
 OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them. If you turn on web access, websites also see the addresses of the pages and pictures that load.
 
@@ -79,6 +79,7 @@ bun install --frozen-lockfile
 
 ```sh
 export RUSTUP_TOOLCHAIN=1.99.1
+export OD_PACKAGE_VERSION="{version}"
 export GITHUB_SHA="$(git rev-parse HEAD)"
 export OD_TARGET=macos-arm64
 export OD_OUTPUT="$PWD/dist"
@@ -90,6 +91,7 @@ python3 script/owner-test/build.py
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "1.99.1"
+$env:OD_PACKAGE_VERSION = "{version}"
 $env:GITHUB_SHA = git rev-parse HEAD
 $env:OD_TARGET = "windows-x64"
 $env:OD_OUTPUT = Join-Path $PWD.Path "dist"
@@ -102,6 +104,7 @@ python script/owner-test/build.py
 ```sh
 bash script/owner-test/linux.sh setup
 export RUSTUP_TOOLCHAIN=1.99.1
+export OD_PACKAGE_VERSION="{version}"
 export GITHUB_SHA="$(git rev-parse HEAD)"
 export OD_TARGET=linux-x64
 export OD_OUTPUT="$PWD/dist"

@@ -255,9 +255,9 @@ def current_release():
 
 
 def release_notes(source, runs):
-    text = NOTES.read_text()
+    text = NOTES.read_text().replace("{version}", PACKAGE_VERSION)
     require(text.startswith(f"OpenDiligence {PACKAGE_VERSION} "), f"docs/release-notes.md is not written for {PACKAGE_VERSION}")
-    for key, value in dict(version=PACKAGE_VERSION, tag=TAG, sha=source).items():
+    for key, value in dict(tag=TAG, sha=source).items():
         text = text.replace(f"{{{key}}}", value)
     pending = "" if "macos-arm64" in runs else "The Apple silicon Mac download will follow after its installation checks pass.\n\n"
     text = text.replace("{availability}", pending)
@@ -372,6 +372,16 @@ def publish(item, source, tagged, files, digests, notes, workspace):
 
 
 def main(mode):
+    if mode == "preflight":
+        require(os.environ.get("OD_PACKAGE_VERSION"), "Enter a package version")
+        for item in pages("releases", ".[]"):
+            if item["draft"]:
+                continue
+            require(item["tag_name"] not in {TAG, f"v{PACKAGE_VERSION}"}
+                    and INSTALLERS.keys().isdisjoint(asset["name"] for asset in item["assets"]),
+                    f"Version {PACKAGE_VERSION} is already public as {item['tag_name']}")
+        print(f"Building {TAG}")
+        return
     target = os.environ["OD_TARGET"]
     require(mode in {"check", "publish", "verify"} and target in TARGETS and os.environ["GITHUB_REPOSITORY"] == REPO
             and os.environ["GITHUB_REF"] == "refs/heads/dev", "Dispatch on dev in the OpenDiligence repository")
