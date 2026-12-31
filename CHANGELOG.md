@@ -1,8 +1,25 @@
 # Changelog
 
-Release notes for OpenDiligence, newest first. Each version links to its full notes and downloads. The notes for the next version are in [docs/release-notes.md](./docs/release-notes.md).
+Release notes for OpenDiligence, newest first. Each version links to its full notes and downloads.
 
 OpenDiligence is built on OpenCode 2.5.1. For the changes up to that version, see [OpenCode's changelog](https://github.com/anomalyco/opencode/blob/v2.5.1/CHANGELOG.md).
+
+## [0.1.4 RC2](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.4-rc.2) — 2026-12-31
+
+- Improved compatibility between local and hosted tools.
+- Preserved provider errors and explanations for rejected tool calls.
+
+## [0.1.4 RC1](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.4-rc.1) — 2026-12-31
+
+- Check for updates in Settings and see estimated model costs when pricing is missing.
+- Improved North sign-in, session renewal, document handling and tool diagnostics.
+
+## [0.1.3 beta (hotfix)](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.3-beta) — 2026-12-31
+
+- Search large deals, read Word clauses and tracked changes, and match replies from returned Q&A logs.
+- Run model sensitivities, schedule reviews and enable web access per project.
+- **Recheck Excel figures from 0.1.2 or earlier.** Older builds could recalculate formulas incorrectly. See the release notes for when the app uses Excel’s saved results.
+- The refreshed installers use the [0.1.3 hotfix source](https://github.com/Windrvnner-OSS/opendiligence/tree/v0.1.3-beta-hotfix.1).
 
 ## [0.1.2 beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.2-beta) — 2026-12-23
 
