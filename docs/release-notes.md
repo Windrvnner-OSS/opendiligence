@@ -26,13 +26,7 @@ This release candidate focuses on provider compatibility, usability and improvem
 - Existing spreadsheet calculation compatibility limitations remain.
 - Windows and macOS installers are not commercially signed.
 
-**Updating from 0.1.2**
-
-- **What was tested:** the new background service takes over from a running 0.1.2 service on Windows, Mac and Linux. The tests used builds made shortly before this release and did not cover the app window.
-- **On a Mac**, macOS may ask for your password once after the update. Choose **Always Allow**. OpenDiligence reads its saved installation record, and macOS treats each version as a different app because the app has no Apple developer signature.
-- **The first search in a deal can take longer.** Version 0.1.2 did not save the text of your documents, so the new version has to read each of them once.
-
-The Mac app is ad hoc signed without Apple Developer ID or notarization. The Windows installer has no publisher signature. Your browser or operating system may block installation. Leave security protections in place and report any warning that prevents launch.
+Your browser or operating system may block installation. Leave security protections in place and report any warning that prevents launch.
 
 <details>
 <summary><strong>Build the desktop app from source</strong></summary>
