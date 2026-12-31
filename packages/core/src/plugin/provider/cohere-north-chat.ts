@@ -295,9 +295,8 @@ const chat = Effect.fn("North.chat")(function* (
   )
   const required = choice?.type === "tool" || choice?.type === "required"
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
-  const missing = ["my_drive", "python_interpreter"].filter(
-    (name) => !hosted.some((tool) => tool.north_tool.name === name),
-  )
+  const hostedNames = new Set(hosted.map((tool) => tool.north_tool.name))
+  const missing = ["my_drive", "python_interpreter"].filter((name) => !hostedNames.has(name))
   const notice =
     choice?.type === "none" ||
     choice?.type === "tool" ||
@@ -473,8 +472,9 @@ const chat = Effect.fn("North.chat")(function* (
     for (const call of message.tool_calls ?? []) {
       const id = call.tool_call_id
       const name = call.tool_id ?? call.function.name
-      // A tool that isn't the app's runs on North. The name can be new, because one entry can stand for a whole server.
-      if (!name || (!local.has(name) && !hosted.length)) return yield* rejected()
+      if (!name) return yield* rejected()
+      const target = call.function.name ?? name
+      if (!hosted.length && !local.has(name) && !local.has(target)) return yield* rejected()
       if (id && ids.has(id)) return yield* rejected()
       if (id) ids.add(id)
       const result = id ? results.get(id) : undefined
@@ -490,7 +490,8 @@ const chat = Effect.fn("North.chat")(function* (
       else if (call.elicitations?.some((item) => item.state !== "accepted"))
         text(`[${call.display_name || name} asks for more input, which works only in North's own chat.]`)
       else if (result !== undefined || call.state === "result") {
-        if (local.has(name)) text("[North reported this call completed. No local action taken.]")
+        // One hosted server can return results under child IDs absent from the submitted list.
+        if (!hosted.length || local.has(name)) text("[North reported this call completed. No local action taken.]")
         else if (fresh && result !== undefined)
           events.push(
             StreamEvent.toolCall({
@@ -508,14 +509,16 @@ const chat = Effect.fn("North.chat")(function* (
               native: { "cohere-north": { ...call, tool_call_id: fresh, state: "result" } },
             }),
           )
-      } else if (!local.has(name)) text("[North hosted tool has no returned result.]")
-      else {
-        if (!fresh || (call.type && call.type !== "function") || (call.function.name && call.function.name !== name))
-          return yield* rejected()
+      } else if (local.has(target)) {
+        // North's internal ID may differ from the submitted function name, but cannot identify another sent tool.
+        if (name !== target && (local.has(name) || hostedNames.has(name))) return yield* rejected()
+        if (!fresh || (call.type && call.type !== "function")) return yield* rejected()
         if (raw === "MAX_TOKENS") continue
         pending.push(fresh)
-        events.push(StreamEvent.toolCallText({ id: fresh, name, input: call.function.arguments ?? "{}" }))
-      }
+        events.push(StreamEvent.toolCallText({ id: fresh, name: target, input: call.function.arguments ?? "{}" }))
+      } else if (!local.has(name) && (hostedNames.has(name) || hostedNames.has(target)))
+        text("[North hosted tool has no returned result.]")
+      else return yield* rejected()
     }
   }
   const answered = pending.length > 0 || events.some((event) => event.type === "text-delta")
