@@ -352,7 +352,9 @@ export function guarded(
   // The model still holds its original key after renewal. A successful HTTP response can carry a North error.
   if (saved.providerID === "cohere-north")
     guarded.redactNorth = (message, replacement = "[redacted]") => {
-      for (const auth of issued) message = message.replaceAll(auth.slice("Bearer ".length), replacement)
+      // A renewed token can contain the previous token.
+      for (const auth of [...issued].sort((a, b) => b.length - a.length))
+        message = message.replaceAll(auth.slice("Bearer ".length), replacement)
       return message
     }
   return guarded

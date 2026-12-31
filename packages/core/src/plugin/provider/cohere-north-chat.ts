@@ -14,6 +14,7 @@ import { Automation } from "@opencode/schema/automation"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option, Schema, Stream, Struct } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import type { GuardedFetch } from "../../diligence/send.js"
 import { NorthTools } from "../../diligence/north-tools.js"
 import { NorthFiles } from "../../diligence/north-files.js"
 import { Diligence } from "../../diligence/scope.js"
@@ -231,7 +232,8 @@ const chat = Effect.fn("North.chat")(function* (
   const baseURL = Installation.northEndpoint(request.model.api.baseURL)
   const token = context.apiKey
   if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
-  const redact = redactor(token, request.http?.fetch)
+  const transport: GuardedFetch | undefined = request.http?.fetch
+  const redact = redactor(token, transport)
   const choice = request.toolChoice
   // Local functions precede all hosted tools. Preserve their submitted order for indexed field errors.
   const names = new Set<string>()
@@ -333,7 +335,12 @@ const chat = Effect.fn("North.chat")(function* (
     : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
   const ended = (message: string) => failed(message + next)
   const lost = ended("North's answer didn't arrive.")
-  const errorMessage = (status: number, text?: string) => (text ? redact(text, "[REDACTED]") : `HTTP ${status}`)
+  const errorMessage = (status: number, text?: string) => {
+    if (!text) return `HTTP ${status}`
+    // The installed transport already redacts HTTP failures before the executor sees them.
+    if (status >= 400 && transport?.redactNorth) return text
+    return redact(text, "[REDACTED]")
+  }
   // Record the attempted wire order even when North rejects the request. A title or summary has no candidates.
   if (!file && state && (functions.length || candidates.length)) {
     state.tools = [...functions, ...candidates].map((tool) => {

@@ -346,9 +346,9 @@ const it = testEffect(
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
             return new Response(null, { status: 401 })
           if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
-            if (req.headers.get("authorization") === "Bearer refreshed-key")
+            if (req.headers.get("authorization") === "Bearer scan-renewed")
               return Response.json(
-                { error_code: "FILE_REJECTED", message: "Rejected refreshed-key" },
+                { error_code: "FILE_REJECTED", message: "Rejected scan-renewed" },
                 { status: 403, headers: { "x-request-id": "file-request" } },
               )
             const file = req.method === "POST" && (await req.clone().formData()).get("file")
@@ -461,18 +461,18 @@ const it = testEffect(
             })
           if (req.url === base + "/v2/models" && scenario === "north-manual" && northList !== "listed")
             return northList === "refused" ? new Response(null, { status: 403 }) : Response.json(null)
-          if (req.url === base + "/v1/chat" && req.headers.get("authorization") === "Bearer refreshed-key")
+          if (req.url === base + "/v1/chat" && req.headers.get("authorization") === "Bearer scan-renewed")
             return Response.json(
               {
                 conversation_id: "hidden",
-                messages: [{ role: "assistant", error: "Rejected refreshed-key after scan" }],
+                messages: [{ role: "assistant", error: "Rejected scan-renewed after scan" }],
                 error: {
                   error_code: "INVALID_FUNCTION_TOOL",
-                  message: "Bad request for Bearer refreshed-key",
-                  context: { field_errors: [{ field: "tools[0]", message: "Invalid refreshed-key" }] },
+                  message: "Bad request for Bearer scan-renewed",
+                  context: { field_errors: [{ field: "tools[0]", message: "Invalid scan-renewed" }] },
                 },
               },
-              { headers: { "x-request-id": "req-refreshed-key" } },
+              { headers: { "x-request-id": "req-scan-renewed" } },
             )
           if (req.url === base + "/v1/chat" && echo)
             return Response.json({
@@ -787,9 +787,10 @@ it.live("sidecar connection: " + scenario, () =>
           group: "local",
           name: "automation_delete",
         })
-        expect(JSON.stringify(yield* sessions.messages({ sessionID: diagnostics.id }))).toContain(
-          "Function: automation_delete.",
-        )
+        const transcript = yield* sessions.messages({ sessionID: diagnostics.id })
+        expect(transcript.find((m) => m.type === "assistant" && m.error)).toMatchObject({
+          error: { status: 400, message: JSON.stringify(toolError) },
+        })
         const title = yield* SessionTitle.Service
         yield* title.generate(diagnostics.id)
         expect(turns.at(-1)?.tools).toEqual([])
@@ -1380,7 +1381,7 @@ it.live("sidecar connection: " + scenario, () =>
                       details: { input: "private document" },
                     }),
                   }
-            expect(transcript.findLast((m) => m.type === "assistant")?.error).toMatchObject(error)
+            expect(transcript.find((m) => m.type === "assistant" && m.error)).toMatchObject({ error })
             expect(JSON.stringify(transcript)).not.toContain("rotated-token")
           }
           if (text === "Tool invalid") yield* kv.set("tool-error", id)
@@ -2739,14 +2740,14 @@ it.live("sidecar connection: " + scenario, () =>
       expect(Message.text((yield* Fiber.join(copying)).message)).toBe("done")
       expect(uploads).toEqual(["%PDF-", "DELETE"])
 
-      // A renewed HTTP 200 can contain an error that echoes the token used for the resend.
-      expire("refreshed-key")
+      // The renewed token starts with the original one. An HTTP 200 error can echo both.
+      expire("scan-renewed")
       const rejected = yield* ask.pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* asked
-      yield* browser("refreshed-key")
+      yield* browser("scan-renewed")
       const error = yield* Fiber.join(rejected)
-      expect(chats().slice(-2)).toEqual(["scan", "refreshed-key"])
-      expect(JSON.stringify(error)).not.toContain("refreshed-key")
+      expect(chats().slice(-2)).toEqual(["scan", "scan-renewed"])
+      expect(JSON.stringify(error)).not.toContain("scan-renewed")
       expect(error.message).toBe(
         JSON.stringify({
           conversation_id: "hidden",
@@ -2764,7 +2765,7 @@ it.live("sidecar connection: " + scenario, () =>
       const denied = yield* scan.pipe(Effect.flip)
       expect(denied.message).toContain("North file upload failed (HTTP 403). FILE_REJECTED: Rejected [redacted]")
       expect(denied.message).toContain("Request ID: file-request")
-      expect(JSON.stringify(denied)).not.toContain("refreshed-key")
+      expect(JSON.stringify(denied)).not.toContain("scan-renewed")
 
       // A message prepared with the old token is sent with the new one.
       const [choice] = yield* models.available()
