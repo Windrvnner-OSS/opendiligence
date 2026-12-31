@@ -181,7 +181,6 @@ export const probe = Effect.fn("North.probe")(
         ...hidden,
         model,
         messages: [{ role: "user", content: "Reply OK" }],
-        max_tokens: 1024,
       }),
     )
     const reply = yield* send(baseURL, request, {

@@ -731,6 +731,26 @@ it.effect("shows North's HTTP error, field and support ID without copying the re
   }),
 )
 
+it.effect("explains common North failures without quoting the input", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const [error_code, message, hint] of [
+      ["QUOTA_EXCEEDED", "Monthly quota used up", "quota is exhausted"],
+      ["CONNECTOR_AUTH_REQUIRED", "A connector needs you to sign in again", "Sign in again"],
+      ["MODEL_NOT_ALLOWED", "Your group may not use this model", "Choose another model"],
+      ["CONTEXT_LENGTH_EXCEEDED", "Too many tokens", "Start a new chat"],
+    ]) {
+      const log = recording(Response.json({ ...answer, error: { error_code, message } }))
+      const error = yield* ai
+        .generate({ model, prompt: "hello" })
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      expect(error.message).toContain(error_code)
+      expect(error.message).toContain(hint)
+      expect(error.message).not.toContain(message)
+    }
+  }),
+)
+
 it.effect("omits unstructured North responses, unsafe messages and credential echoes in all fields", () =>
   Effect.gen(function* () {
     const model = yield* language()
@@ -738,6 +758,14 @@ it.effect("omits unstructured North responses, unsafe messages and credential ec
       new Response("<html>private</html>", { status: 400 }),
       Response.json({ message: "private document" }, { status: 400 }),
       Response.json({ error_code: "private text", message: "private document" }, { status: 400 }),
+      Response.json({ error_code: "INVALID_INPUT", message: "private document" }, { status: 400 }),
+      Response.json({
+        ...answer,
+        error: {
+          error_code: "INVALID_INPUT",
+          message: "Invalid input: Project Acorn will acquire Atlas for 5 million.",
+        },
+      }),
       Response.json({ error_code: "DENIED", message: "Bearer private", request_id: "private id" }, { status: 403 }),
       Response.json({ error_code: "LIMIT", message: "<script>private" }, { status: 400 }),
       Response.json({ error_code: "LIMIT", message: "See https://private.example" }, { status: 400 }),
@@ -756,7 +784,7 @@ it.effect("omits unstructured North responses, unsafe messages and credential ec
       const error = yield* ai
         .generate({ model, prompt: "hello" })
         .pipe(Effect.provide(AI.layer), Effect.provide(recording(response).http), Effect.flip)
-      expect(JSON.stringify(error)).not.toMatch(/private|synthetic/)
+      expect(JSON.stringify(error)).not.toMatch(/private|synthetic|Acorn/)
     }
   }),
 )
@@ -1182,7 +1210,7 @@ for (const [name, response, message] of [
       },
       { headers: { "x-request-id": "req-3" } },
     ),
-    `North Chat reported an error (HTTP 200). LIMIT: This conversation is too long. Request ID: req-3. ${unsent}`,
+    `North Chat reported an error (HTTP 200). LIMIT: This conversation is too long. Start a new chat. Request ID: req-3. ${unsent}`,
   ],
   ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, `North Chat did not complete (TIMEOUT). ${unsent}`],
   ["lost response", new Error("connection lost"), `North's answer didn't arrive. ${unsent}`],

@@ -1144,6 +1144,13 @@ it.live("sidecar connection: " + scenario, () =>
             expect(background).toHaveLength(2)
             for (const turn of background) expect(turn.tools).toEqual([])
           }
+          if (text === "Forbidden") {
+            const transcript = JSON.stringify(yield* sessions.messages({ sessionID: id }))
+            expect(transcript).toContain("MODEL_NOT_ALLOWED")
+            expect(transcript).toContain("Choose another model")
+            expect(transcript).toContain("Request ID: denied-123")
+            expect(transcript).not.toContain("private document")
+          }
           if (text === "Auth rejected") {
             yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
             yield* connect("cohere-north", "rotated-token", { authentication: "token" })
@@ -2736,7 +2743,6 @@ it.live("sidecar connection: " + scenario, () =>
         tools: [],
         stream: false,
         visibility: "hidden",
-        max_tokens: 1024,
       })
       const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
       expect(entered).toMatchObject({
@@ -3112,7 +3118,12 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
       { status: text === "Lost body" ? 200 : 401 },
     )
-  if (text === "Forbidden" || text === "Read pair then forbidden results") return new Response(null, { status: 403 })
+  if (text === "Forbidden")
+    return Response.json(
+      { error_code: "MODEL_NOT_ALLOWED", message: "private document" },
+      { status: 403, headers: { "x-request-id": "denied-123" } },
+    )
+  if (text === "Read pair then forbidden results") return new Response(null, { status: 403 })
   if (text === "Bad gateway") return new Response(null, { status: 502 })
   if (text === "Gateway timeout") return new Response(null, { status: 504 })
   if (text === "Retry once" && turns.filter((turn) => plain(turn.messages.at(-1)?.content) === text).length === 1)

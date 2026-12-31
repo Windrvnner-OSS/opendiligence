@@ -81,8 +81,25 @@ const decodeFields = Schema.decodeUnknownOption(
   }),
 )
 
-// Only North's short, curated message belongs in the session. Field-level messages, tool errors
-// and arbitrary details can include the user's input. Never copy a credential, even in an ID.
+// Even structured errors can quote a prompt or document. Only pass through tightly bounded
+// parameter diagnostics. For other failures use North's code and our own explanation.
+function guidance(code: string, text: string) {
+  if (/^max_tokens must be (?:<=?|less than(?: or equal to)?|at most) \d{1,9}\.?$/i.test(text)) return text
+  if (/^Invalid parameter ["'][a-z_][a-z0-9_.\[\]]{0,95}["']\.?$/i.test(text)) return text
+  const reason = (code + " " + text).replaceAll("_", " ")
+  if (/quota/i.test(reason)) return "Your quota is exhausted. Check your North plan or contact your administrator."
+  if (
+    /context (?:length|window|limit|overflow)|(?:conversation|prompt|input) (?:is )?too long|too many tokens/i.test(
+      reason,
+    )
+  )
+    return "This conversation is too long. Start a new chat."
+  if (/model.*(?:not allowed|denied|forbidden)|(?:may not use|no access to) this model/i.test(reason))
+    return "Your account cannot use this model. Choose another model."
+  if (/auth(?:entication)? required|sign in|token expired/i.test(reason))
+    return "Sign in again to the affected service."
+}
+
 function explanation(report: typeof Report.Type | undefined, headers: Readonly<Record<string, string>>, token: string) {
   const safe = (value: unknown, pattern: RegExp) =>
     typeof value === "string" && pattern.test(value) && !value.includes(token) ? value : undefined
@@ -93,9 +110,8 @@ function explanation(report: typeof Report.Type | undefined, headers: Readonly<R
   const request = safe(report?.request_id, requestID) ?? safe(headers["x-request-id"], requestID)
   const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
   const field = bodyCode && safe(fields?.field ?? fields?.field_errors?.[0]?.field, /^[a-zA-Z_][a-zA-Z0-9_.]{0,95}$/)
-  const text = bodyCode && safe(report?.message, /^[\p{L}\p{N} .,'’"_():!?+<>=\[\]-]{1,240}$/u)?.trim()
-  const unsafe = /<[a-z!]|\b(?:bearer|authorization|password|api[_ -]?key|secret)\b|token\s*[:=]|[\w-]{32}/i
-  const message = text && !unsafe.test(text) ? text : undefined
+  const text = safe(report?.message, /^.{1,240}$/)
+  const message = name && guidance(name, bodyCode && text ? text : "")
   return [
     name && (message ? ` ${name}: ${message}` : ` ${name}.`),
     field && ` Field: ${field}.`,
