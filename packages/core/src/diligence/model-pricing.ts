@@ -75,6 +75,19 @@ const makers: Record<string, string> = {
   glm: "zai",
   qwen: "alibaba",
   command: "cohere",
+  north: "cohere",
+  deepseek: "deepseek",
+  minimax: "minimax",
+  mimo: "xiaomi",
+  muse: "meta",
+  mistral: "mistral",
+  ministral: "mistral",
+  magistral: "mistral",
+  voxtral: "mistral",
+  sonar: "perplexity",
+  step: "stepfun",
+  mercury: "inception",
+  solar: "upstage",
   codestral: "mistral",
   devstral: "mistral",
 }
@@ -82,7 +95,7 @@ const makers: Record<string, string> = {
 function manufacturer(model: Model.Info) {
   const leaf = model.id.split("/").at(-1)!.toLowerCase()
   const family = leaf.match(/^[a-z]+/)?.[0] ?? ""
-  return model.providerID === (makers[family] ?? family)
+  return model.providerID === makers[family]
 }
 
 function medianCost(models: Model.Info[]) {
@@ -131,6 +144,7 @@ function normalizeModelName(value: string) {
     .replace(/([a-z])([0-9])/gi, "$1 $2")
     .replace(/([0-9])([a-z])/gi, "$1 $2")
     .toLowerCase()
+    .replaceAll("+", " plus ")
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
     .split(/\s+/)

@@ -98,6 +98,44 @@ it.effect("matches manual models with quantization or a typo and leaves other ve
   }),
 )
 
+it.effect("keeps Cohere Command R and Command R+ distinct when matching by catalog name", () =>
+  Effect.gen(function* () {
+    const providers = yield* Provider.Service
+    const cohere = listing("cohere", "command-r-08-2024", rate(0.15, 0.6))
+    const plus = listing("cohere", "command-r-plus-08-2024", rate(2.5, 10))
+    const ids = ["Command R", "Command R+", "command-r-plus"].map((id) => Model.ID.make(id))
+    yield* providers.transform((editor) =>
+      editor.add({ info: Provider.Info.empty(custom), models: ids.map((id) => Model.Info.default(custom, id)) }),
+    )
+    const models = yield* activate({
+      ...cohere,
+      models: [
+        { ...cohere.models[0], name: "Command R" },
+        { ...plus.models[0], name: "Command R+" },
+      ],
+    })
+    expect((yield* models.get(custom, ids[0]))?.cost).toEqual([rate(0.15, 0.6)])
+    expect((yield* models.get(custom, ids[1]))?.cost).toEqual([rate(2.5, 10)])
+    expect((yield* models.get(custom, ids[2]))?.cost).toEqual([rate(2.5, 10)])
+  }),
+)
+
+it.effect("uses Google's Gemini price when Databricks publishes the same display name", () =>
+  Effect.gen(function* () {
+    const providers = yield* Provider.Service
+    const id = Model.ID.make("gemini-4-argon")
+    yield* providers.transform((editor) =>
+      editor.add({ info: Provider.Info.empty(custom), models: [Model.Info.default(custom, id)] }),
+    )
+    const gateway = listing("databricks", "databricks-gemini-4-argon", rate(5, 25))
+    const models = yield* activate(
+      { ...gateway, models: [{ ...gateway.models[0], name: "Gemini 4 Argon" }] },
+      listing("google", id, rate(4, 20)),
+    )
+    expect((yield* models.get(custom, id))?.cost).toEqual([rate(4, 20)])
+  }),
+)
+
 it.effect("takes the median per price among equally close matches at each context size", () =>
   Effect.gen(function* () {
     const providers = yield* Provider.Service
