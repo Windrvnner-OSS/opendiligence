@@ -117,10 +117,14 @@ impl Sel {
         }
         let answer = self.answer.as_ref()?;
         let instance = answer.get("baseURL")?.as_str()?.trim().trim_end_matches('/');
-        let instance = instance.strip_suffix("/login").filter(|url| url.starts_with("https://")).unwrap_or(instance).trim_end_matches('/');
+        let api = answer.get("apiURL").and_then(|v| v.as_str());
+        let entry = self.north_browser() && api.is_some();
+        let instance = instance.strip_suffix("/login")
+            .filter(|url| !entry && url.starts_with("https://"))
+            .unwrap_or(instance)
+            .trim_end_matches('/');
         let portal = instance.strip_suffix("/api").unwrap_or(instance);
-        let api = answer.get("apiURL").and_then(|v| v.as_str())
-            .map(|url| url.trim().trim_end_matches('/').to_owned())
+        let api = api.map(|url| url.trim().trim_end_matches('/').to_owned())
             .unwrap_or_else(|| format!("{portal}/api"));
         Some((portal, api))
     }

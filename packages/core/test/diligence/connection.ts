@@ -152,7 +152,7 @@ const anthropicReply = (text: string) =>
   ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const split = scenario.startsWith("north-renewal-split")
-const portal = "https://portal.example/tenant"
+const portal = split ? "https://portal.example/company/start" : "https://portal.example/tenant"
 const base = "https://north.example" + (split ? "/gateway" : scenario === "north-split" ? "" : "/deployment/api")
 const gateway = "https://company.example/tenant/v1"
 const copilot = "https://company.example/tenant/copilot"
@@ -2693,6 +2693,11 @@ it.live("sidecar connection: " + scenario, () =>
     if (scenario === "north-split") {
       const north = Integration.ID.make("cohere-north")
       const login = { authentication: "password", email: "user@example.test" }
+      expect(Installation.northBase(portal + "/login/", base, "browser")).toEqual({
+        baseURL: base,
+        northPortal: portal + "/login",
+      })
+      expect(Installation.northBase(portal + "/login/", undefined, "browser")).toEqual({ baseURL: portal + "/api" })
       expect(Installation.northBase(portal + "/login/", base + "/api/")).toEqual({
         baseURL: base + "/api",
         northPortal: portal,

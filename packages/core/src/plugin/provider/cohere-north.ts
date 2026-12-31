@@ -57,8 +57,9 @@ export const CohereNorthPlugin = define({
             {
               key: "baseURL",
               title: "North instance URL",
-              description:
-                "Enter the HTTPS address where you sign in to North, including any prefix. A final /api is optional. Omit /login and /developer.",
+              description: Installation.desktop
+                ? "Enter the HTTPS instance address. If the API is separate, enter the exact sign-in page, including its path."
+                : "Enter the HTTPS address where you sign in to North, including any prefix. A final /api is optional. Omit /login and /developer.",
               type: "string",
               format: "uri",
               pattern: "^https://\\S+$",

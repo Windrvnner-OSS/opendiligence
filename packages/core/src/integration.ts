@@ -1189,7 +1189,10 @@ const layer = Layer.effect(
           if (north) {
             const login = Installation.loginSignal()
             const addresses = yield* authorize(
-              Effect.try({ try: () => Installation.northBase(answer.baseURL, answer.apiURL), catch: (cause) => cause }),
+              Effect.try({
+                try: () => Installation.northBase(answer.baseURL, answer.apiURL, answer.authentication),
+                catch: (cause) => cause,
+              }),
             )
             // Connect's secret field is transient. Pass only the authenticated token
             // into the ordinary credential creation path, never the original answer.
