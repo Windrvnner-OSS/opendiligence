@@ -5,6 +5,8 @@ Requires Bun, OpenSSL, a fresh native credential store, and an isolated
 runner where runtime network traffic is confined to loopback.
 """
 import base64
+from email import policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -36,7 +38,7 @@ INSTALLATION_SERVICE = "app.opendiligence.desktop"
 WORKBOOK = "synthetic-qa.xlsx"
 NOTES = "synthetic-notes.txt"
 WORKBOOK_PROMPT = "Read the approved workbook and cite the answer cell."
-NOTES_PROMPT = "Read the newly approved notes and cite the first line."
+NOTES_PROMPT = "Read the newly approved notes and cite the first line and final reference."
 REVOKED_PROMPT = "Read the remaining workbook again and cite its answer."
 EDITED_QUESTION = "Is the blue widget included in the base kit?"
 EDIT_PROMPT = f'Change {SHEET}!B2 to "{EDITED_QUESTION}" and save the workbook.'
@@ -93,7 +95,69 @@ def edit_reply(body, last):
     return None
 
 
-def conversation_reply(body, notes):
+class Files:
+    """Observe one selected read at a time on the loopback server."""
+
+    def __init__(self, notes):
+        self.notes = notes
+        self.events = []
+        self.uploads = {}
+        self.expected = None
+
+    def expect(self, data, reuse=None, status="processed"):
+        require(not self.events, f"Unexpected file requests between reads: {self.events}")
+        self.expected = data
+        self.key = reuse or secrets.token_hex(12)
+        self.status = status
+        self.sequence = ["read"] + ([] if reuse else ["POST"]) + [("GET", self.key)]
+        return self.key
+
+    def upload(self, content_type, data):
+        self.events.append("POST")
+        message = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + data)
+        parts = list(message.iter_parts())
+        if message.get_content_type() != "multipart/form-data" or message.defects or len(parts) != 1:
+            return 400, {}
+        part = parts[0]
+        if (part.get_content_disposition() != "form-data" or not part.get_filename()
+                or part.get_param("name", header="content-disposition") != "file"):
+            return 400, {}
+        raw = part.get_payload(decode=True)
+        if raw is None or raw != self.expected or self.key in self.uploads:
+            return 400, {}
+        file = {"id": self.key, "filename": part.get_filename(), "bytes": len(raw),
+                "created_at": int(time.time()), "status": "uploaded"}
+        self.uploads[file["id"]] = (file, raw)
+        return 200, file
+
+    def get(self, key):
+        self.events.append(("GET", key))
+        if key not in self.uploads or key != self.key:
+            return 404, {}
+        file, _ = self.uploads[key]
+        file["status"] = self.status
+        return 200, file
+
+    def check(self, body, content):
+        if self.events != self.sequence or self.key not in self.uploads:
+            return None
+        file, raw = self.uploads[self.key]
+        if raw != self.expected or file["status"] != self.status:
+            return None
+        if self.status == "processed":
+            if (body.get("file_ids") != [self.key] or not content.startswith(f"[My Files ID {self.key}.")
+                    or "[Original unavailable:" in content):
+                return None
+        else:
+            reason = "is still processing" if self.status == "uploaded" else "could not"
+            if body.get("file_ids") or not content.startswith(f"[Original unavailable: North {reason}"):
+                return None
+        self.events.clear()
+        return raw
+
+
+def conversation_reply(body, files):
     messages = body.get("messages", [])
     user = next((item for item in reversed(messages) if item["role"] == "user"), None)
     if user is None:
@@ -112,21 +176,37 @@ def conversation_reply(body, notes):
         pattern = r"Q&A!C2: ([^\r\n<]+)"
         citation = f"{WORKBOOK} Q&A!C2"
     elif NOTES_PROMPT in prompt:
-        source, call, marker = NOTES, "fixture-notes", notes
-        pattern = re.escape(notes)
+        source, call, marker = NOTES, "fixture-notes", files.notes
+        pattern = re.escape(marker)
         citation = f"{NOTES} line 1"
     else:
         return None
-    index = messages.index(user)
-    tool = next((item for item in messages[index + 1:]
-                 if item["role"] == "tool" and item.get("tool_call_id") == call), None)
-    if tool is None:
-        return tool_call(body, "read", call, {"path": source})
+    tool = messages[-1]
+    if tool["role"] == "user":
+        if body.get("file_ids"):
+            return None
+        reply = tool_call(body, "read", call, {"path": source})
+        if reply:
+            files.events.append("read")
+        return reply
+    if tool["role"] != "tool" or tool.get("tool_call_id") != call:
+        return None
     content = message_text(tool)
     match = re.search(pattern, content)
     if not match or marker not in content:
         return None
     answer = match[1].strip() if match.lastindex else match[0]
+    raw = files.check(body, content)
+    if raw is None:
+        return None
+    if files.status != "processed":
+        answer += " (local evidence only)"
+    elif source == NOTES:
+        # The last line is beyond the sample in the local read result.
+        reference = raw.decode().splitlines()[-1]
+        if reference in json.dumps(messages):
+            return None
+        answer += " " + reference
     return {
         "conversation_id": call, "finish_reason": "COMPLETE",
         "messages": [{"role": "assistant", "content": f"{answer} [{citation}]"}],
@@ -143,7 +223,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def provider(token, requests, notes):
+def provider(token, requests, files):
     class North(BaseHTTPRequestHandler):
         def respond(self, status, data):
             body = json.dumps(data).encode()
@@ -162,7 +242,9 @@ def provider(token, requests, notes):
         def do_GET(self):
             if not self.authorized():
                 return
-            if self.path == PREFIX + "/v1/users/me":
+            if self.path.startswith(PREFIX + "/v1/files/"):
+                self.respond(*files.get(self.path.removeprefix(PREFIX + "/v1/files/")))
+            elif self.path == PREFIX + "/v1/users/me":
                 requests.append("identity")
                 self.respond(200, {"id": "fixture-user"})
             elif self.path == PREFIX + "/v2/models":
@@ -179,6 +261,9 @@ def provider(token, requests, notes):
             if not self.authorized():
                 return
             size = int(self.headers.get("Content-Length", "0"))
+            if self.path == PREFIX + "/v1/files" and 0 < size <= 1_000_000:
+                self.respond(*files.upload(self.headers.get("Content-Type", ""), self.rfile.read(size)))
+                return
             if self.path != PREFIX + "/v1/chat" or not 0 < size <= 1_000_000:
                 self.respond(404, {})
                 return
@@ -206,7 +291,7 @@ def provider(token, requests, notes):
                 })
                 return
             requests.append("chat")
-            reply = conversation_reply(body, notes) if body.get("model") == MODEL else None
+            reply = conversation_reply(body, files) if body.get("model") == MODEL else None
             hosted = {tool["north_tool"]["name"] for tool in body.get("tools", []) if tool.get("type") == "north_tool"}
             if reply and {"my_drive", "python_interpreter"} <= hosted:
                 requests.append("North defaults")
@@ -255,7 +340,7 @@ def request(opener, base, authorization, path, payload=None, method=None):
         return error.code, json.loads(error.read() or b"null")
 
 
-def check_chat(api, project, requests, notes, original, office, process):
+def check_chat(api, project, requests, files, original, office, process):
     def expected(path, code, payload=None, method=None):
         actual, body = api(path, payload, method)
         operation = method or ("POST" if payload is not None else "GET")
@@ -303,18 +388,24 @@ def check_chat(api, project, requests, notes, original, office, process):
         require(text in replies, "Expected cited assistant reply was missing from the transcript: "
                                  f"{json.dumps(history[:3])[:3000]}")
 
+    workbook_id = files.expect(original)
     first = ask(WORKBOOK_PROMPT)
     workbook_reply = f"{ANSWER} [{WORKBOOK} Q&A!C2]"
     require_reply(first, workbook_reply)
     require(selection(WORKBOOK, NOTES) == initial, "Adding a source retired the active chat binding")
+    notes = project / NOTES
+    data = notes.read_bytes()
+    notes_id = files.expect(data)
     second = ask(NOTES_PROMPT)
+    notes_reply = f"{files.notes} {data.decode().splitlines()[-1]} [{NOTES} line 1]"
     require_reply(second, workbook_reply)
-    require_reply(second, f"{notes} [{NOTES} line 1]")
+    require_reply(second, notes_reply)
     require(selection(WORKBOOK) != initial, "Revoking the added source did not retire the old chat binding")
     require(expected(path + "/message", 200)["data"] == second, "Revoking a source changed existing history")
+    files.expect(original, reuse=workbook_id)
     continued = ask(REVOKED_PROMPT)
     require_reply(continued, workbook_reply)
-    require_reply(continued, f"{notes} [{NOTES} line 1]")
+    require_reply(continued, notes_reply)
     require_reply(continued, f"{ANSWER} [{WORKBOOK} Q&A!C2 after narrowing]")
     workbook = project / WORKBOOK
     require(workbook.read_bytes() == original, "Reading the workbook changed its bytes")
@@ -376,6 +467,27 @@ def check_chat(api, project, requests, notes, original, office, process):
     require(expected(permission_path, 200)["data"] == [] and requests.count("chat") == before,
             "Restore left a permission request or contacted the provider")
 
+    selection(NOTES)
+    files.expect(data, reuse=notes_id)
+    chat = create_chat("Synthetic repeat read")
+    path = "/api/session/" + chat
+    require_reply(ask(NOTES_PROMPT), notes_reply)
+
+    reference = secrets.token_hex(12)
+    changed = data.replace(data.splitlines()[-1], reference.encode())
+    notes.write_bytes(changed)
+    files.expect(changed)
+    chat = create_chat("Synthetic changed file")
+    path = "/api/session/" + chat
+    require_reply(ask(NOTES_PROMPT), f"{files.notes} {reference} [{NOTES} line 1]")
+
+    failed = changed + b"indexing failure\n"
+    notes.write_bytes(failed)
+    files.expect(failed, status="error")
+    chat = create_chat("Synthetic processing failure")
+    path = "/api/session/" + chat
+    require_reply(ask(NOTES_PROMPT), f"{files.notes} (local evidence only) [{NOTES} line 1]")
+
     modeling.check(project, selection, create_chat, expected, require_reply)
 
 
@@ -390,7 +502,7 @@ def wait_for(action, message, process, timeout=15):
     raise ValueError(message)
 
 
-def check_connection(cli, office, root, server, token, requests, cert, project, notes, original):
+def check_connection(cli, office, root, server, token, requests, cert, project, files, original):
     # Use the fresh hosted Mac user's own home with its selected test Keychain.
     # Project data, TLS material and any diagnostics stay in the scratch directory.
     hosted_mac = sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted"
@@ -462,7 +574,8 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         def api(path, payload=None, method=None):
             return request(opener, origin, authorization, path, payload, method)
 
-        check_chat(api, project, requests, notes, original, office, process)
+        check_chat(api, project, requests, files, original, office, process)
+        require(not files.events, f"Unexpected file requests after the last read: {files.events}")
         require(requests.count("agent lookup") == 1, "Expected one lookup of the North agent")
         require("North defaults" in requests, "Expected My Files and Python together in a North chat")
         require("fixture.prices" not in requests, "The installed chat offered an extra North connector without opt-in")
@@ -512,19 +625,21 @@ def main():
         project = root / "synthetic-review"
         project.mkdir()
         original = create_workbook(project / WORKBOOK)
-        notes = "Synthetic second source " + secrets.token_hex(5)
-        (project / NOTES).write_text(notes + "\n", encoding="utf-8")
-        with ThreadingHTTPServer(("127.0.0.1", 0), provider(token, requests, notes)) as server:
+        files = Files("Synthetic second source " + secrets.token_hex(5))
+        data = files.notes + "\n" + "Synthetic detail.\n" * 300 + secrets.token_hex(12) + "\n"
+        (project / NOTES).write_bytes(data.encode())
+        with ThreadingHTTPServer(("127.0.0.1", 0), provider(token, requests, files)) as server:
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(cert, key)
             server.socket = tls.wrap_socket(server.socket, server_side=True)
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
-                check_connection(cli, office, root, server, token, requests, cert, project, notes, original)
+                check_connection(cli, office, root, server, token, requests, cert, project, files, original)
             finally:
                 server.shutdown()
                 worker.join(timeout=5)
+    print("Installed North chat attached exact originals, reused IDs, refreshed changed bytes and handled indexing failure")
     print("Installed North chat cited both sources and continued in the same chat after narrowing access")
     print("Installed Analyze archived and saved an approved Q&A edit and Restore recovered the original bytes")
 
