@@ -748,7 +748,7 @@ it.live("sidecar connection: " + scenario, () =>
                   { required: ["session"], properties: { session: { pattern: "^ses" } }, additionalProperties: false },
                   {
                     required: ["subagent"],
-                    properties: { subagent: { type: "string" }, model: { pattern: expect.any(String) } },
+                    properties: { subagent: { type: "string" }, model: { type: "string" } },
                     additionalProperties: false,
                   },
                 ],
