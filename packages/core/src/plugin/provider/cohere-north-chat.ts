@@ -261,7 +261,6 @@ const chat = Effect.fn("North.chat")(function* (
     file_ids: file ? [file.id] : documents?.ids.length ? documents.ids : undefined,
     tools,
     tool_choice: required ? "REQUIRED" : undefined,
-    max_tokens: request.maxTokens,
     temperature: request.temperature,
     p: request.topP,
     k: request.topK,

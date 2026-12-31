@@ -751,10 +751,11 @@ it.effect("sends the app's tools and the agent's own North tools together, and o
       [[double], { northTools: [{ name: "double" }] }, "auto", [local]],
     ] as const) {
       const log = recording(Response.json(answer))
-      const input: LLMRequestInput = { model, prompt: "hi", tools, native: options, toolChoice }
+      const input: LLMRequestInput = { model, prompt: "hi", tools, native: options, toolChoice, maxTokens: 8192 }
       yield* ai.generate(input).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
       const body = yield* Effect.promise(() => log.sent[0].json())
       expect(body).toMatchObject({ tools: expected })
+      expect(body).not.toHaveProperty("max_tokens")
       expect(body).not.toHaveProperty("agent")
       if (typeof toolChoice === "object") expect(body).toHaveProperty("tool_choice", "REQUIRED")
     }
