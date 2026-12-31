@@ -954,9 +954,10 @@ it.effect("rejects conflicting or unsent pending tools before executing any call
       const tool_calls = toolChoice === "auto" && tools.length ? [calls[0], pending] : [pending]
       const body = JSON.stringify({ ...answer, messages: [{ tool_calls, content: "Bearer synthetic" }] }, null, 2)
       const log = recording(new Response(body))
-      const error = yield* ai
-        .collect(ai.loop({ model, prompt: "calculate", tools, toolChoice, native }))
-        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      const input = { model, prompt: "calculate", tools, native }
+      const request: LLMRequestInput = { ...input, toolChoice }
+      const run = toolChoice === "auto" ? ai.collect(ai.loop(input)) : ai.generate(request)
+      const error = yield* run.pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
       expect(error.message).toBe(body.replace("synthetic", "[REDACTED]"))
       expect(executions).toBe(0)
       expect(log.sent).toHaveLength(1)
