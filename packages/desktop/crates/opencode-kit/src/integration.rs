@@ -530,7 +530,8 @@ impl Server {
             input["disabled"] = json!(disabled);
         }
         let mut reply = self.call("POST", "/api/rpc/opendiligence.north/tools", Some(json!({ "input": input })))?;
-        serde_json::from_value(reply["output"].take()).map_err(|_| "Invalid North tool diagnostics response.".to_owned())
+        let output = reply.get_mut("output").map_or(Value::Null, Value::take);
+        serde_json::from_value(output).map_err(|_| "Invalid North tool diagnostics response.".to_owned())
     }
 
     pub fn integrations(&self, dir: Option<&str>) -> Result<Vec<Integration>, String> {

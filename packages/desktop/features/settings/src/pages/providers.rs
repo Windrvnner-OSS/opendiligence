@@ -694,6 +694,14 @@ fn handle_options_pick(s: &mut dyn SettingsHost, picked: Option<&str>, t: &Accou
     }
 }
 
+/// Credentials and installations can change while the Providers page remains open.
+pub fn invalidate(s: &mut dyn SettingsHost, server: &opencode_kit::servers::ServerKey) {
+    if s.settings_pages().server.key == *server {
+        s.settings_pages_mut().north_tools.close();
+    }
+    super::go_usage::invalidate(s, server);
+}
+
 pub(super) fn require_writable(s: &mut dyn SettingsHost) -> bool {
     if !s.can_write() {
         s.toast_fail(t!("common.requestFailed").into(), t!("rune.jobs.readOnly").into());

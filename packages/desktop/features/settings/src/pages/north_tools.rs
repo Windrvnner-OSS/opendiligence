@@ -42,15 +42,15 @@ enum Event {
 
 impl State {
     pub(crate) fn close(&mut self) {
-        self.step(Event::Close);
+        let _ = self.step(Event::Close);
     }
 
     pub(crate) fn settle(&mut self, attempt: u64, result: Result<Box<NorthTools>, String>) {
-        self.step(Event::Settled(attempt, result));
+        let _ = self.step(Event::Settled(attempt, result));
     }
 
     /// Retain the rows and disable editing during a save. Only display server-confirmed values.
-    fn step(&mut self, event: Event) -> Option<NorthDisabledChange> {
+    fn step(&mut self, event: Event) -> Option<Effect> {
         let change = match (&mut self.phase, event) {
             (_, Event::Close) => {
                 self.phase = Phase::Closed;
@@ -64,8 +64,8 @@ impl State {
                 return None;
             }
             (Phase::Pending(_), _) | (_, Event::Settled(..)) => return None,
-            (_, Event::Refresh) => NorthDisabledChange::Read,
-            (_, Event::Reset) => NorthDisabledChange::Write(NorthDisabled::default()),
+            (_, Event::Refresh) => Effect::Read,
+            (_, Event::Reset) => Effect::Write(NorthDisabled::default()),
             (Phase::Open(panel), Event::Inspect(index)) => {
                 panel.expanded = (panel.expanded != Some(index)).then_some(index);
                 return None;
@@ -76,7 +76,7 @@ impl State {
                     NorthGroup::Local => disabled.local = !disabled.local,
                     NorthGroup::Hosted => disabled.hosted = !disabled.hosted,
                 }
-                NorthDisabledChange::Write(disabled)
+                Effect::Write(disabled)
             }
             (Phase::Open(panel), Event::Tool(index)) => {
                 let tool = panel.snapshot.tools.get(index)?;
@@ -90,7 +90,7 @@ impl State {
                 } else {
                     names.push(tool.name.clone());
                 }
-                NorthDisabledChange::Write(disabled)
+                Effect::Write(disabled)
             }
             _ => return None,
         };
@@ -103,7 +103,7 @@ impl State {
     }
 }
 
-enum NorthDisabledChange {
+enum Effect {
     Read,
     Write(NorthDisabled),
 }
@@ -119,8 +119,8 @@ fn dispatch(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     let state = &mut s.settings_pages_mut().north_tools;
     let Some(change) = state.step(event) else { return };
     let disabled = match change {
-        NorthDisabledChange::Read => None,
-        NorthDisabledChange::Write(disabled) => Some(disabled),
+        Effect::Read => None,
+        Effect::Write(disabled) => Some(disabled),
     };
     let request = SettingsRequest::NorthTools { installation, disabled, attempt: state.attempt };
     s.spawn_job(SettingsJob::ActiveServer(request));
@@ -155,9 +155,9 @@ pub(super) fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let Some(panel) = panel else { return body };
     let snapshot = &panel.snapshot;
     let hint = if snapshot.captured {
-        "Last request, including failed attempts. Refresh after each chat. Switches affect all definitions with the same name in a group."
+        "Showing the last request with available tools, even if it failed. Refresh after each chat. A switch affects all definitions with the same name in its group."
     } else {
-        "Send a normal North chat, then refresh to see individual tool definitions, even if the request failed."
+        "Send a message in a North chat, then refresh to see individual tool definitions, even if the request failed."
     };
     body = body.child(text(hint).font(BODY).color(p.muted).wrap());
     let disabled = &snapshot.disabled;

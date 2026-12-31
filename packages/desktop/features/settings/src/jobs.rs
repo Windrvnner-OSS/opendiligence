@@ -3,8 +3,7 @@
 
 use opencode_i18n::t;
 use opencode_kit::client::{PluginEndpoint, Server, WORKBOOK_TIMEOUT};
-use opencode_kit::integration::{NorthDisabled, NorthTools};
-use opencode_kit::integration::location_query;
+use opencode_kit::integration::{NorthDisabled, NorthTools, location_query};
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::project::{ProjectSelection, SheetCandidate};
 use opencode_kit::servers::ServerKey;

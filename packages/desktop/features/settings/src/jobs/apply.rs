@@ -164,7 +164,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
             }
             if ok {
-                crate::pages::go_usage::invalidate(host, &server);
+                crate::pages::providers::invalidate(host, &server);
             }
             host.sync_catalogs(None);
         }
@@ -188,7 +188,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
             }
             if ok {
-                crate::pages::go_usage::invalidate(host, &server);
+                crate::pages::providers::invalidate(host, &server);
             }
             host.sync_catalogs(None);
         }
