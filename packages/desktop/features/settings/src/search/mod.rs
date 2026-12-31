@@ -220,6 +220,9 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         };
         let keywords = match page {
             Page::Shortcuts => "keybind keyboard hotkey",
+            #[cfg(not(target_arch = "wasm32"))]
+            Page::About => "version license credits check for updates",
+            #[cfg(target_arch = "wasm32")]
             Page::About => "version license credits",
             Page::Experimental => "experiments preview beta",
             Page::Worktrees => "workspaces disk usage cleanup delete",
