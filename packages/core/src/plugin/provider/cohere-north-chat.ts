@@ -217,11 +217,34 @@ function parameters(tool: ToolDefinition) {
     properties: {
       ...input.properties,
       action,
-      state: { description: update ? "Replace saved JSON state. Pass null to reset." : "Initial JSON state." },
+      state: {
+        type: ["object", "array", "string", "number", "boolean", "null"],
+        description: update ? "Replace saved JSON state. Pass null to reset." : "Initial JSON state.",
+      },
       // A prompt cannot have a timeout, but an update may clear a previous one.
       timeout: update ? { type: "boolean", enum: [false], description: "Clear the previous timeout." } : undefined,
     },
   }
+}
+
+// North requires a type on the property itself. Keep anyOf for the constraints on each alternative.
+function propertyTypes(schema: unknown): unknown {
+  if (!isRecord(schema)) return schema
+  const result = { ...schema }
+  if (isRecord(schema.properties)) {
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([key, value]) => [key, propertyTypes(value)]),
+    )
+  }
+  if (schema.items) result.items = propertyTypes(schema.items)
+  if (!Array.isArray(schema.anyOf)) return result
+  const branches = schema.anyOf.map(propertyTypes)
+  result.anyOf = branches
+  const types = [...new Set(branches.map((branch) => (isRecord(branch) ? branch.type : undefined)))]
+  if (schema.type === undefined && types.length && types.every((type) => typeof type === "string")) {
+    result.type = types.length === 1 ? types[0] : types
+  }
+  return result
 }
 
 const chat = Effect.fn("North.chat")(function* (
@@ -245,7 +268,7 @@ const chat = Effect.fn("North.chat")(function* (
     names.add(tool.name)
     functions.push({
       type: "function" as const,
-      function: { name: tool.name, description: tool.description, parameters: parameters(tool) },
+      function: { name: tool.name, description: tool.description, parameters: propertyTypes(parameters(tool)) },
     })
   }
   // Resolve collisions before applying exclusions. Hiding a local tool must never enable a hosted one.
