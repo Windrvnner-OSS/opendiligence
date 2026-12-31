@@ -2686,7 +2686,11 @@ it.live("sidecar connection: " + scenario, () =>
     if (scenario === "north-split") {
       const north = Integration.ID.make("cohere-north")
       const login = { authentication: "password", email: "user@example.test" }
-      yield* connect(north, " synthetic password ", { ...login, baseURL: portal + "/api/", apiURL: base })
+      expect(Installation.northBase(portal + "/login/", base + "/api/")).toEqual({
+        baseURL: base + "/api",
+        northPortal: portal,
+      })
+      yield* connect(north, " synthetic password ", { ...login, baseURL: portal + "/login/", apiURL: base })
       expect(sent.map((r) => r.url)).toEqual([base + "/v1/signin", base + "/v1/users/me", base + "/v2/models"])
       const saved = Installation.current()!.connection!
       expect(saved).toMatchObject({ baseURL: base, northPortal: portal })

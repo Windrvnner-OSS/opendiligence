@@ -367,7 +367,12 @@ export const renewable = (value: Credential.Value | undefined) =>
 export function northBase(instance: unknown, override: unknown) {
   const installation = active()
   const saved = installation?.connection
-  const deployment = base("cohere-north", instance ?? saved?.northPortal ?? saved?.baseURL)
+  // People often paste the page they signed in on. Never reinterpret a previously pinned prefix.
+  const portal =
+    !saved && typeof instance === "string"
+      ? instance.trim().replace(/^(https:\/\/[^/]+(?:\/.*)?)\/login\/*$/, "$1")
+      : instance
+  const deployment = base("cohere-north", portal ?? saved?.northPortal ?? saved?.baseURL)
   const baseURL = override === undefined ? (saved?.baseURL ?? deployment) : base("cohere-north", override, "api")
   if (!installation || !permits("integration.connect", "cohere-north")) throw new Error(restore)
   if (!deployment || !baseURL)
