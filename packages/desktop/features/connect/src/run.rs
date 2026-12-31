@@ -544,8 +544,8 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
             }
             spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model })));
         }
-        SignIn::NorthBrowserOpen { attempt, base_url } => {
-            let result = if host.can_write() { host.open_north_browser(&base_url, tx) } else { Err(read_only()) };
+        SignIn::NorthBrowserOpen { attempt, portal, api } => {
+            let result = if host.can_write() { host.open_north_browser(&portal, &api, tx) } else { Err(read_only()) };
             crate::connect_event(host, Event::Input(Answer::NorthBrowserStarted { attempt, result }), tx);
         }
         SignIn::NorthBrowserRead { attempt } => {

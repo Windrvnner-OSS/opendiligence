@@ -75,6 +75,7 @@ const provider: Record<string, string[]> = Object.fromEntries(
     "https://north.example": [
       "north",
       "north-manual",
+      "north-split",
       "north-sessions",
       "north-restored",
       "north-crash",
@@ -82,6 +83,8 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "north-pause-crash",
       "north-parked",
       "north-renewal",
+      "north-renewal-split",
+      "north-renewal-split-restart",
       "north-renewal-restart",
       "incomplete-north",
     ],
@@ -148,7 +151,9 @@ const anthropicReply = (text: string) =>
     { type: "message_stop" },
   ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
-const base = "https://north.example/deployment/api"
+const split = scenario.startsWith("north-renewal-split")
+const portal = "https://portal.example/tenant"
+const base = "https://north.example" + (split ? "/gateway" : scenario === "north-split" ? "" : "/deployment/api")
 const gateway = "https://company.example/tenant/v1"
 const copilot = "https://company.example/tenant/copilot"
 const cohere = "https://company.example/tenant/v2"
@@ -1686,7 +1691,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* ManualModels.list(kv)).toEqual(["claude-entered", "claude-second"])
       return
     }
-    if (scenario !== "repair" && scenario !== "north-renewal-restart") {
+    if (scenario !== "repair" && !(accepted && scenario.endsWith("-restart"))) {
       expect((yield* models.available()).length).toBe(0)
       expect(yield* resolver.resolve()).toBeUndefined()
       expect(yield* credentials.all()).toHaveLength(0)
@@ -2351,7 +2356,8 @@ it.live("sidecar connection: " + scenario, () =>
     }
     if (accepted) {
       const north = Integration.ID.make("cohere-north")
-      const browser = (key: string) => connect(north, key, { baseURL: base, authentication: "browser" })
+      const addresses: Record<string, string> = split ? { baseURL: portal, apiURL: base + "/" } : { baseURL: base }
+      const browser = (key: string) => connect(north, key, { ...addresses, authentication: "browser" })
       const expire = (next?: string) => {
         accepted.clear()
         if (next) accepted.add("Bearer " + next)
@@ -2386,7 +2392,7 @@ it.live("sidecar connection: " + scenario, () =>
         )
       })
 
-      if (scenario === "north-renewal-restart") {
+      if (scenario.endsWith("-restart")) {
         // The token expired while the app was closed. The saved chat keeps its model, and a message waits.
         expect(yield* models.available()).toHaveLength(2)
         const held = yield* asked
@@ -2405,6 +2411,17 @@ it.live("sidecar connection: " + scenario, () =>
       const installed = yield* Effect.promise(() => Bun.file(file).text())
       const connection = Installation.current()!.connection!
       expect(connection.northAccount).toBe(connection.identity)
+      if (split) {
+        expect(connection.northPortal).toBe(portal)
+        const info = yield* integrations.get(north)
+        expect(info?.metadata).toMatchObject({ installation: { baseURL: base, northPortal: portal } })
+        const before = sent.length
+        for (const key of ["baseURL", "apiURL"]) {
+          const answer = { ...addresses, [key]: "https://other.example", authentication: "browser" }
+          expect((yield* connect(north, "first", answer).pipe(Effect.result))._tag).toBe("Failure")
+        }
+        expect(sent.length).toBe(before)
+      }
       expect(yield* credentials.all()).toMatchObject([
         { value: { key: "first", metadata: { baseURL: base, authentication: "browser" } } },
       ])
@@ -2520,6 +2537,10 @@ it.live("sidecar connection: " + scenario, () =>
       expect(Installation.current()?.state).toBe("setup")
       expect(yield* credentials.all()).toHaveLength(0)
       expect(sent.map((r) => r.url)).toEqual([base + "/v1/signin"])
+      for (const apiURL of ["http://localhost", base + "/api", base + "/developer", base + "/v1/chat", base + "?key=x"])
+        expect((yield* connect(north, password, { baseURL: portal, apiURL, ...login }).pipe(Effect.result))._tag).toBe(
+          "Failure",
+        )
       for (const baseURL of [base + "/api", base + "/developer", base + "/v1/chat"])
         expect((yield* connect(north, password, { baseURL, ...login }).pipe(Effect.result))._tag).toBe("Failure")
       expect(sent).toHaveLength(1)
@@ -2609,6 +2630,7 @@ it.live("sidecar connection: " + scenario, () =>
           type: "key",
           form: [
             { key: "baseURL", hidden: true, required: false, default: base },
+            { key: "apiURL", hidden: true, required: false, default: base },
             { key: "authentication", options: [{ value: "token" }, { value: "browser" }, { value: "password" }] },
             { key: "email" },
           ],
@@ -2659,6 +2681,35 @@ it.live("sidecar connection: " + scenario, () =>
           ["/v1/signin", "/v1/users/me", "/v2/models", "/v1/chat"].some((path) => r.url === base + path),
         ),
       ).toBe(true)
+      return
+    }
+    if (scenario === "north-split") {
+      const north = Integration.ID.make("cohere-north")
+      const login = { authentication: "password", email: "user@example.test" }
+      yield* connect(north, " synthetic password ", { ...login, baseURL: portal + "/api/", apiURL: base })
+      expect(sent.map((r) => r.url)).toEqual([base + "/v1/signin", base + "/v1/users/me", base + "/v2/models"])
+      const saved = Installation.current()!.connection!
+      expect(saved).toMatchObject({ baseURL: base, northPortal: portal })
+      const [entry] = yield* credentials.all()
+      expect(entry.value.metadata).toMatchObject({ baseURL: base, northPortal: portal })
+      expect(
+        Installation.matches(north, saved.credentialID, { ...entry.value, metadata: { baseURL: base } }),
+      ).toBeFalse()
+      yield* integrations.connection.remove(saved.credentialID)
+      const info = yield* integrations.get(north)
+      expect(info?.methods).toMatchObject([
+        {
+          form: [
+            { key: "baseURL", hidden: true, default: portal },
+            { key: "apiURL", hidden: true, default: base },
+            { key: "authentication" },
+            { key: "email" },
+          ],
+        },
+      ])
+      yield* connect(north, "renewed-token", { authentication: "token" })
+      expect((yield* credentials.get(saved.credentialID))?.value).toMatchObject({ key: "renewed-token" })
+      expect(sent.every((r) => r.url.startsWith(base + "/"))).toBeTrue()
       return
     }
     if (scenario === "north-manual") {

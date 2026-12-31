@@ -17,12 +17,23 @@ pub struct Installation {
     pub manual_models: bool,
     #[serde(rename = "northIntegrations", default)]
     pub north_integrations: bool,
+    #[serde(rename = "northPortal", default)]
+    pub north_portal: Option<String>,
     pub id: String,
     /// The sign-in the server waits for because North stopped accepting the saved token.
     #[serde(default)]
     pub renewal: Option<String>,
     #[serde(flatten)]
     pub state: InstallationState,
+}
+
+impl Installation {
+    /// The web instance and exact API base pinned by Connect. Older installations used one address.
+    pub fn north_addresses(&self) -> Option<(&str, &str)> {
+        let (InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) = &self.state else { return None };
+        let portal = self.north_portal.as_deref().or_else(|| base_url.strip_suffix("/api"))?;
+        Some((portal, base_url))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]

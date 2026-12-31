@@ -144,6 +144,7 @@ const inPath = (model: LanguageModel) =>
  * default connection uses the catalog as it is. A custom address replaces the provider's API root.
  */
 export function modelBase(connection: { providerID: string; baseURL: string }, provider: unknown, model?: unknown) {
+  if (connection.providerID === "cohere-north") return connection.baseURL
   const root = Installation.defaultBase(connection.providerID, provider)
   const address = Installation.base(connection.providerID, model ?? provider)
   if (!root || !address) return connection.baseURL

@@ -79,34 +79,28 @@ pub(super) static NORTH: Slot<North> = Slot::new_untracked_mut();
 
 pub(super) struct Target {
     login: Url,
+    api: Url,
     host: String,
     /// The path the deployment's pages are under, without a trailing slash.
     prefix: String,
 }
 
 impl Target {
-    fn new(base_url: &str) -> Result<Self, String> {
-        let mut login = Url::parse(base_url.trim()).map_err(|_| "Enter a valid North HTTPS deployment URL.".to_owned())?;
-        if login.scheme() != "https"
-            || !login.username().is_empty()
-            || login.password().is_some()
-            || login.query().is_some()
-            || login.fragment().is_some()
-        {
-            return Err("North browser sign-in requires an HTTPS deployment URL without credentials or query parameters.".to_owned());
-        }
-        let host = login.host_str().ok_or("Enter a valid North HTTPS deployment URL.")?.to_owned();
-        let path = login.path().trim_end_matches('/');
-        let root = path.len().saturating_sub("/api".len());
-        let prefix = if path.get(root..).is_some_and(|end| end.eq_ignore_ascii_case("/api")) { &path[..root] } else { path };
-        let prefix = prefix.trim_end_matches('/').to_owned();
+    fn new(portal: &str, api: &str) -> Result<Self, String> {
+        let parse = |value: &str| {
+            Url::parse(value).ok().filter(|url| {
+                url.scheme() == "https" && url.has_host() && url.username().is_empty()
+                    && url.password().is_none() && url.query().is_none() && url.fragment().is_none()
+            }).ok_or_else(|| "Enter North HTTPS addresses without credentials, queries or fragments.".to_owned())
+        };
+        let mut login = parse(portal)?;
+        let prefix = login.path().trim_end_matches('/').to_owned();
         login.set_path(&format!("{prefix}/login"));
-        Ok(Self { login, host, prefix })
-    }
-
-    /// Every North request is below this path, including the account check.
-    fn api_path(&self) -> String {
-        format!("{}/api/", self.prefix)
+        // Match the cookie against the API, even when sign-in uses another host or path.
+        let mut api = parse(api)?;
+        let host = api.host_str().ok_or("Enter a valid North HTTPS API address.")?.to_owned();
+        api.set_path(&format!("{}/", api.path().trim_end_matches('/')));
+        Ok(Self { login, api, host, prefix })
     }
 
     fn place(&self, url: &str) -> Place {
@@ -125,16 +119,18 @@ impl Target {
 fn allowed(s: &App, target: &Target) -> bool {
     match installation::connection(s) {
         Some((_, InstallationState::Setup { .. })) => true,
-        Some((i, InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. })) => {
-            i.id == PROVIDER && Target::new(base_url).is_ok_and(|installed| installed.login == target.login)
+        Some((i, InstallationState::Locked { .. } | InstallationState::Unavailable { .. })) => {
+            i.id == PROVIDER && i.installation.as_ref().and_then(|i| i.north_addresses())
+                .and_then(|(portal, api)| Target::new(portal, api).ok())
+                .is_some_and(|installed| installed.login == target.login && installed.api == target.api)
         }
         None => false,
     }
 }
 
 /// Starts a sign-in with a fresh engine, so an earlier one that crashed can't fail it too.
-pub(super) fn open(s: &mut App, base_url: &str) -> Result<(), String> {
-    let target = Target::new(base_url)?;
+pub(super) fn open(s: &mut App, portal: &str, api: &str) -> Result<(), String> {
+    let target = Target::new(portal, api)?;
     if !allowed(s, &target) {
         return Err("Check the North deployment for this installation.".into());
     }
@@ -249,11 +245,8 @@ impl Attempt {
     fn run(&mut self, browser: &mut BrowserHost, effect: Effect) {
         let (ask, id) = match effect {
             Effect::OpenLogin => return browser.navigate_with_policy(self.tab, self.target.login.as_str(), false),
-            Effect::Clear => {
-                let Ok(url) = self.target.login.join(&self.target.api_path()) else { return };
-                (Ask::Clear, browser.delete_profile_cookie(url.into(), TOKEN_COOKIE.to_owned()))
-            }
-            Effect::ReadToken => (Ask::Read, browser.request_profile_cookies_for_host(self.target.host.clone(), self.target.api_path())),
+            Effect::Clear => (Ask::Clear, browser.delete_profile_cookie(self.target.api.to_string(), TOKEN_COOKIE.to_owned())),
+            Effect::ReadToken => (Ask::Read, browser.request_profile_cookies_for_host(self.target.host.clone(), self.target.api.path().to_owned())),
             Effect::PressSso => {
                 let script = json!({ "expression": signin::PRESS_SSO, "returnByValue": true, "awaitPromise": true });
                 (Ask::Press, browser.send_cdp(self.tab, "Runtime.evaluate", script, None).ok())
@@ -322,7 +315,7 @@ impl Attempt {
                     && cookie.secure
                     && !cookie.value.is_empty()
                     && cookie.expires.is_none_or(|expires| expires > now)
-                    && browser_policy::cookie_applies(&self.target.host, &self.target.api_path(), &cookie.host, &cookie.path)
+                    && browser_policy::cookie_applies(&self.target.host, self.target.api.path(), &cookie.host, &cookie.path)
             })
             .max_by_key(|cookie| cookie.path.len())
             .map(|cookie| cookie.value)

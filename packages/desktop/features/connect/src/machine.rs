@@ -108,11 +108,20 @@ impl Sel {
                 == Some("browser")
     }
 
-    pub(crate) fn north_deployment(&self) -> Option<&str> {
-        match self.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
-            Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
-            Some(InstallationState::Setup { .. }) | None => self.answer.as_ref()?.get("baseURL")?.as_str(),
+    pub(crate) fn north_addresses(&self) -> Option<(&str, String)> {
+        if let Some(installed) = self.catalog.integration.as_ref()?.installation.as_ref()
+            && !matches!(installed.state, InstallationState::Setup { .. })
+        {
+            let (portal, api) = installed.north_addresses()?;
+            return Some((portal, api.to_owned()));
         }
+        let answer = self.answer.as_ref()?;
+        let instance = answer.get("baseURL")?.as_str()?.trim().trim_end_matches('/');
+        let portal = instance.strip_suffix("/api").unwrap_or(instance);
+        let api = answer.get("apiURL").and_then(|v| v.as_str())
+            .map(|url| url.trim().trim_end_matches('/').to_owned())
+            .unwrap_or_else(|| format!("{portal}/api"));
+        Some((portal, api))
     }
 
     fn at(&self, attempt: u32) -> Sel {
@@ -232,7 +241,8 @@ pub enum Effect {
     Submit { attempt: u32, signin: Signin, value: String, answer: Option<Answer>, model: Option<String> },
     NorthBrowserOpen {
         attempt: u32,
-        base_url: String,
+        portal: String,
+        api: String,
     },
     NorthBrowserPoll { attempt: u32 },
     NorthBrowserRead { attempt: u32 },
@@ -339,7 +349,7 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
         State::Starting(s) => started(s, event),
         State::Entering(s, signin, _) => match event {
             Event::NorthBrowserStart if s.north_browser() => {
-                let Some(base_url) = s.north_deployment() else {
+                let Some((portal, api)) = s.north_addresses() else {
                     return (
                         State::Entering(
                             s.clone(),
@@ -354,7 +364,8 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
                     State::NorthBrowser(s.at(attempt), signin.clone(), NorthPhase::Opening),
                     vec![Effect::NorthBrowserOpen {
                         attempt,
-                        base_url: base_url.to_owned(),
+                        portal: portal.to_owned(),
+                        api,
                     }],
                 )
             }

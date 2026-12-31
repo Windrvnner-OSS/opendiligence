@@ -229,7 +229,7 @@ const chat = Effect.fn("North.chat")(function* (
   context: Api.Context,
   file?: { readonly id: string; readonly media: Media.Asset },
 ) {
-  const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
+  const baseURL = Installation.northEndpoint(request.model.api.baseURL)
   const token = context.apiKey
   if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
   const choice = request.toolChoice
@@ -515,7 +515,7 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   context: Api.Context,
   media: Media.Asset,
 ) {
-  const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
+  const baseURL = Installation.northEndpoint(request.model.api.baseURL)
   const inline = media.inline()
   if (!baseURL || !context.apiKey || !inline) return yield* invalid("Restore the North connection before sending.")
   const access = yield* NorthFiles.ScanAccess
