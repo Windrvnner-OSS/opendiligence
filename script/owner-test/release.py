@@ -1,4 +1,4 @@
-"""Check a green owner-test run, publish it as the beta release, or verify the public downloads."""
+"""Check, publish or verify one platform of the shared beta release."""
 import base64
 import hashlib
 import json
@@ -28,6 +28,10 @@ TARGETS = {
 }
 
 
+INSTALLERS = {package_name(*target.split("-", 1)): target for target in TARGETS}
+RUN_URL = f"https://github.com/{REPO}/actions/runs/"
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -39,6 +43,11 @@ def call(*args, **kwargs):
 
 def api(endpoint):
     return json.loads(call("gh", "api", f"{PREFIX}/{endpoint}", stdout=subprocess.PIPE).stdout)
+
+
+def pages(endpoint, selector):
+    rows = call("gh", "api", "--paginate", "--jq", selector, f"{PREFIX}/{endpoint}?per_page=100", stdout=subprocess.PIPE)
+    return [json.loads(row) for row in rows.stdout.splitlines()]
 
 
 def sha256(path):
@@ -58,32 +67,43 @@ def tag_commit(name):
     return tag["sha"]
 
 
-def authorized_source(mode, run_id, dispatch_sha):
+def require_jobs(run_id, target, source):
+    # A verification report can be uploaded even when later checks in its job fail.
+    required = {
+        f"Build {target}", f"Verify installed {target}", "client / check", "desktop / guardrails",
+        "tests / unit (linux)", "tests / unit (windows)", "tests / egress (linux)",
+    }
+    jobs = pages(f"actions/runs/{run_id}/jobs", ".jobs[]")
+    passed = {job["name"] for job in jobs if job["head_sha"] == source and job["conclusion"] == "success"}
+    require(required <= passed, f"Missing or unsuccessful checks: {', '.join(sorted(required - passed))}")
+
+
+def authorized_source(mode, run_id, dispatch_sha, target):
     require(re.fullmatch(r"[1-9][0-9]*", run_id), "Expected a numeric owner test run ID")
     require(re.fullmatch(r"[0-9a-f]{40}", dispatch_sha), "Invalid dispatch commit")
     run = api(f"actions/runs/{run_id}")
     # A manual run tests everything. A push tests only what changed.
-    require(run["status"] == "completed" and run["conclusion"] == "success"
+    require(run["status"] == "completed" and run["head_branch"] == "dev"
             and run["event"] == "workflow_dispatch" and run["path"] == ".github/workflows/owner-test.yml"
             and (run["head_repository"] or {}).get("full_name") == REPO,
-            "Run must be a successful manual run of this repository's owner-test workflow")
+            "Expected a completed manual owner-test run on dev in this repository")
     source = run["head_sha"]
     require(re.fullmatch(r"[0-9a-f]{40}", source), "Invalid owner test commit")
+    require_jobs(run_id, target, source)
     existing = tag_commit(TAG)
     require(existing or mode != "verify", f"{TAG} does not exist")
-    # Publishing creates the tag at the tested commit.
-    tagged_sha = existing or source
-    comparisons = api(f"compare/{tagged_sha}...{dispatch_sha}?per_page=1")
+    require(not existing or existing == source, "Run must be on dev at the exact tagged commit")
+    comparisons = api(f"compare/{source}...{dispatch_sha}?per_page=1")
     require(comparisons["status"] in {"ahead", "identical"}
-            and comparisons["merge_base_commit"]["sha"] == tagged_sha,
+            and comparisons["merge_base_commit"]["sha"] == source,
             "The release tag must identify the dispatched dev commit or one of its ancestors")
-    require(run["head_branch"] == "dev" and source == tagged_sha,
-            "Run must be on dev at the exact tagged commit")
-    # GitHub lets a workflow tag a commit only if its workflow files are the ones on dev.
-    require(existing or workflow_files(source) == workflow_files(dispatch_sha),
-            f"Workflow files changed on dev after this build. Use a newer build, or create the tag {TAG} at {source} first")
-    print(f"Matched run {run_id} at {source} to {TAG} at {tagged_sha}", flush=True)
-    return source, tagged_sha
+    # The workflow token cannot tag an old revision with different workflow files.
+    warning = ""
+    if not existing and source != dispatch_sha and workflow_files(source) != workflow_files(dispatch_sha):
+        warning = f"Workflow files changed after this build. An owner must tag {source} as {TAG} before publishing."
+        require(mode == "check", warning)
+    print(f"Validated {target} jobs in run {run_id} at {source} for {TAG}", flush=True)
+    return source, existing, warning
 
 
 def workflow_files(sha):
@@ -158,51 +178,49 @@ def inspect_macos(package):
                         f"Expected arm64 executable: {path}")
 
 
-def collect_packages(run_id, source, workspace):
-    names = {
-        target: (f"OpenDiligence-{target}-{source}", f"verification-{target}-{source}")
-        for target in TARGETS
+def collect_package(run_id, source, workspace, target):
+    package = f"OpenDiligence-{target}-{source}"
+    report = f"verification-{target}-{source}"
+    call("gh", "run", "download", run_id, "--repo", REPO, "--dir", str(workspace),
+         "--name", package, "--name", report)
+    return validate_package(workspace / package, workspace / report, source, target)
+
+
+def validate_package(package_artifact, report_artifact, source, target):
+    platform, installed = TARGETS[target]
+    system, arch = target.split("-", 1)
+    filename = package_name(system, arch)
+    package = package_artifact / filename
+    result = json.loads((package_artifact / "result.json").read_text())
+    report = json.loads((report_artifact / "verification.json").read_text())
+    require({p.name for p in package_artifact.iterdir()} == {filename, "result.json", "SHA256SUMS"}
+            and {p.name for p in report_artifact.iterdir()} == {"verification.json"},
+            f"Unexpected artifact contents for {target}, expected {filename}")
+    require(package.is_file() and not package.is_symlink(), f"Missing regular package for {target}")
+    digest = sha256(package)
+    common = dict(sha=source, version=PACKAGE_VERSION, service_version=service_version(source),
+                  arch=arch, package=filename, size=package.stat().st_size, sha256=digest)
+    require(all(document.get(key) == value for document in (result, report) for key, value in common.items()),
+            f"Manifest/report mismatch for {target}")
+    require(result["size"] > 0 and result.get("publisher_signed") is False and result.get("notarized") is False
+            and report.get("status") == "passed" and report.get("platform") == platform
+            and report.get("verification_sha") == source,
+            f"Artifact was not verified by its own native run: {target}")
+    checks = {
+        installed,
+        "Native executable architectures, versions and embedded SHA-256 pins matched",
+        "Installed desktop completed Office handshake",
+        "Installed service passed fresh receipt and loopback lifecycle smoke",
+        "Workbook helper corrected a cell, Office reopened the result, and a formula edit was refused",
+        ARCHIVE_CHECK,
+        CALC_CHECK,
     }
-    downloads = workspace / "actions"
-    assets = []
-    call("gh", "run", "download", run_id, "--repo", REPO, "--dir", str(downloads),
-         *(arg for pair in names.values() for name in pair for arg in ("--name", name)))
-    for target, (platform, installed) in TARGETS.items():
-        package_artifact, report_artifact = (downloads / name for name in names[target])
-        system, arch = target.split("-", 1)
-        filename = package_name(system, arch)
-        package = package_artifact / filename
-        result = json.loads((package_artifact / "result.json").read_text())
-        report = json.loads((report_artifact / "verification.json").read_text())
-        require({p.name for p in package_artifact.iterdir()} == {filename, "result.json", "SHA256SUMS"}
-                and {p.name for p in report_artifact.iterdir()} == {"verification.json"},
-                f"Unexpected artifact contents for {target}, expected {filename}")
-        require(package.is_file() and not package.is_symlink(), f"Missing regular package for {target}")
-        digest = sha256(package)
-        common = dict(sha=source, version=PACKAGE_VERSION, service_version=service_version(source),
-                      arch=arch, package=filename, size=package.stat().st_size, sha256=digest)
-        require(all(document.get(key) == value for document in (result, report) for key, value in common.items()),
-                f"Manifest/report mismatch for {target}")
-        require(result["size"] > 0 and result.get("publisher_signed") is False and result.get("notarized") is False
-                and report.get("status") == "passed" and report.get("platform") == platform
-                and report.get("verification_sha") == source,
-                f"Artifact was not verified by its own native run: {target}")
-        checks = {
-            installed,
-            "Native executable architectures, versions and embedded SHA-256 pins matched",
-            "Installed desktop completed Office handshake",
-            "Installed service passed fresh receipt and loopback lifecycle smoke",
-            "Workbook helper corrected a cell, Office reopened the result, and a formula edit was refused",
-            ARCHIVE_CHECK,
-            CALC_CHECK,
-        }
-        require(checks <= set(report["checks"]), f"Incomplete installed verification for {target}")
-        require((package_artifact / "SHA256SUMS").read_text() == f"{digest}  {filename}\n",
-                f"Build checksum mismatch for {target}")
-        {"linux": inspect_linux, "macos": inspect_macos, "windows": inspect_windows}[system](package)
-        print(f"Validated {filename} ({result['size']} bytes, {digest})", flush=True)
-        assets.append(package)
-    return assets
+    require(checks <= set(report["checks"]), f"Incomplete installed verification for {target}")
+    require((package_artifact / "SHA256SUMS").read_text() == f"{digest}  {filename}\n",
+            f"Build checksum mismatch for {target}")
+    {"linux": inspect_linux, "macos": inspect_macos, "windows": inspect_windows}[system](package)
+    print(f"Validated {filename} ({result['size']} bytes, {digest})", flush=True)
+    return package
 
 
 def collect_pdf(tagged_sha, workspace):
@@ -217,36 +235,73 @@ def collect_pdf(tagged_sha, workspace):
     return path
 
 
-def releases():
-    pages = json.loads(call("gh", "api", "--paginate", "--slurp", f"{PREFIX}/releases?per_page=100",
-                            stdout=subprocess.PIPE).stdout)
-    return [item for page in pages for item in page]
+def current_release():
+    selected = None
+    for item in pages("releases", ".[]"):
+        if item["tag_name"] == TAG:
+            require(selected is None and item["prerelease"], f"Expected one beta prerelease for {TAG}")
+            selected = item
+        elif not item["draft"]:
+            require(INSTALLERS.keys().isdisjoint(asset["name"] for asset in item["assets"]),
+                    f"Version {PACKAGE_VERSION} is already public as {item['tag_name']}")
+    return selected
 
 
-def refuse_public_version():
-    # Compares package names, so a second tag cannot reuse a version either.
-    names = {package_name(*target.split("-", 1)) for target in TARGETS}
-    for item in releases():
-        require(item["draft"] or item["tag_name"] != TAG and names.isdisjoint(asset["name"] for asset in item["assets"]),
-                f"Version {PACKAGE_VERSION} is already public as {item['tag_name']}. "
-                "Raise PACKAGE_VERSION in script/owner-test/package_metadata.py and publish a new build")
-
-
-def release_notes(source, run_id):
+def release_notes(source, runs):
     text = NOTES.read_text()
     require(text.startswith(f"OpenDiligence {PACKAGE_VERSION} "), f"docs/release-notes.md is not written for {PACKAGE_VERSION}")
-    for key, value in dict(version=PACKAGE_VERSION, tag=TAG, sha=source, run=run_id).items():
+    for key, value in dict(version=PACKAGE_VERSION, tag=TAG, sha=source).items():
         text = text.replace(f"{{{key}}}", value)
-    return text
+    pending = "" if "macos-arm64" in runs else "The Apple silicon Mac download will follow after its installation checks pass.\n\n"
+    text = text.replace("{availability}", pending)
+    # Only show available installers. Retain the original test run for each platform.
+    lines = [line for line in text.splitlines()
+             if not any(f"][{target}]" in line and target not in runs for target in TARGETS)]
+    links = [f"[{target}]: {RUN_URL}{runs[target]}" for target in sorted(runs)]
+    return "\n".join([*lines, "", *links]) + "\n"
 
 
-def release(mode):
-    matches = [item for item in releases() if item["tag_name"] == TAG]
-    require(len(matches) == 1, "Expected exactly one existing release for the tag")
-    selected = matches[0]
-    require(selected["prerelease"] is True and selected["draft"] == (mode == "publish"),
-            f"Expected an existing {'draft' if mode == 'publish' else 'published'} prerelease for {TAG}")
-    return selected
+def asset_digests(item):
+    digests = {}
+    for asset in item["assets"]:
+        name = asset["name"]
+        require(name in INSTALLERS or name in {Path(PDF).name, "SHA256SUMS"}, f"Unexpected release asset: {name}")
+        require(asset["state"] == "uploaded" and re.fullmatch("sha256:[0-9a-f]{64}", asset.get("digest") or ""),
+                f"Missing uploaded asset digest: {name}")
+        digests[name] = asset["digest"].removeprefix("sha256:")
+    return digests
+
+
+def sums(digests):
+    return "".join(f"{digest}  {name}\n" for name, digest in sorted(digests.items()))
+
+
+def prepare(item, source, run_id, package, pdf, workspace):
+    digests = asset_digests(item) if item else {}
+    previous = digests.pop("SHA256SUMS", None)
+    if previous:
+        # A retry may find its installer uploaded before the aggregate checksum was updated.
+        before = {name: value for name, value in digests.items() if name != package.name}
+        require(previous in {hashlib.sha256(sums(files).encode()).hexdigest() for files in (digests, before)},
+                "Existing SHA256SUMS does not match the published assets")
+    for path in (package, pdf):
+        digest = sha256(path)
+        require(digests.get(path.name, digest) == digest, f"Refusing to replace {path.name} with different bytes")
+        digests[path.name] = digest
+    checksums = workspace / "SHA256SUMS"
+    checksums.write_text(sums(digests))
+    digests[checksums.name] = sha256(checksums)
+
+    body = (item or {}).get("body") or ""
+    require(not item or f"/commit/{source}" in body, "The release notes do not identify the tested commit")
+    runs = dict(re.findall(rf"^\[([a-z0-9-]+)\]: {re.escape(RUN_URL)}([1-9][0-9]*)\r?$", body, re.MULTILINE))
+    runs.setdefault(INSTALLERS[package.name], run_id)
+    platforms = {INSTALLERS[name] for name in digests if name in INSTALLERS}
+    require(runs.keys() == platforms, "Missing or unexpected platform checks in existing release notes")
+    notes = release_notes(source, runs)
+    if item and item.get("immutable"):
+        require(asset_digests(item) == digests and body.strip() == notes.strip(), f"{TAG} is immutable")
+    return checksums, digests, notes
 
 
 def verify_download(mode, item, expected, workspace):
@@ -267,70 +322,77 @@ def verify_download(mode, item, expected, workspace):
         path.unlink(missing_ok=True)
 
 
-def reconcile(mode, expected, workspace, tagged_sha):
-    require(tag_commit(TAG) == tagged_sha, "The release tag moved during validation")
-    initial = release(mode)
-    existing = {item["name"]: item for item in initial["assets"]}
-    require(existing.keys() <= expected.keys(), "Unexpected assets on the beta release")
-    if mode == "verify":
-        require(existing.keys() == expected.keys(), "The published beta assets are incomplete")
-    for name, item in existing.items():
-        verify_download(mode, item, expected[name], workspace)
-    if mode == "publish":
-        for name in expected:
-            if name not in existing:
-                require(tag_commit(TAG) == tagged_sha and release(mode)["id"] == initial["id"],
-                        "Tag or draft release changed while uploading files")
-                call("gh", "release", "upload", "--repo", REPO, "--", TAG, str(expected[name]))
-    final = release(mode)
-    require(tag_commit(TAG) == tagged_sha and final["id"] == initial["id"],
-            "Tag or release changed during verification")
-    final_assets = {item["name"]: item for item in final["assets"]}
-    require(final_assets.keys() == expected.keys(), "The beta assets are incomplete")
-    if mode == "publish":
-        for name, item in final_assets.items():
-            verify_download(mode, item, expected[name], workspace)
+def same_release(source, release_id):
+    item = current_release()
+    require(item and item["id"] == release_id and tag_commit(TAG) == source,
+            "Tag or release changed during publication")
+    return item
 
 
-def publish(source, expected, workspace, notes):
-    # Every step can be repeated, so running Publish again finishes one that stopped halfway.
-    if tag_commit(TAG) is None:
+def verify_files(mode, item, files, digests, workspace):
+    require(asset_digests(item) == digests, "Release assets are incomplete or changed")
+    assets = {asset["name"]: asset for asset in item["assets"]}
+    for path in files:
+        verify_download(mode, assets[path.name], path, workspace)
+
+
+def publish(item, source, tagged, files, digests, notes, workspace):
+    if not tagged:
         call("gh", "api", f"{PREFIX}/git/refs", "-f", f"ref=refs/tags/{TAG}", "-f", f"sha={source}", "--silent")
+    require(tag_commit(TAG) == source, "The release tag moved during validation")
     body = workspace / "notes.md"
     body.write_text(notes)
-    exists = any(item["tag_name"] == TAG for item in releases())
-    call("gh", "release", "edit" if exists else "create", TAG, "--repo", REPO, "--draft", "--prerelease",
-         "--title", f"OpenDiligence v{PACKAGE_VERSION} Beta", "--notes-file", str(body), "--verify-tag")
-    reconcile("publish", expected, workspace, source)
-    call("gh", "release", "edit", TAG, "--repo", REPO, "--draft=false")
-    reconcile("verify", expected, workspace, source)
+    if not item:
+        call("gh", "release", "create", TAG, "--repo", REPO, "--draft", "--prerelease", "--verify-tag",
+             "--title", f"OpenDiligence v{PACKAGE_VERSION} Beta", "--notes-file", str(body))
+        item = current_release()
+        require(item and item["draft"], "Expected the new draft release")
+    existing = asset_digests(item)
+    for path in files:
+        if existing.get(path.name) == digests[path.name]:
+            continue
+        current = same_release(source, item["id"])
+        require(asset_digests(current) == existing, "Assets changed during publication")
+        # Never replace an installer or the shared PDF. Only the aggregate checksum changes.
+        replace = ["--clobber"] if path.name == "SHA256SUMS" and path.name in existing else []
+        call("gh", "release", "upload", "--repo", REPO, *replace, "--", TAG, str(path))
+        existing[path.name] = digests[path.name]
+    if item["draft"] or (item["body"] or "").strip() != notes.strip():
+        verify_files("publish", same_release(source, item["id"]), files, digests, workspace)
+        same_release(source, item["id"])
+        call("gh", "release", "edit", TAG, "--repo", REPO, "--draft=false", "--notes-file", str(body), "--verify-tag")
+    return item
 
 
 def main(mode):
-    require(mode in {"check", "publish", "verify"} and os.environ["GITHUB_REPOSITORY"] == REPO
+    target = os.environ["OD_TARGET"]
+    require(mode in {"check", "publish", "verify"} and target in TARGETS and os.environ["GITHUB_REPOSITORY"] == REPO
             and os.environ["GITHUB_REF"] == "refs/heads/dev", "Dispatch on dev in the OpenDiligence repository")
     if mode != "verify":
         actor = os.environ["GITHUB_TRIGGERING_ACTOR"]
         require(api(f"collaborators/{quote(actor, safe='')}/permission")["permission"] == "admin",
                 "Only an owner of the repository can publish")
-        refuse_public_version()
     run_id = os.environ["OD_RELEASE_RUN"]
-    source, tagged_sha = authorized_source(mode, run_id, os.environ["GITHUB_SHA"])
-    notes = None if mode == "verify" else release_notes(source, run_id)
+    source, tagged, warning = authorized_source(mode, run_id, os.environ["GITHUB_SHA"], target)
+    item = current_release()
+    require(not item or tagged, "The existing release has no matching tag")
+    if mode == "verify":
+        require(item and not item["draft"], "Expected a public beta release")
     with tempfile.TemporaryDirectory(prefix="od-beta-assets-") as directory:
         workspace = Path(directory)
-        assets = collect_packages(run_id, source, workspace)
-        assets.append(collect_pdf(tagged_sha, workspace))
-        checksums = workspace / "SHA256SUMS"
-        checksums.write_text("".join(f"{sha256(path)}  {path.name}\n" for path in sorted(assets, key=lambda path: path.name)))
-        expected = {path.name: path for path in (*assets, checksums)}
-        if mode == "verify":
-            reconcile(mode, expected, workspace, tagged_sha)
-            return
+        package = collect_package(run_id, source, workspace, target)
+        pdf = collect_pdf(source, workspace)
+        checksums, digests, notes = prepare(item, source, run_id, package, pdf, workspace)
+        files = (package, pdf, checksums)
         if mode == "publish":
-            publish(source, expected, workspace, notes)
-        title = (f"Published https://github.com/{REPO}/releases/tag/{TAG}" if mode == "publish"
-                 else f"{TAG} is ready to publish. Nothing was changed")
+            item = publish(item, source, tagged, files, digests, notes, workspace)
+        if mode != "check":
+            public = same_release(source, item["id"])
+            require(not public["draft"] and public["body"].strip() == notes.strip(), "Unexpected public release notes")
+            verify_files("verify", public, files, digests, workspace)
+            same_release(source, item["id"])
+        title = (f"{target} checked for {TAG}. Nothing was changed. {warning}" if mode == "check"
+                 else f"Verified {target} at https://github.com/{REPO}/releases/tag/{TAG}")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             summary.write(f"# {title}\n\n```\n{checksums.read_text()}```\n\n---\n\n{notes}\n")
         print(title)

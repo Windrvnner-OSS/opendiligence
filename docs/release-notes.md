@@ -31,11 +31,11 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| Mac with Apple silicon | [App ZIP](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-macos-arm64.zip) | Extract the ZIP and move OpenDiligence.app to Applications. [Automated installation checks](https://github.com/Windrvnner-OSS/opendiligence/actions/runs/{run}) target macOS 15 on Apple silicon. |
-| Windows x64 | [Setup EXE](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-windows-x64-setup.exe) | Run setup for your account and launch OpenDiligence from Start. |
-| Linux x64 | [Debian package](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-linux-x64.deb) | On Ubuntu 24.04, run `sudo apt install ./OpenDiligence-{version}-linux-x64.deb` in the download folder. Launch from the app menu with an unlocked Secret Service keyring. |
+| Mac with Apple silicon | [App ZIP](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-macos-arm64.zip) | Extract the ZIP and move OpenDiligence.app to Applications. [Automated installation checks][macos-arm64] target macOS 15 on Apple silicon. |
+| Windows x64 | [Setup EXE](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-windows-x64-setup.exe) | Run setup for your account and launch OpenDiligence from Start. [Automated installation checks][windows-x64] |
+| Linux x64 | [Debian package](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-linux-x64.deb) | On Ubuntu 24.04, run `sudo apt install ./OpenDiligence-{version}-linux-x64.deb` in the download folder. Launch from the app menu with an unlocked Secret Service keyring. [Automated installation checks][linux-x64] |
 
-Compare your download with [SHA256SUMS](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/SHA256SUMS). Quit the previous version and back up your work before installing.
+{availability}Compare your download with [SHA256SUMS](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/SHA256SUMS). Quit the previous version and back up your work before installing.
 
 **Updating from 0.1.2**
 
@@ -128,6 +128,6 @@ Your chosen provider receives prompts and relevant content and may charge for us
 
 North offers browser sign-in and manual token entry. If a site requires a separate popup or a blocking dialog, use the manual option. Tests used controlled providers. Live provider sign-in, Finder handling of downloaded apps and the permissions on a Windows Archive copy remain unverified.
 
-[Source `{sha}`](https://github.com/Windrvnner-OSS/opendiligence/commit/{sha}) · [Native builds and installed checks](https://github.com/Windrvnner-OSS/opendiligence/actions/runs/{run}) · [Earlier Aurora comparison](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
+[Source `{sha}`](https://github.com/Windrvnner-OSS/opendiligence/commit/{sha}) · [Earlier Aurora comparison](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
 
 Please omit API keys, deal data and private logs from issue reports.

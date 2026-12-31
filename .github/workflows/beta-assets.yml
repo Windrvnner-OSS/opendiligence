@@ -1,28 +1,32 @@
-name: Publish OpenDiligence
+name: OpenDiligence beta assets
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
+      target:
+        type: string
+        required: true
       mode:
-        description: check changes nothing, publish makes the release public, verify rechecks public downloads
-        type: choice
-        options: [check, publish, verify]
-        default: check
+        type: string
         required: true
       run_id:
-        description: Successful manual owner test run on dev, at most 7 days old (the number at the end of its address)
         type: string
         required: true
 
 permissions: {}
 
+# Serialise changes to the one release, even when all three platforms are dispatched together.
 concurrency:
   group: beta-assets
-  cancel-in-progress: false
+  queue: max
+
+env:
+  OD_TARGET: ${{ inputs.target }}
+  OD_RELEASE_RUN: ${{ inputs.run_id }}
 
 jobs:
   publish:
-    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode == 'publish'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode == 'publish'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -36,15 +40,14 @@ jobs:
           sparse-checkout: |
             docs
             script/owner-test
-      - name: Check the tested packages, then publish them
+      - name: Check the tested package, then publish it
         env:
           GH_TOKEN: ${{ github.token }}
-          OD_RELEASE_RUN: ${{ inputs.run_id }}
         run: python3 script/owner-test/release.py publish
 
   # The same checks, without permission to change anything.
   check:
-    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode != 'publish'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode != 'publish'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -58,9 +61,8 @@ jobs:
           sparse-checkout: |
             docs
             script/owner-test
-      - name: Check the tested packages or the public downloads
+      - name: Check the tested package or the public downloads
         env:
           GH_TOKEN: ${{ github.token }}
           OD_RELEASE_MODE: ${{ inputs.mode }}
-          OD_RELEASE_RUN: ${{ inputs.run_id }}
         run: python3 script/owner-test/release.py "$OD_RELEASE_MODE"

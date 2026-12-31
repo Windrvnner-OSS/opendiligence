@@ -1,0 +1,27 @@
+name: Publish OpenDiligence for Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check without changes, publish this platform, or verify its public downloads
+        type: choice
+        options: [check, publish, verify]
+        default: check
+        required: true
+      run_id:
+        description: Manual owner test run ID on dev with passing Linux and shared checks (artifacts last 7 days)
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    uses: ./.github/workflows/beta-assets.yml
+    with:
+      target: linux-x64
+      mode: ${{ inputs.mode }}
+      run_id: ${{ inputs.run_id }}

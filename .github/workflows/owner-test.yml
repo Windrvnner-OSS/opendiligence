@@ -6,9 +6,11 @@ on:
     paths:
       - packages/**
       - script/owner-test/**
+      - '!script/owner-test/release.py'
+      - '!script/owner-test/test_release.py'
       - bun.lock
       - .github/workflows/owner-test.yml
-  # A release: run this on dev, then give the run's number to beta-assets.yml.
+  # For a release, run this on dev and give the run ID to each platform's Publish workflow.
   workflow_dispatch:
 
 # A newer push to dev replaces a build that is still running. A release run has its own group, so nothing cancels it.
