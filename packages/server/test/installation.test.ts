@@ -105,10 +105,13 @@ const locked = [
   "POST session/ses_1/command",
   "POST rpc/opencode.goal/get",
   "POST rpc/opendiligence.north/integrations",
+  "POST rpc/opendiligence.north/tools",
   "POST session/ses_1/generate",
 ]
 const denied = [
   "GET rpc/opendiligence.north/integrations",
+  "GET rpc/opendiligence.north/tools",
+  "POST rpc/opendiligence.north/tools/other",
   "POST rpc/opendiligence.north/other",
   "GET experimental/project/open",
   "GET experimental/project/project_1/text",
