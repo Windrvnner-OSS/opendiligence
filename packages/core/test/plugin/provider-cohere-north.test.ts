@@ -1164,10 +1164,16 @@ it.effect("rejects a selection that is not available before sending", () =>
 
 const documentOnly = [{ content: [{ type: "document", document: { data: { title: "Example" } } }] }]
 
-it.effect("rejects a duplicate result, a failed tool reply and an empty reply before any local dispatch", () =>
+it.effect("preserves rejected North replies with mixed tools before any local dispatch", () =>
   Effect.gen(function* () {
     const model = yield* language()
+    let executions = 0
+    const counted = { ...double, execute: () => Effect.sync(() => String(++executions)) }
     for (const reply of [
+      { messages: [{ tool_calls: [remote, calls[0], { function: {} }] }, returned] },
+      { messages: [{ tool_calls: [calls[0], { function: calls[1].function }] }] },
+      { messages: [{ role: "tool", content: "missing ID" }] },
+      { messages: [{ tool_calls: [calls[0]] }, returned] },
       { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
       { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
       { messages: [{ content: [{ type: "document" }] }] },
@@ -1179,10 +1185,14 @@ it.effect("rejects a duplicate result, a failed tool reply and an empty reply be
       { messages: [{ tool_calls: [calls[0], calls[0]] }], finish_reason: "TOOL_CALL" },
       { messages: [{ tool_calls: [calls[0]] }, { tool_calls: [{ ...calls[1], tool_call_id: "call-a" }] }] },
     ]) {
-      const log = recording(Response.json({ ...answer, ...reply }))
-      yield* ai
-        .collect(ai.loop({ model, prompt: "hello", tools: [double], native }))
+      const body = `  ${JSON.stringify({ ...answer, ...reply, detail: "Bearer synthetic / unrelated-token" }, null, 2)}\r\n`
+      const log = recording(new Response(body))
+      const error = yield* ai
+        .collect(ai.loop({ model, prompt: "hello", tools: [counted], native }))
         .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      expect(error.message).toBe(body.replaceAll("synthetic", "[REDACTED]"))
+      expect(error.isRetryable).toBeFalse()
+      expect(executions).toBe(0)
       expect(log.sent).toHaveLength(1)
     }
   }),
@@ -1282,10 +1292,11 @@ for (const [name, response, message] of [
   ["empty body", new Response(null), "HTTP 200"],
   ["unexpected status", new Response("not ready", { status: 202 }), "not ready"],
   ["no content", new Response(null, { status: 204 }), "HTTP 204"],
+  ["empty reply", { messages: [{ role: "assistant" }] }, undefined],
   [
-    "empty reply",
-    { messages: [{ role: "assistant" }] },
-    `North returned no supported assistant answer or pending local call. ${unsent}`,
+    "unknown tool with only local tools available",
+    { finish_reason: "TOOL_CALL", messages: [{ tool_calls: [calls[0], remote], content: "Bearer synthetic" }] },
+    undefined,
   ],
   ["server error", new Response(null, { status: 500 }), "HTTP 500"],
   ["bad gateway", new Response(null, { status: 502 }), "HTTP 502"],

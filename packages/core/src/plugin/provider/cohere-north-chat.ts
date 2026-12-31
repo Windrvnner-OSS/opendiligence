@@ -356,8 +356,7 @@ const chat = Effect.fn("North.chat")(function* (
   const next = file
     ? ""
     : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
-  const ended = (message: string) => failed(message + next)
-  const lost = ended("North's answer didn't arrive.")
+  const lost = failed("North's answer didn't arrive." + next)
   const errorMessage = (status: number, text?: string) => {
     if (!text) return `HTTP ${status}`
     // The installed transport already redacts HTTP failures before the executor sees them.
@@ -446,11 +445,10 @@ const chat = Effect.fn("North.chat")(function* (
   const results = new Map<string, string>()
   for (const message of messages) {
     if (!message.tool_call_id) {
-      if (message.role === "tool") return yield* ended("Missing North tool result ID.")
+      if (message.role === "tool") return yield* rejected()
       continue
     }
-    if (message.tool_calls?.length || results.has(message.tool_call_id))
-      return yield* ended("Invalid or duplicate North tool result.")
+    if (message.tool_calls?.length || results.has(message.tool_call_id)) return yield* rejected()
     results.set(
       message.tool_call_id,
       typeof message.content === "string"
@@ -476,8 +474,8 @@ const chat = Effect.fn("North.chat")(function* (
       const id = call.tool_call_id
       const name = call.tool_id ?? call.function.name
       // A tool that isn't the app's runs on North. The name can be new, because one entry can stand for a whole server.
-      if (!name || (!local.has(name) && !hosted.length)) return yield* ended("North requested an unauthorized tool.")
-      if (id && ids.has(id)) return yield* ended("Duplicate North tool call ID.")
+      if (!name || (!local.has(name) && !hosted.length)) return yield* rejected()
+      if (id && ids.has(id)) return yield* rejected()
       if (id) ids.add(id)
       const result = id ? results.get(id) : undefined
       if (id) results.delete(id)
@@ -513,7 +511,7 @@ const chat = Effect.fn("North.chat")(function* (
       } else if (!local.has(name)) text("[North hosted tool has no returned result.]")
       else {
         if (!fresh || (call.type && call.type !== "function") || (call.function.name && call.function.name !== name))
-          return yield* ended("Invalid North local tool call.")
+          return yield* rejected()
         if (raw === "MAX_TOKENS") continue
         pending.push(fresh)
         events.push(StreamEvent.toolCallText({ id: fresh, name, input: call.function.arguments ?? "{}" }))
@@ -524,15 +522,14 @@ const chat = Effect.fn("North.chat")(function* (
   // North has already run these, so their results are kept even if no answer follows.
   const ran = events.some((event) => event.type === "tool-result")
   if (results.size) {
-    if ((!answered && !ran) || pending.length) return yield* ended("Unmatched North tool result.")
+    if ((!answered && !ran) || pending.length) return yield* rejected()
     text("\n[Unmatched North tool result omitted.]")
   }
   if (!answered) {
     // An undisplayable completion is still a completed reply. Say so instead of failing.
     const stopped = raw === "COMPLETE" || raw === "STOP_SEQUENCE"
     const empty = messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
-    if (!ran && (!stopped || (!omitted && !empty)))
-      return yield* ended("North returned no supported assistant answer or pending local call.")
+    if (!ran && (!stopped || (!omitted && !empty))) return yield* rejected()
     text(
       omitted
         ? `[North returned ${labels[omitted]} that OpenDiligence can't display.]`
