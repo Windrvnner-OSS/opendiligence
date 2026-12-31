@@ -10,6 +10,6 @@ Windows and Linux verify on fresh runners. The Mac job removes local build outpu
 
 The selected build, its installed checks, both unit suites, Linux egress, client checks and desktop guardrails must pass. A failed or cancelled build for a different platform does not block publication. Only the selected installer, the comparison PDF and the shared checksum file are downloaded for release verification.
 
-If workflow files have changed since the build, the workflow token cannot create the tag automatically. For the [0.1.3 owner run](https://github.com/Windrvnner-OSS/opendiligence/actions/runs/52857169138), an authorized owner should create `v0.1.3-beta` at `4463974170237ba10d912fa5af02709ed874fccd` before merging the publishing workflows. The tag must point to that exact commit. The read-only check can run without it.
+If workflow files have changed since the build, the workflow token cannot create the tag automatically. An authorized owner must create the tag at the exact tested commit before publishing. The read-only check can run without it.
 
 Retry the same platform and run ID after an interruption. Existing installers are never overwritten. If GitHub leaves an empty asset in the `starter` state after an HTTP 502, an owner must inspect and remove that incomplete upload before retrying. An immutable release cannot accept another platform. Use a new package version and a fresh owner run in that case.
