@@ -16,7 +16,6 @@ export const Report = Schema.Struct({
   details: Schema.optional(Schema.Unknown),
   context: Schema.optional(Schema.Unknown),
 })
-export const decodeReport = Schema.decodeUnknownOption(Report)
 const decodeFields = Schema.decodeUnknownOption(
   Schema.Struct({ field: optionalText, field_errors: Schema.optional(Schema.Array(Schema.Unknown)) }),
 )
@@ -24,39 +23,31 @@ const decodeField = Schema.decodeUnknownOption(
   Schema.Struct({ field: optionalText, message: optionalText, code: optionalText }),
 )
 
-export function explanation(
+function explanation(
   report: typeof Report.Type | undefined,
   headers: Readonly<Record<string, string>>,
   redact: (message: string) => string,
-  chat?: { functions: string[]; errors?: string[] },
 ) {
   const code = report?.error_code || headers["x-north-error-code"]
   const request = (typeof report?.request_id === "string" && report.request_id) || headers["x-request-id"]
   const message = typeof report?.message === "string" && report.message
   const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
-  const identify = (field?: string | null) => {
-    const index = field && /^tools(?:\[(\d+)\]|\.(\d+))(?:\.|\[|$)/.exec(field)
-    const name = index && chat?.functions[Number(index[1] ?? index[2])]
-    return name ? ` Function: ${name}.` : ""
-  }
-  // Only the selected diagnostics belong in saved chat. Decode entries independently so a bad one can't hide the rest.
   const details = [
     code && (message ? ` ${code}: ${message}` : ` ${code}.`),
-    fields?.field && ` Field: ${fields.field}.${identify(fields.field)}`,
+    fields?.field && ` Field: ${fields.field}.`,
     ...(fields?.field_errors ?? []).map((item) => {
       const entry = Option.getOrUndefined(decodeField(item))
       if (!entry) return
       const detail = [entry.field, entry.message].filter(Boolean).join(": ")
-      if (detail) return ` Field: ${detail}${entry.code ? ` (${entry.code})` : ""}.${identify(entry.field)}`
+      if (detail) return ` Field: ${detail}${entry.code ? ` (${entry.code})` : ""}.`
     }),
-    ...(chat?.errors ?? []).map((error) => ` ${error}`),
     request && ` Request ID: ${request}.`,
   ]
   return redact(details.join(""))
 }
 
 export const redactor = (token: string, transport?: GuardedFetch) =>
-  transport?.redactNorth ?? ((message: string) => message.replaceAll(token, "[redacted]"))
+  transport?.redactNorth ?? ((message: string, replacement = "[redacted]") => message.replaceAll(token, replacement))
 
 const parse = Schema.decodeUnknownOption(Schema.fromJsonString(Report))
 function connectionError(
