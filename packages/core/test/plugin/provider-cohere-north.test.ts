@@ -21,7 +21,7 @@ import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
 import { agentTools, chatTools, defaultAgent, discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, Result, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 
 test("Connect includes Cohere North", () => {
@@ -553,7 +553,11 @@ it.effect("PDF requests respect the current hosted tool selection and an explici
       [false, "auto"],
       [true, "none"],
     ] as const) {
-      const log = recording(uploaded("processed"), Response.json(answer), Response.json({ deleted: true }))
+      const log = recording(
+        uploaded("processed"),
+        Response.json(answer),
+        Response.json({ id: "file-1", deleted: true }),
+      )
       const options = { northAdditional: additional, northTools: additional ? [...available, lookup] : available }
       yield* ai
         .generate({
@@ -581,7 +585,11 @@ it.effect("a PDF keeps permitted app calls and their results across requests", (
   Effect.gen(function* () {
     const model = yield* language()
     const media = Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf")
-    const round = (reply: object) => [uploaded("processed"), Response.json(reply), Response.json({ deleted: true })]
+    const round = (reply: object) => [
+      uploaded("processed"),
+      Response.json(reply),
+      Response.json({ id: "file-1", deleted: true }),
+    ]
     const log = recording(
       ...round({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: [calls[0]] }] }),
       ...round(answer),
@@ -620,7 +628,10 @@ it.effect("stopping a question about a PDF deletes the upload", () =>
       Effect.gen(function* () {
         sent.push(request.method)
         if (request.method === "GET") yield* Deferred.succeed(checking, undefined).pipe(Effect.andThen(Effect.never))
-        return HttpClientResponse.fromWeb(request, uploaded("uploaded"))
+        return HttpClientResponse.fromWeb(
+          request,
+          request.method === "DELETE" ? Response.json({ id: "file-1", deleted: true }) : uploaded("uploaded"),
+        )
       }),
     )
     const media = Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf")
@@ -630,6 +641,38 @@ it.effect("stopping a question about a PDF deletes the upload", () =>
     yield* Deferred.await(checking)
     yield* Fiber.interrupt(fiber)
     expect(sent).toEqual(["POST", "GET", "DELETE"])
+  }),
+)
+
+it.effect("a temporary PDF checks the returned ID and status before chat and deletes only its own ID", () =>
+  Effect.gen(function* () {
+    for (const check of [Response.json({ id: "other", status: "processed" }), uploaded("unexpected")]) {
+      const { log, result } = yield* askPdf(uploaded("uploaded"), check, Response.json({ id: "file-1", deleted: true }))
+      expect(Result.isFailure(result)).toBeTrue()
+      expect(log.sent.map((request) => request.method)).toEqual(["POST", "GET", "DELETE"])
+      expect(log.sent[2].url).toBe(log.sent[0].url + "/file-1")
+    }
+  }),
+)
+
+it.effect("a temporary PDF reports unconfirmed removal without losing the answer", () =>
+  Effect.gen(function* () {
+    for (const reply of [
+      { id: "file-1", deleted: false },
+      { id: "other", deleted: true },
+      { id: "file-1", deleted: true },
+    ]) {
+      const warnings: unknown[] = []
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(message)
+      })
+      const { result } = yield* askPdf(uploaded("processed"), Response.json(answer), Response.json(reply)).pipe(
+        Effect.provide(Logger.layer([logger])),
+      )
+      expect(Result.isSuccess(result)).toBeTrue()
+      expect(warnings).toHaveLength(reply.deleted && reply.id === "file-1" ? 0 : 1)
+      if (warnings.length) expect(JSON.stringify(warnings)).toContain("file-1")
+    }
   }),
 )
 

@@ -9,14 +9,13 @@ import {
   Provider,
   StreamEvent,
 } from "@opencode/ai/effect"
-import { Effect, Option, Schedule, Schema, Stream } from "effect"
+import { Effect, Option, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { NorthFiles } from "../../diligence/north-files.js"
 import type { GuardedFetch } from "../../diligence/send.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
 import { ModelRetry } from "../../model-retry.js"
-import { send } from "./cohere-north-auth.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
 const TokenCounts = Schema.Struct({
@@ -288,7 +287,9 @@ const chat = Effect.fn("North.chat")(function* (
         // The random upload name cannot identify the source. Keep the local citation labels and a short sample.
         const source = `[My Files ID ${documents.attached.get(path)}. Cite the local file and location. Verify coverage.]`
         const sample =
-          missing.includes("my_drive") || entry.content.length <= 4096
+          missing.includes("my_drive") ||
+          (NorthFiles.tabular(path) && missing.includes("python_interpreter")) ||
+          entry.content.length <= 4096
             ? entry.content
             : entry.content.slice(0, 4096) + "\n[Local excerpt shortened. Use My Files or read a specific range.]"
         entry.content = source + "\n" + sample
@@ -529,44 +530,30 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   const inline = media.inline()
   if (!baseURL || !context.apiKey || !inline) return yield* invalid("Restore the North connection before sending.")
   const access = yield* NorthFiles.ScanAccess
-  const call = Effect.fnUntraced(function* (request: HttpClientRequest.HttpClientRequest, operation: string) {
-    if (!(yield* access)) return yield* invalid(Diligence.removed)
-    return yield* send(baseURL, HttpClientRequest.bearerToken(request, context.apiKey!), {
-      operation,
-      schema: NorthFiles.Uploaded,
-      invalid: `Invalid North ${operation} reply.`,
-    }).pipe(Effect.mapError((error) => failed(error.message)))
-  })
-  const form = new FormData()
-  // North refuses a second file of the same name, and names outside the Latin alphabet.
-  form.append(
-    "file",
-    new Blob([Buffer.from(inline.base64, "base64")], { type: inline.mediaType }),
-    `opendiligence-${crypto.randomUUID()}.pdf`,
-  )
-  const path = (file: typeof NorthFiles.Uploaded.Type) => `${baseURL}/v1/files/${encodeURIComponent(file.id)}`
+  const token = context.apiKey
+  const allowed = access.pipe(Effect.filterOrFail(Boolean, () => new Error(Diligence.removed)))
+  const pdf = new Blob([Buffer.from(inline.base64, "base64")], { type: inline.mediaType })
   // Stopping the chat also stops an upload that is under way.
   const uploaded = yield* Effect.acquireRelease(
-    call(HttpClientRequest.post(`${baseURL}/v1/files`).pipe(HttpClientRequest.bodyFormData(form)), "file upload"),
+    allowed.pipe(
+      Effect.andThen(NorthFiles.upload(baseURL, token, pdf, ".pdf")),
+      Effect.mapError((error) => failed(error.message)),
+    ),
     (file) =>
-      send(baseURL, HttpClientRequest.delete(path(file)).pipe(HttpClientRequest.bearerToken(context.apiKey!)), {
-        operation: "file removal",
-        schema: Schema.Unknown,
-        invalid: "",
-      }).pipe(
+      NorthFiles.remove(baseURL, token, file.id).pipe(
         Effect.timeout("5 seconds"),
-        Effect.ignore({ log: "Warn", message: `The upload ${file.id} could not be deleted from North's My Files.` }),
+        Effect.ignore({
+          log: "Warn",
+          message: `Could not confirm removal of upload ${file.id} from North's My Files.`,
+        }),
       ),
     { interruptible: true },
   )
-  const settled = (file: typeof NorthFiles.Uploaded.Type) => file.status === "processed" || file.status === "error"
-  const file = settled(uploaded)
-    ? uploaded
-    : yield* call(HttpClientRequest.get(path(uploaded)), "file check").pipe(
-        Effect.repeat({ schedule: Schedule.spaced("1 second"), until: settled }),
-        // A file that is only "uploaded" is documented as available too.
-        Effect.timeoutOrElse({ duration: "2 minutes", orElse: () => Effect.succeed(uploaded) }),
-      )
+  // North also makes an "uploaded" PDF available for direct use if processing takes longer.
+  const file = yield* NorthFiles.ready(
+    uploaded,
+    allowed.pipe(Effect.andThen(NorthFiles.check(baseURL, token, uploaded.id))),
+  ).pipe(Effect.mapError((error) => failed(error.message)))
   if (file.status === "error")
     return yield* failed(`North could not process the file: ${file.status_details || "no reason given"}`)
   if (!(yield* access)) return yield* invalid(Diligence.removed)
