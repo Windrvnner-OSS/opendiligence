@@ -1,5 +1,6 @@
 export * as PluginInternal from "./internal.js"
 
+import { ModelPricingPlugin } from "../diligence/model-pricing.js"
 import { ReadAhead } from "../diligence/read-ahead.js"
 import { SavedText } from "../diligence/saved-text.js"
 import { Diligence } from "../diligence/scope.js"
@@ -346,6 +347,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             SkillPlugin.Plugin,
             ModelsDevPlugin,
             ...DesktopProviders,
+            ModelPricingPlugin,
             ToolInputRepairPlugin.Plugin,
             QuestionTool.Plugin,
             AutomationTools.Plugin,
