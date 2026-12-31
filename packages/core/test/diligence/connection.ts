@@ -801,10 +801,11 @@ it.live("sidecar connection: " + scenario, () =>
         // The page reader observes hosted exclusions but keeps the primary Chat snapshot intact.
         const resolved = yield* resolver.resolveModel(choices[0])
         const options = { limit: 2, headers: { Authorization: "private-value" }, label: "fixture-key" }
+        const drive = { type: "north_tool", north_tool: { name: "my_drive", options } }
         const input = {
           model: resolved.model,
           http: { fetch: resolved.fetch },
-          native: { northTools: [{ name: "my_drive", options }] },
+          native: { northTools: [drive.north_tool] },
         }
         const media = Media.bytes(pdfOf(1), "application/pdf")
         yield* ai
@@ -822,7 +823,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* tools()).toEqual(off)
         yield* tools(reset)
         yield* ai.generate({ ...input, prompt: "Credentials" }).pipe(Effect.provide(AI.layer))
-        expect(turns.at(-1)?.tools).toEqual([{ type: "north_tool", north_tool: { name: "my_drive", options } }])
+        expect(turns.at(-1)?.tools).toEqual([drive])
         const [hosted] = (yield* tools()).tools
         expect(JSON.parse(hosted.definition)).toMatchObject({
           north_tool: { options: { limit: 2, headers: { Authorization: "[redacted]" }, label: "[redacted]" } },
