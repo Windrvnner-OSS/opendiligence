@@ -18,7 +18,13 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { DesktopProviders } from "@opencode/core/plugin/provider"
 import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
-import { agentTools, chatTools, defaultAgent, discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
+import {
+  agentTools,
+  chatTools,
+  defaultAgent,
+  discover,
+  probe,
+} from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect"
@@ -168,6 +174,49 @@ const answer = {
   finish_reason: "COMPLETE",
   usage: { tokens: { input_tokens: 31, output_tokens: 2 }, cached_tokens: 10 },
 }
+
+it.effect("North manual model checks accept assistant text with optional role and finish reason", () =>
+  Effect.gen(function* () {
+    for (const reply of [
+      answer,
+      { ...answer, finish_reason: undefined, messages: [{ role: "assistant", content: "OK" }] },
+      { ...answer, finish_reason: undefined },
+    ]) {
+      const log = recording(Response.json(reply))
+      yield* probe("https://north.example/api", "synthetic", "manual").pipe(Effect.provide(log.http))
+      expect(log.sent).toHaveLength(1)
+      expect(yield* Effect.promise(() => log.sent[0].json())).toEqual({
+        model: "manual",
+        messages: [{ role: "user", content: "Reply OK" }],
+        tools: [],
+        visibility: "hidden",
+        stream: false,
+      })
+    }
+  }),
+)
+
+it.effect("North manual model checks reject failed, truncated, empty, echoed and tool-only replies", () =>
+  Effect.gen(function* () {
+    for (const reply of [
+      { finish_reason: "ERROR" },
+      { finish_reason: "MAX_TOKENS" },
+      { finish_reason: "TOOL_CALL" },
+      { error: { error_code: "LIMIT" } },
+      { messages: [{ content: "OK", error: "failed" }] },
+      { messages: [] },
+      { messages: [{ content: "  " }] },
+      { messages: [{ content: "Reply OK" }] },
+      { messages: [{ role: "tool", content: "OK" }] },
+      { messages: [{ tool_call_id: "lookup", content: "OK" }] },
+      { messages: [{ tool_calls: [remote] }] },
+    ]) {
+      const log = recording(Response.json({ ...answer, ...reply }))
+      yield* probe("https://north.example/api", "synthetic", "manual").pipe(Effect.provide(log.http), Effect.flip)
+      expect(log.sent).toHaveLength(1)
+    }
+  }),
+)
 
 it.effect("North background calls explicitly disable hosted tools and report non-streaming text and usage", () =>
   Effect.gen(function* () {
@@ -482,18 +531,26 @@ it.effect("the installed North guard requires an explicit list and enforces extr
 it.effect("reports missing hosted capabilities and discovery failures separately while retaining app tools", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    for (const [agent, reason, expected] of [
-      [Response.json({ tools: [defaults[0], hosted] }), "did not offer python_interpreter", [local, defaults[0]]],
-      [new Response(null, { status: 403 }), "North tool discovery failed", [local]],
+    const agent = { agent_id: "agent" }
+    for (const [conversation, tools, reason, expected] of [
+      [
+        agent,
+        Response.json({ tools: [defaults[0], hosted] }),
+        "did not offer python_interpreter",
+        [local, defaults[0]],
+      ],
+      [agent, new Response(null, { status: 403 }), "North tool discovery failed", [local]],
+      [{ id: "unused" }, undefined, "North tool discovery failed", [local]],
+      [{ id: "unused", agent_id: null }, undefined, "North tool discovery failed", [local]],
     ] as const) {
-      const discovery = recording(Response.json(answer), Response.json({ agent_id: "agent" }), agent)
+      const discovery = recording(Response.json(answer), Response.json(conversation), ...(tools ? [tools] : []))
       const client = yield* HttpClient.HttpClient.pipe(Effect.provide(discovery.http))
       const options = yield* Effect.gen(function* () {
         const kv = yield* KV.Service
         const cache = yield* SharedCache.Service
         return yield* chatTools("https://north.example/api", "connection", "synthetic", kv, cache, client, false)
       }).pipe(Effect.provide(PluginTestLayer))
-      expect(discovery.sent).toHaveLength(3)
+      expect(discovery.sent).toHaveLength(tools ? 3 : 2)
       const log = recording(Response.json(answer))
       yield* ai
         .generate({ model, tools: [double], native: options, prompt: "analyse" })
@@ -1010,7 +1067,9 @@ it.effect("mixed results in either order run only the local call, once, and a re
   Effect.gen(function* () {
     const model = yield* language()
     for (const reverse of [false, true]) {
-      const messages = [{ tool_calls: [remote, { ...calls[0], state: "approved" }] }, returned]
+      // Replay the completed call and result without the optional approval exchange.
+      const accepted = { ...remote, elicitations: [{ elicitation_id: "e", message: "choose", state: "accepted" }] }
+      const messages = [{ tool_calls: [accepted, { ...calls[0], state: "approved" }] }, returned]
       const log = recording(
         Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: reverse ? messages.reverse() : messages }),
         Response.json(answer),

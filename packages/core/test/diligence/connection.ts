@@ -481,8 +481,7 @@ const it = testEffect(
           if (req.url === base + "/v1/chat")
             return Response.json({
               conversation_id: "hidden",
-              messages: [{ role: "assistant", content: "done" }],
-              finish_reason: "COMPLETE",
+              messages: [{ content: "done" }],
             })
           if (req.headers.has("echo-error"))
             return Response.json({ error: { message: "Incorrect API key provided: fixture-key" } }, { status: 401 })
@@ -730,6 +729,40 @@ it.live("sidecar connection: " + scenario, () =>
         const initial = (yield* ask(empty.id, "Empty opening")).turn
         expect(names(initial)).toEqual(withoutFiles)
         expect(parameters(initial, "automation_list").properties).toEqual({})
+        const create = parameters(initial, "automation_create")
+        const update = parameters(initial, "automation_update")
+        expect(create.required?.toSorted()).toEqual(["action", "name", "trigger"])
+        expect(update.required).toEqual(["id"])
+        expect(create.properties).not.toHaveProperty("timeout")
+        expect(update.properties.timeout).toMatchObject({ enum: [false] })
+        expect(update.properties.expires).toMatchObject({ anyOf: [{ type: "string" }, { enum: [false] }] })
+        for (const params of [create, update]) {
+          expect(params.properties.action).toMatchObject({
+            type: "object",
+            required: ["type", "prompt"],
+            properties: {
+              type: { enum: ["prompt"] },
+              prompt: { type: "string", minLength: 1 },
+              to: {
+                anyOf: [
+                  { required: ["session"], properties: { session: { pattern: "^ses" } }, additionalProperties: false },
+                  {
+                    required: ["subagent"],
+                    properties: { subagent: { type: "string" }, model: { pattern: expect.any(String) } },
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          })
+          expect(JSON.stringify(params.properties.action)).not.toContain('"not":{}')
+          expect(params.properties.trigger).toMatchObject({
+            anyOf: ["at", "every", "cron", "event"].map((type) => ({ properties: { type: { enum: [type] } } })),
+          })
+          expect(params.properties).toHaveProperty("expires")
+          expect(params.properties).toHaveProperty("state")
+          expect(JSON.stringify(params)).not.toMatch(/\bcode\b|\bshell\b/i)
+        }
         expect(parameters(initial, "subagent").required?.toSorted()).toEqual(["agent", "description", "prompt"])
         expect(parameters(initial, "question").properties.questions).toMatchObject({
           type: "array",

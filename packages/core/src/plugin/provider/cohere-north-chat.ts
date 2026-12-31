@@ -8,8 +8,11 @@ import {
   Message,
   Provider,
   StreamEvent,
+  type ToolDefinition,
 } from "@opencode/ai/effect"
-import { Effect, Option, Schedule, Schema, Stream } from "effect"
+import { Automation } from "@opencode/schema/automation"
+import { isRecord } from "@opencode/util/record"
+import { Effect, Option, Schedule, Schema, Stream, Struct } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { NorthFiles } from "../../diligence/north-files.js"
 import { Diligence } from "../../diligence/scope.js"
@@ -207,7 +210,9 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
         if (!call || !Schema.is(Call)(call)) continue
         sent.add(part.id)
         messages.push(
-          { role: "assistant", tool_calls: [call] },
+          // Approval was checked on receipt. Saved calls retain only state, not the ID and message North
+          // requires for each elicitation. Leave the optional exchange out of the new conversation.
+          { role: "assistant", tool_calls: [Struct.omit(call, ["elicitations"])] },
           { role: "tool", tool_call_id: part.id, content: part.result.value },
         )
       }
@@ -240,6 +245,34 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
   return { messages, sent, reads }
 })
 
+// Desktop only runs prompt automations. The two target objects are closed on the wire, so their
+// forbidden fields can be omitted. The registered executor still validates the original union.
+const target = Schema.Union([
+  Automation.Target.members[0].mapFields(Struct.omit(["subagent", "model"])),
+  Automation.Target.members[1].mapFields(Struct.omit(["session"])),
+]).annotate({ description: "Defaults to the creating session. A subagent starts a new child session on each run." })
+const action = Schema.toJsonSchemaDocument(
+  Automation.PromptActionInput.mapFields(Struct.assign({ to: Schema.optionalKey(target) })),
+  { onExcessProperty: "error", referencePolicy: () => undefined },
+).schema
+
+function parameters(tool: ToolDefinition) {
+  const input = tool.inputSchema
+  if (!Installation.desktop || (tool.name !== "automation_create" && tool.name !== "automation_update")) return input
+  if (!isRecord(input.properties)) return input
+  const update = tool.name === "automation_update"
+  return {
+    ...input,
+    properties: {
+      ...input.properties,
+      action,
+      state: { description: update ? "Replace saved JSON state. Pass null to reset." : "Initial JSON state." },
+      // A prompt cannot have a timeout, but an update may clear a previous one.
+      timeout: update ? { type: "boolean", enum: [false], description: "Clear the previous timeout." } : undefined,
+    },
+  }
+}
+
 const chat = Effect.fn("North.chat")(function* (
   request: LLMRequest,
   context: Api.Context,
@@ -258,7 +291,7 @@ const chat = Effect.fn("North.chat")(function* (
     local.add(tool.name)
     tools.push({
       type: "function",
-      function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+      function: { name: tool.name, description: tool.description, parameters: parameters(tool) },
     })
   }
   const hosted =
