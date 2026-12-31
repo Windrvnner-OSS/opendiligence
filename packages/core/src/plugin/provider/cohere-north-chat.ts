@@ -75,48 +75,31 @@ const Report = Schema.Struct({
 })
 const decodeReport = Schema.decodeUnknownOption(Report)
 const decodeFields = Schema.decodeUnknownOption(
-  Schema.Struct({
-    field: optionalText,
-    field_errors: Schema.optional(Schema.Array(Schema.Struct({ field: optionalText }))),
-  }),
+  Schema.Struct({ field: optionalText, field_errors: Schema.optional(Schema.Array(Schema.Unknown)) }),
+)
+const decodeField = Schema.decodeUnknownOption(
+  Schema.Struct({ field: optionalText, message: optionalText, code: optionalText }),
 )
 
-// Even structured errors can quote a prompt or document. Only pass through tightly bounded
-// parameter diagnostics. For other failures use North's code and our own explanation.
-function guidance(code: string, text: string) {
-  if (/^max_tokens must be (?:<=?|less than(?: or equal to)?|at most) \d{1,9}\.?$/i.test(text)) return text
-  if (/^Invalid parameter ["'][a-z_][a-z0-9_.\[\]]{0,95}["']\.?$/i.test(text)) return text
-  const reason = (code + " " + text).replaceAll("_", " ")
-  if (/quota/i.test(reason)) return "Your quota is exhausted. Check your North plan or contact your administrator."
-  if (
-    /context (?:length|window|limit|overflow)|(?:conversation|prompt|input) (?:is )?too long|too many tokens/i.test(
-      reason,
-    )
-  )
-    return "This conversation is too long. Start a new chat."
-  if (/model.*(?:not allowed|denied|forbidden)|(?:may not use|no access to) this model/i.test(reason))
-    return "Your account cannot use this model. Choose another model."
-  if (/auth(?:entication)? required|sign in|token expired/i.test(reason))
-    return "Sign in again to the affected service."
-}
-
 function explanation(report: typeof Report.Type | undefined, headers: Readonly<Record<string, string>>, token: string) {
-  const safe = (value: unknown, pattern: RegExp) =>
-    typeof value === "string" && pattern.test(value) && !value.includes(token) ? value : undefined
-  const code = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
-  const requestID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/
-  const bodyCode = safe(report?.error_code, code)
-  const name = bodyCode ?? safe(headers["x-north-error-code"], code)
-  const request = safe(report?.request_id, requestID) ?? safe(headers["x-request-id"], requestID)
+  const code = report?.error_code || headers["x-north-error-code"]
+  const request = (typeof report?.request_id === "string" && report.request_id) || headers["x-request-id"]
+  const message = typeof report?.message === "string" && report.message
   const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
-  const field = bodyCode && safe(fields?.field ?? fields?.field_errors?.[0]?.field, /^[a-zA-Z_][a-zA-Z0-9_.]{0,95}$/)
-  const text = safe(report?.message, /^.{1,240}$/)
-  const message = name && guidance(name, bodyCode && text ? text : "")
+  // Only the selected diagnostics belong in saved chat. Decode entries independently so a bad one can't hide the rest.
   return [
-    name && (message ? ` ${name}: ${message}` : ` ${name}.`),
-    field && ` Field: ${field}.`,
+    code && (message ? ` ${code}: ${message}` : ` ${code}.`),
+    fields?.field && ` Field: ${fields.field}.`,
+    ...(fields?.field_errors ?? []).map((item) => {
+      const entry = Option.getOrUndefined(decodeField(item))
+      if (!entry) return
+      const detail = [entry.field, entry.message].filter(Boolean).join(": ")
+      if (detail) return ` Field: ${detail}${entry.code ? ` (${entry.code})` : ""}.`
+    }),
     request && ` Request ID: ${request}.`,
-  ].join("")
+  ]
+    .join("")
+    .replaceAll(token, "[redacted]")
 }
 
 export const Reply = Schema.Struct({
@@ -336,8 +319,6 @@ const chat = Effect.fn("North.chat")(function* (
       const response = error.response
       const status = response?.status
       const cause = error.reason.cause
-      // A gateway can lose the upstream reply after North has accepted the request.
-      if (status === 502 || status === 504) return lost
       // The connection was refused before the question was sent.
       if (cause instanceof AIError && ModelRetry.isCertificateFailure(cause.reason)) return cause
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
@@ -347,6 +328,8 @@ const chat = Effect.fn("North.chat")(function* (
       const data = Option.getOrUndefined(decodeJson(cause.reason.body))
       const failure = Option.getOrUndefined(decodeFailure(data))
       const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, token)
+      // A gateway can lose the upstream reply after North has accepted the request.
+      if ((status === 502 || status === 504) && !detail) return lost
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
       const http = new HttpContext({ status, url: error.request.url, headers: { "x-should-retry": String(retry) } })
       const seconds = failure?.details?.retry_after_seconds
@@ -360,7 +343,7 @@ const chat = Effect.fn("North.chat")(function* (
         status === 422 && !detail
           ? "North couldn't process this request (HTTP 422). Check the selected model and request format."
           : `North Chat failed (HTTP ${status}).${detail}${status >= 500 && !retry ? next : ""}`
-      if (status === 404)
+      if (status === 404 && !detail)
         return new AIError({
           reason: new AIError.InvalidRequest({
             http,
@@ -371,7 +354,9 @@ const chat = Effect.fn("North.chat")(function* (
         return new AIError({
           reason: new AIError.Authentication({
             http,
-            message: message + (status === 401 ? " Restore the approved account." : " Access denied."),
+            message: detail
+              ? message
+              : message + (status === 401 ? " Restore the approved account." : " Access denied."),
           }),
         })
       if (status === 429) return new AIError({ reason: new AIError.RateLimit({ http, message, retryAfterMs }) })
