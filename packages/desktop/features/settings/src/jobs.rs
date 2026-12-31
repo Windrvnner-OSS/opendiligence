@@ -3,7 +3,7 @@
 
 use opencode_i18n::t;
 use opencode_kit::client::{PluginEndpoint, Server, WORKBOOK_TIMEOUT};
-use opencode_kit::integration::location_query;
+use opencode_kit::integration::{NorthAction, NorthTools, location_query};
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::project::{ProjectSelection, SheetCandidate};
 use opencode_kit::servers::ServerKey;
@@ -99,6 +99,11 @@ pub enum SettingsRequest {
         server: ServerKey,
         credential: String,
         label: String,
+    },
+    NorthTools {
+        installation: String,
+        action: NorthAction,
+        attempt: u64,
     },
     NorthIntegrations {
         server: ServerKey,
@@ -261,6 +266,10 @@ pub enum SettingsReply {
         title: String,
         description: String,
         result: Result<(), String>,
+    },
+    NorthToolsLoaded {
+        attempt: u64,
+        result: Result<Box<NorthTools>, String>,
     },
     ModelAdded {
         attempt: u64,
@@ -487,6 +496,9 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         }
         SettingsRequest::RenameAccount { server, credential, label } => {
             account_write(server, srv.credential_rename(&credential, &label), String::new(), String::new())
+        }
+        SettingsRequest::NorthTools { installation, action, attempt } => {
+            SettingsReply::NorthToolsLoaded { attempt, result: srv.north_tools(&installation, action).map(Box::new) }
         }
         SettingsRequest::NorthIntegrations { server, installation, enabled } => {
             let body = json!({ "input": { "installation": installation, "enabled": enabled } });

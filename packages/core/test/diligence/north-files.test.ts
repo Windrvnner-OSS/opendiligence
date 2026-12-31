@@ -2,7 +2,9 @@ import { AI, ai, Media, Message } from "@opencode/ai/effect"
 import { model } from "@opencode/core/plugin/provider/cohere-north-chat"
 import { expect } from "bun:test"
 import path from "node:path"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
+import { advance, drain } from "../lib/clock"
 import { FetchHttpClient } from "effect/http"
 import { NorthFiles } from "@opencode/core/diligence/north-files"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -23,7 +25,7 @@ const fixture = Effect.gen(function* () {
   const atlas = {
     projectId: "Atlas",
     root,
-    files: ["memo.docx", "scan.pdf", "data.csv"],
+    files: ["memo.docx", "scan.pdf", "data.csv", "data.XLSX"],
     folders: [],
     logs: [],
     revision: "1",
@@ -31,6 +33,9 @@ const fixture = Effect.gen(function* () {
   const state = {
     granted: true,
     status: "processed",
+    readyAt: Infinity,
+    stall: false,
+    checkedId: "",
     error: 0,
     quota: Infinity,
     reject: "",
@@ -75,8 +80,17 @@ const fixture = Effect.gen(function* () {
         return Response.json({ id, deleted: copies.delete(id) })
       }
       checks.push(id)
+      if (state.stall)
+        return new Promise<Response>((_, reject) =>
+          request.signal.addEventListener("abort", () => reject(request.signal.reason)),
+        )
+      if (state.revoke) state.granted = false
       if (state.error) return new Response(null, { status: state.error })
-      return Response.json({ id, status: state.status })
+      return Response.json({
+        id: state.checkedId || id,
+        status: checks.length >= state.readyAt ? "processed" : state.status,
+        status_details: state.status === "error" ? "Cannot read this document for synthetic" : null,
+      })
     },
     { preconnect: fetch.preconnect },
   )
@@ -111,7 +125,7 @@ const fixture = Effect.gen(function* () {
         Effect.provideService(NorthFiles.Current, {
           kv,
           account,
-          scope: Effect.succeed(atlas),
+          scope: Effect.sync(() => ({ ...atlas, files: state.granted ? atlas.files : [] })),
           reads: new Map([["read", file]]),
         }),
       )
@@ -152,13 +166,51 @@ it.live("North uploads complete PDF and DOCX bytes once across concurrent reads,
   }),
 )
 
-it.live("North retains pending IDs and uses local results on unavailable indexing and transient failures", () =>
+it.effect("North attaches the original on the first slow read and reuses the same ID", () =>
   Effect.gen(function* () {
     const north = yield* fixture
     yield* north.write("scan.pdf", pdfOf(12))
     north.state.status = "uploaded"
-    expect((yield* north.read("scan.pdf")).notes.get("scan.pdf")).toContain("still processing")
+    for (const readyAt of [2, 4]) {
+      north.state.readyAt = readyAt
+      const job = yield* north.chat("scan.pdf", "local only").pipe(Effect.forkChild)
+      yield* advance(() => !!job.pollUnsafe())
+      yield* Fiber.join(job)
+      expect(north.chats.at(-1)).toMatchObject({ file_ids: ["upload-1"] })
+      expect(JSON.stringify(north.chats.at(-1))).not.toContain("Original unavailable")
+      expect(north.checks).toEqual(Array(readyAt).fill("upload-1"))
+    }
+    expect(north.uploaded).toHaveLength(1)
+  }),
+)
+
+it.live("North retains tabular evidence beyond the sample when only My Files is available", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    for (const name of ["data.csv", "data.XLSX"]) {
+      yield* north.write(name, "example")
+      yield* north.chat(name, "row ".repeat(1100) + "last row")
+      expect(north.chats.at(-1)).toHaveProperty("file_ids")
+      expect(JSON.stringify(north.chats.at(-1))).toContain("last row")
+    }
+  }),
+)
+
+it.effect("North retains pending IDs and uses local results on unavailable indexing and transient failures", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    yield* north.write("scan.pdf", pdfOf(12))
+    north.state.status = "uploaded"
+    const job = yield* north.read("scan.pdf").pipe(Effect.forkChild)
+    yield* advance(() => !!job.pollUnsafe())
+    const pending = yield* Fiber.join(job)
+    expect(pending.notes.get("scan.pdf")).toContain("still processing")
+    expect(pending.ids).toEqual([])
+    expect(north.checks.length).toBeGreaterThan(1)
+    north.state.checkedId = "wrong-file"
+    north.state.status = "processed"
     expect((yield* north.read("scan.pdf")).ids).toEqual([])
+    north.state.checkedId = ""
     north.state.status = "error"
     expect((yield* north.read("scan.pdf")).notes.get("scan.pdf")).toContain("Check My Files")
     north.state.status = "processed"
@@ -170,6 +222,59 @@ it.live("North retains pending IDs and uses local results on unavailable indexin
     expect((yield* north.read("scan.pdf")).ids).toEqual(["upload-1"])
     expect(north.uploaded).toHaveLength(1)
     expect(north.removed).toEqual([])
+  }),
+)
+
+it.effect("the first cached North status check shares the readiness deadline and retains the ID on timeout", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    yield* north.write("scan.pdf", pdfOf(12))
+    expect((yield* north.read("scan.pdf")).ids).toEqual(["upload-1"])
+    north.state.stall = true
+    const job = yield* north.read("scan.pdf").pipe(Effect.forkChild)
+    yield* advance(() => north.checks.length === 1)
+    yield* TestClock.adjust("2 minutes")
+    yield* drain
+    expect(job.pollUnsafe()).toBeDefined()
+    const pending = yield* Fiber.join(job)
+    expect(pending.ids).toEqual([])
+    expect(pending.notes.get("scan.pdf")).toContain("timed out")
+    north.state.stall = false
+    expect((yield* north.read("scan.pdf")).ids).toEqual(["upload-1"])
+    expect(north.uploaded).toHaveLength(1)
+    expect(north.checks).toEqual(["upload-1", "upload-1"])
+  }),
+)
+
+it.live("North omits local evidence when the final failed status check outlives access", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    yield* north.write("scan.pdf", pdfOf(12))
+    expect((yield* north.read("scan.pdf")).ids).toEqual(["upload-1"])
+    north.state.status = "error"
+    north.state.revoke = true
+    yield* north.chat("scan.pdf", "confidential local result")
+    expect(north.checks).toEqual(["upload-1"])
+    expect(north.chats[0]).not.toHaveProperty("file_ids")
+    expect(JSON.stringify(north.chats[0])).toContain(Diligence.removed)
+    expect(JSON.stringify(north.chats[0])).not.toContain("confidential local result")
+  }),
+)
+
+it.effect("North stops polling if access is withdrawn and keeps the ID for another authorized read", () =>
+  Effect.gen(function* () {
+    const north = yield* fixture
+    yield* north.write("scan.pdf", pdfOf(12))
+    north.state.status = "uploaded"
+    const job = yield* north.read("scan.pdf").pipe(Effect.forkChild)
+    yield* advance(() => north.checks.length > 0)
+    north.state.granted = false
+    yield* advance(() => !!job.pollUnsafe())
+    expect((yield* Fiber.join(job)).notes.get("scan.pdf")).toBe(Diligence.removed)
+    expect(north.checks).toEqual(["upload-1"])
+    north.state.status = "processed"
+    expect((yield* north.read("scan.pdf", { project: "Beacon" })).ids).toEqual(["upload-1"])
+    expect(north.uploaded).toHaveLength(1)
   }),
 )
 
@@ -262,6 +367,8 @@ it.live(
       expect(north.chats[1]).not.toHaveProperty("file_ids")
       expect(JSON.stringify(north.chats[1])).toContain("Last clause")
       expect(JSON.stringify(north.chats[1])).toContain("Check My Files")
+      expect(JSON.stringify(north.chats[1])).toContain("Cannot read this document for [redacted]")
+      expect(JSON.stringify(north.chats[1])).not.toContain("synthetic")
       expect(north.chats).toHaveLength(2)
       expect(north.uploaded).toHaveLength(1)
     }),

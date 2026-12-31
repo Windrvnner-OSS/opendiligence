@@ -164,9 +164,13 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
             }
             if ok {
-                crate::pages::go_usage::invalidate(host, &server);
+                crate::pages::providers::invalidate(host, &server);
             }
             host.sync_catalogs(None);
+        }
+        SettingsReply::NorthToolsLoaded { attempt, result } => {
+            tx.instant();
+            host.settings_pages_mut().north_tools.settle(attempt, result);
         }
         SettingsReply::ModelAdded { attempt, model, result } => {
             tx.instant();
@@ -184,7 +188,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
             }
             if ok {
-                crate::pages::go_usage::invalidate(host, &server);
+                crate::pages::providers::invalidate(host, &server);
             }
             host.sync_catalogs(None);
         }

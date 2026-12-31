@@ -76,7 +76,7 @@ impl App {
             ) {
                 changed = true;
             }
-            crate::settings::pages::go_usage::invalidate(self, &server);
+            crate::settings::pages::providers::invalidate(self, &server);
         }
         if ty == "command.updated" {
             // Refresh composer slash commands on both location-scoped and locationless deferred

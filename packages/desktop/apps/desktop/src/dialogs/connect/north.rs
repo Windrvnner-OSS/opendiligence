@@ -80,7 +80,7 @@ pub(super) static NORTH: Slot<North> = Slot::new_untracked_mut();
 pub(super) struct Target {
     login: Url,
     api: Url,
-    host: String,
+    login_host: String,
     /// The path the deployment's pages are under, without a trailing slash.
     prefix: String,
 }
@@ -93,14 +93,18 @@ impl Target {
                     && url.password().is_none() && url.query().is_none() && url.fragment().is_none()
             }).ok_or_else(|| "Enter North HTTPS addresses without credentials, queries or fragments.".to_owned())
         };
-        let mut login = parse(portal)?;
-        let prefix = login.path().trim_end_matches('/').to_owned();
-        login.set_path(&format!("{prefix}/login"));
-        // Match the cookie against the API, even when sign-in uses another host or path.
+        let mut login = parse(portal.trim_end_matches('/'))?;
         let mut api = parse(api)?;
-        let host = api.host_str().ok_or("Enter a valid North HTTPS API address.")?.to_owned();
         api.set_path(&format!("{}/", api.path().trim_end_matches('/')));
-        Ok(Self { login, api, host, prefix })
+        // A host or a deployment paired with its own /api uses the standard login page.
+        // With a separate API, the portal path is the entry page itself.
+        let path = login.path().trim_end_matches('/');
+        let prefix = path.strip_suffix("/login").unwrap_or(path).to_owned();
+        if path.is_empty() || api.as_str().strip_suffix("/api/") == Some(login.as_str()) {
+            login.set_path(&format!("{prefix}/login"));
+        }
+        let login_host = login.host_str().ok_or("Enter a valid North HTTPS portal address.")?.to_owned();
+        Ok(Self { login, api, login_host, prefix })
     }
 
     fn place(&self, url: &str) -> Place {
@@ -108,7 +112,9 @@ impl Target {
         if url.origin() != self.login.origin() {
             return Place::Elsewhere;
         }
-        if url.path().trim_end_matches('/') == self.login.path() {
+        // A portal prefix can redirect to its own login page before showing the SSO button.
+        let path = url.path().trim_end_matches('/');
+        if path == self.login.path() || path.strip_suffix("/login") == Some(self.prefix.as_str()) {
             return Place::Login;
         }
         let inside = url.path().strip_prefix(&self.prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/'));
@@ -245,8 +251,8 @@ impl Attempt {
     fn run(&mut self, browser: &mut BrowserHost, effect: Effect) {
         let (ask, id) = match effect {
             Effect::OpenLogin => return browser.navigate_with_policy(self.tab, self.target.login.as_str(), false),
-            Effect::Clear => (Ask::Clear, browser.delete_profile_cookie(self.target.api.to_string(), TOKEN_COOKIE.to_owned())),
-            Effect::ReadToken => (Ask::Read, browser.request_profile_cookies_for_host(self.target.host.clone(), self.target.api.path().to_owned())),
+            Effect::Clear => (Ask::Clear, browser.delete_profile_cookie(self.target.login.to_string(), TOKEN_COOKIE.to_owned())),
+            Effect::ReadToken => (Ask::Read, browser.request_profile_cookies_for_host(self.target.login_host.clone(), self.target.login.path().to_owned())),
             Effect::PressSso => {
                 let script = json!({ "expression": signin::PRESS_SSO, "returnByValue": true, "awaitPromise": true });
                 (Ask::Press, browser.send_cdp(self.tab, "Runtime.evaluate", script, None).ok())
@@ -305,7 +311,7 @@ impl Attempt {
         events
     }
 
-    /// The token North's own pages would send to its API. North decides what it looks like.
+    /// Use the portal's cookie even when the API is on another host.
     fn token(&self, cookies: Vec<browser_pane::protocol::WireCookie>) -> Option<String> {
         let now = crate::wall_ms() as f64 / 1000.0;
         cookies
@@ -315,7 +321,7 @@ impl Attempt {
                     && cookie.secure
                     && !cookie.value.is_empty()
                     && cookie.expires.is_none_or(|expires| expires > now)
-                    && browser_policy::cookie_applies(&self.target.host, self.target.api.path(), &cookie.host, &cookie.path)
+                    && browser_policy::cookie_applies(&self.target.login_host, self.target.login.path(), &cookie.host, &cookie.path)
             })
             .max_by_key(|cookie| cookie.path.len())
             .map(|cookie| cookie.value)

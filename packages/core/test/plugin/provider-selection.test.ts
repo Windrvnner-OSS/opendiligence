@@ -7,7 +7,14 @@ import { tmpdir } from "../fixture/tmpdir"
 const launchCore = (file: string, scenario: string, timeout?: number) =>
   runInstalled(
     file,
-    ["./test/diligence/connection.ts", ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : [])],
+    [
+      // Include the installed workbook tools in North's request. This scenario never opens the workbook.
+      ...(["north-sessions", "north-restored"].includes(scenario)
+        ? ["--define", 'OPENDILIGENCE_WORKBOOK_SHA256:"fixture"']
+        : []),
+      "./test/diligence/connection.ts",
+      ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : []),
+    ],
     {
       timeout,
       exit: scenario.endsWith("-crash") ? 78 : 0,
@@ -138,6 +145,11 @@ async function northProfile(root: string) {
   await Bun.write(path.join(root, "Beacon", "c.txt"), "Third selection")
   return file
 }
+
+test("North Settings can inspect and narrow the actual Chat tools, even after an error", async () => {
+  await using dir = await tmpdir()
+  await launchCore(await northProfile(dir.path), "north-tools")
+})
 
 test("North continues a chat from OpenCode history across Core process restarts", async () => {
   await using dir = await tmpdir()

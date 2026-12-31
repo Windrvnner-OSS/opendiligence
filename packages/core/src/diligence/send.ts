@@ -191,6 +191,8 @@ function signed(headers: Headers, token: string, region?: string) {
   return region ? auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes(`/${region}/`) : /^Bearer \S/.test(auth)
 }
 
+export type GuardedFetch = typeof globalThis.fetch & { redactNorth?: (message: string) => string }
+
 // Both session preparation and direct generation pass Resolved.fetch to the HTTP executor.
 // Re-read authorization here: a prepared background request can outlive its login or entitlement.
 export function guarded(
@@ -243,7 +245,7 @@ export function guarded(
     if (!token || !(yield* Effect.promise(Installation.verified))) return
     return { token, additional: saved.providerID === "cohere-north" && (yield* integrations.northIntegrations) }
   })
-  const guarded: typeof globalThis.fetch = Object.assign(
+  const guarded: GuardedFetch = Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
       const file = saved.providerID === "cohere-north" && northFile(saved.baseURL, request)
@@ -320,9 +322,9 @@ export function guarded(
       if (response.ok) return response
       // Provider errors can echo credentials and become persisted session diagnostics.
       const headersOut = new Headers()
-      const northChat = saved.providerID === "cohere-north" && !file
+      const north = saved.providerID === "cohere-north"
       const names = ["content-type", "retry-after", "retry-after-ms", "x-should-retry"]
-      if (northChat) names.push("x-request-id", "x-north-error-code")
+      if (north) names.push("x-request-id", "x-north-error-code")
       for (const name of names) {
         const value = response.headers.get(name)
         if (value && !value.includes(token)) headersOut.set(name, value)
@@ -331,7 +333,7 @@ export function guarded(
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
       // A 403 can mean that the cloud account or API key may not use this model, and only the provider's message says so.
       const key = saved.method === "key" && saved.providerID !== "cohere-north"
-      if (status === 401 || (status === 403 && !saved.account && !key && !northChat)) {
+      if (!north && (status === 401 || (status === 403 && !saved.account && !key))) {
         await response.body?.cancel().catch(() => undefined)
         return Response.json(
           { error: { message: Installation.credentialRecovery(saved) } },
@@ -343,5 +345,11 @@ export function guarded(
     },
     { preconnect: send.preconnect },
   )
+  // The model still holds its original key after renewal. A successful HTTP response can carry a North error.
+  if (saved.providerID === "cohere-north")
+    guarded.redactNorth = (message) => {
+      for (const auth of issued) message = message.replaceAll(auth.slice("Bearer ".length), "[redacted]")
+      return message
+    }
   return guarded
 }

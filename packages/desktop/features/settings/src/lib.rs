@@ -688,6 +688,7 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
         p.shortcuts.capture = pages::shortcuts::Capture::Idle;
         p.models_reveal = pages::models::Reveal::Idle;
         p.console_expanded = false;
+        p.north_tools.close();
     }
     pages::go_usage::close(host);
     pages::project::qa_dialog::close(host);

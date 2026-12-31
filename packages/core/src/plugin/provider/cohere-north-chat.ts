@@ -8,14 +8,18 @@ import {
   Message,
   Provider,
   StreamEvent,
+  type ToolDefinition,
 } from "@opencode/ai/effect"
-import { Effect, Option, Schedule, Schema, Stream } from "effect"
+import { Automation } from "@opencode/schema/automation"
+import { isRecord } from "@opencode/util/record"
+import { Effect, Option, Schema, Stream, Struct } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import { NorthTools } from "../../diligence/north-tools.js"
 import { NorthFiles } from "../../diligence/north-files.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
 import { ModelRetry } from "../../model-retry.js"
-import { send } from "./cohere-north-auth.js"
+import { decodeReport, explanation, Report, redactor } from "./cohere-north-auth.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
 const TokenCounts = Schema.Struct({
@@ -66,59 +70,6 @@ const Content = Schema.Union([
     ]),
   ),
 ])
-const Report = Schema.Struct({
-  error_code: Schema.String,
-  message: Schema.optional(Schema.Unknown),
-  request_id: Schema.optional(Schema.Unknown),
-  details: Schema.optional(Schema.Unknown),
-  context: Schema.optional(Schema.Unknown),
-})
-const decodeReport = Schema.decodeUnknownOption(Report)
-const decodeFields = Schema.decodeUnknownOption(
-  Schema.Struct({
-    field: optionalText,
-    field_errors: Schema.optional(Schema.Array(Schema.Struct({ field: optionalText }))),
-  }),
-)
-
-// Even structured errors can quote a prompt or document. Only pass through tightly bounded
-// parameter diagnostics. For other failures use North's code and our own explanation.
-function guidance(code: string, text: string) {
-  if (/^max_tokens must be (?:<=?|less than(?: or equal to)?|at most) \d{1,9}\.?$/i.test(text)) return text
-  if (/^Invalid parameter ["'][a-z_][a-z0-9_.\[\]]{0,95}["']\.?$/i.test(text)) return text
-  const reason = (code + " " + text).replaceAll("_", " ")
-  if (/quota/i.test(reason)) return "Your quota is exhausted. Check your North plan or contact your administrator."
-  if (
-    /context (?:length|window|limit|overflow)|(?:conversation|prompt|input) (?:is )?too long|too many tokens/i.test(
-      reason,
-    )
-  )
-    return "This conversation is too long. Start a new chat."
-  if (/model.*(?:not allowed|denied|forbidden)|(?:may not use|no access to) this model/i.test(reason))
-    return "Your account cannot use this model. Choose another model."
-  if (/auth(?:entication)? required|sign in|token expired/i.test(reason))
-    return "Sign in again to the affected service."
-}
-
-function explanation(report: typeof Report.Type | undefined, headers: Readonly<Record<string, string>>, token: string) {
-  const safe = (value: unknown, pattern: RegExp) =>
-    typeof value === "string" && pattern.test(value) && !value.includes(token) ? value : undefined
-  const code = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
-  const requestID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/
-  const bodyCode = safe(report?.error_code, code)
-  const name = bodyCode ?? safe(headers["x-north-error-code"], code)
-  const request = safe(report?.request_id, requestID) ?? safe(headers["x-request-id"], requestID)
-  const fields = Option.getOrUndefined(decodeFields(report?.details ?? report?.context))
-  const field = bodyCode && safe(fields?.field ?? fields?.field_errors?.[0]?.field, /^[a-zA-Z_][a-zA-Z0-9_.]{0,95}$/)
-  const text = safe(report?.message, /^.{1,240}$/)
-  const message = name && guidance(name, bodyCode && text ? text : "")
-  return [
-    name && (message ? ` ${name}: ${message}` : ` ${name}.`),
-    field && ` Field: ${field}.`,
-    request && ` Request ID: ${request}.`,
-  ].join("")
-}
-
 export const Reply = Schema.Struct({
   // North creates a hidden conversation for every request. Its ID is part of a valid reply and is never kept.
   conversation_id: id,
@@ -141,6 +92,7 @@ export const Hosted = Schema.Struct({
   name: id,
   options: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
 })
+const credentialOption = /^(authorization|cookie|password|x?apikey|(access|refresh|id)?token|(client)?secret)$/i
 const decodeHosted = Schema.decodeUnknownOption(Schema.Array(Hosted))
 export type NorthOptions = {
   northTools: readonly (typeof Hosted.Type)[]
@@ -207,7 +159,9 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
         if (!call || !Schema.is(Call)(call)) continue
         sent.add(part.id)
         messages.push(
-          { role: "assistant", tool_calls: [call] },
+          // Approval was checked on receipt. Saved calls retain only state, not the ID and message North
+          // requires for each elicitation. Leave the optional exchange out of the new conversation.
+          { role: "assistant", tool_calls: [Struct.omit(call, ["elicitations"])] },
           { role: "tool", tool_call_id: part.id, content: part.result.value },
         )
       }
@@ -240,6 +194,34 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
   return { messages, sent, reads }
 })
 
+// Desktop only runs prompt automations. The two target objects are closed on the wire, so their
+// forbidden fields can be omitted. The registered executor still validates the original union.
+const target = Schema.Union([
+  Automation.Target.members[0].mapFields(Struct.omit(["subagent", "model"])),
+  Automation.Target.members[1].mapFields(Struct.omit(["session"])),
+]).annotate({ description: "Defaults to the creating session. A subagent starts a new child session on each run." })
+const action = Schema.toJsonSchemaDocument(
+  Automation.PromptActionInput.mapFields(Struct.assign({ to: Schema.optionalKey(target) })),
+  { onExcessProperty: "error", referencePolicy: () => undefined },
+).schema
+
+function parameters(tool: ToolDefinition) {
+  const input = tool.inputSchema
+  if (!Installation.desktop || (tool.name !== "automation_create" && tool.name !== "automation_update")) return input
+  if (!isRecord(input.properties)) return input
+  const update = tool.name === "automation_update"
+  return {
+    ...input,
+    properties: {
+      ...input.properties,
+      action,
+      state: { description: update ? "Replace saved JSON state. Pass null to reset." : "Initial JSON state." },
+      // A prompt cannot have a timeout, but an update may clear a previous one.
+      timeout: update ? { type: "boolean", enum: [false], description: "Clear the previous timeout." } : undefined,
+    },
+  }
+}
+
 const chat = Effect.fn("North.chat")(function* (
   request: LLMRequest,
   context: Api.Context,
@@ -248,27 +230,48 @@ const chat = Effect.fn("North.chat")(function* (
   const baseURL = Installation.northEndpoint(request.model.api.baseURL)
   const token = context.apiKey
   if (!baseURL || !token) return yield* invalid("Restore the North connection before sending.")
+  const redact = redactor(token, request.http?.fetch)
   const choice = request.toolChoice
-  const local = new Set<string>()
-  const tools: object[] = []
+  // Local functions precede all hosted tools. Preserve their submitted order for indexed field errors.
+  const names = new Set<string>()
+  const functions = []
   for (const tool of request.tools) {
     if (tool.type !== "tool" || tool.native || choice?.type === "none") continue
     if (choice?.type === "tool" && choice.name !== tool.name) continue
-    if (local.has(tool.name)) return yield* invalid("Ambiguous North tool name.")
-    local.add(tool.name)
-    tools.push({
-      type: "function",
-      function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+    if (names.has(tool.name)) return yield* invalid("Ambiguous North tool name.")
+    names.add(tool.name)
+    functions.push({
+      type: "function" as const,
+      function: { name: tool.name, description: tool.description, parameters: parameters(tool) },
     })
   }
-  const hosted =
+  // Resolve collisions before applying exclusions. Hiding a local tool must never enable a hosted one.
+  const candidates =
     choice?.type === "none" || choice?.type === "tool"
       ? []
-      : Option.getOrElse(decodeHosted(request.native?.northTools), () => []).filter((tool) => !local.has(tool.name))
-  tools.push(...hosted.map((tool) => ({ type: "north_tool", north_tool: tool })))
+      : Option.getOrElse(decodeHosted(request.native?.northTools), () => [])
+          .filter((tool) => !names.has(tool.name))
+          .map((tool) => ({ type: "north_tool" as const, north_tool: tool }))
+  const key = Installation.desktop && NorthTools.preference()
+  const state = key ? NorthTools.diagnostics(key) : undefined
+  const disabled = state?.disabled
+  const selected = functions.filter((tool) => !disabled?.local && !disabled?.functions.includes(tool.function.name))
+  const local = new Set(selected.map((tool) => tool.function.name))
+  const hosted = candidates.filter(({ north_tool }) => {
+    if (!disabled) return true
+    if (disabled.hosted || disabled.north.includes(north_tool.name)) return false
+    return NorthTools.permitted(north_tool.name, request.native?.northAdditional === true, local.has("webfetch"))
+  })
+  const tools = [...selected, ...hosted]
+  // Only the outbound definitions change. The registered tool and its execution schema stay untouched.
+  const wire = tools.map((tool) =>
+    !file && tool.type === "function" ? (state?.edits.get(tool.function.name) ?? tool) : tool,
+  )
   const required = choice?.type === "tool" || choice?.type === "required"
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
-  const missing = ["my_drive", "python_interpreter"].filter((name) => !hosted.some((tool) => tool.name === name))
+  const missing = ["my_drive", "python_interpreter"].filter(
+    (name) => !hosted.some((tool) => tool.north_tool.name === name),
+  )
   const notice =
     choice?.type === "none" ||
     choice?.type === "tool" ||
@@ -284,7 +287,7 @@ const chat = Effect.fn("North.chat")(function* (
             .join(" ")
   const input = yield* history(request, file?.media, notice && notice + " Explain any material gaps.")
   const selection = file || choice?.type === "none" ? undefined : yield* NorthFiles.Current
-  const documents = selection && (yield* NorthFiles.prepare(baseURL, token, selection))
+  const documents = selection && (yield* NorthFiles.prepare(baseURL, token, selection, redact))
   if (selection && documents) {
     for (const [call, path] of selection.reads) {
       const entry = input.reads.get(call)
@@ -297,7 +300,9 @@ const chat = Effect.fn("North.chat")(function* (
         // The random upload name cannot identify the source. Keep the local citation labels and a short sample.
         const source = `[My Files ID ${documents.attached.get(path)}. Cite the local file and location. Verify coverage.]`
         const sample =
-          missing.includes("my_drive") || entry.content.length <= 4096
+          missing.includes("my_drive") ||
+          (NorthFiles.tabular(path) && missing.includes("python_interpreter")) ||
+          entry.content.length <= 4096
             ? entry.content
             : entry.content.slice(0, 4096) + "\n[Local excerpt shortened. Use My Files or read a specific range.]"
         entry.content = source + "\n" + sample
@@ -312,7 +317,7 @@ const chat = Effect.fn("North.chat")(function* (
     messages: input.messages,
     // Omission inherits all tools from the default agent, including on a file request.
     file_ids: file ? [file.id] : documents?.ids.length ? documents.ids : undefined,
-    tools,
+    tools: wire,
     tool_choice: required ? "REQUIRED" : undefined,
     temperature: request.temperature,
     p: request.topP,
@@ -327,6 +332,33 @@ const chat = Effect.fn("North.chat")(function* (
     : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
   const ended = (message: string) => failed(message + next)
   const lost = ended("North's answer didn't arrive.")
+  // Record the attempted wire order even when North rejects the request. A title or summary has no candidates.
+  if (!file && state && (functions.length || candidates.length)) {
+    state.tools = [...functions, ...candidates].map((tool) => {
+      const group = tool.type === "function" ? "local" : "hosted"
+      const name = tool.type === "function" ? tool.function.name : tool.north_tool.name
+      const sent = tools.indexOf(tool)
+      // Hosted options can carry literal credentials. Local parameter names only describe the input schema.
+      const format = (item: object) =>
+        JSON.stringify(
+          item,
+          (key, value: unknown) => {
+            if (typeof value !== "string") return value
+            if (group === "hosted" && credentialOption.test(key.replace(/[-_]/g, ""))) return "[redacted]"
+            return redact(value)
+          },
+          2,
+        )
+      const submitted = wire[sent] ?? tool
+      return {
+        group,
+        name: redact(name),
+        definition: format(submitted),
+        ...(submitted !== tool && { original: format(tool) }),
+        ...(sent >= 0 && { sent }),
+      }
+    })
+  }
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
     HttpClientRequest.bearerToken(token),
     HttpClientRequest.bodyJsonUnsafe(body),
@@ -336,8 +368,6 @@ const chat = Effect.fn("North.chat")(function* (
       const response = error.response
       const status = response?.status
       const cause = error.reason.cause
-      // A gateway can lose the upstream reply after North has accepted the request.
-      if (status === 502 || status === 504) return lost
       // The connection was refused before the question was sent.
       if (cause instanceof AIError && ModelRetry.isCertificateFailure(cause.reason)) return cause
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
@@ -346,7 +376,11 @@ const chat = Effect.fn("North.chat")(function* (
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const data = Option.getOrUndefined(decodeJson(cause.reason.body))
       const failure = Option.getOrUndefined(decodeFailure(data))
-      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, token)
+      const detail = explanation(Option.getOrUndefined(decodeReport(data)), response.headers, redact, {
+        functions: [...local],
+      })
+      // A gateway can lose the upstream reply after North has accepted the request.
+      if ((status === 502 || status === 504) && !detail) return lost
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
       const http = new HttpContext({ status, url: error.request.url, headers: { "x-should-retry": String(retry) } })
       const seconds = failure?.details?.retry_after_seconds
@@ -360,7 +394,7 @@ const chat = Effect.fn("North.chat")(function* (
         status === 422 && !detail
           ? "North couldn't process this request (HTTP 422). Check the selected model and request format."
           : `North Chat failed (HTTP ${status}).${detail}${status >= 500 && !retry ? next : ""}`
-      if (status === 404)
+      if (status === 404 && !detail)
         return new AIError({
           reason: new AIError.InvalidRequest({
             http,
@@ -371,7 +405,9 @@ const chat = Effect.fn("North.chat")(function* (
         return new AIError({
           reason: new AIError.Authentication({
             http,
-            message: message + (status === 401 ? " Restore the approved account." : " Access denied."),
+            message: detail
+              ? message
+              : message + (status === 401 ? " Restore the approved account." : " Access denied."),
           }),
         })
       if (status === 429) return new AIError({ reason: new AIError.RateLimit({ http, message, retryAfterMs }) })
@@ -388,10 +424,11 @@ const chat = Effect.fn("North.chat")(function* (
     Effect.mapError(() => ended("Invalid North Chat response.")),
   )
   const raw = reply.finish_reason
-  if (reply.error || reply.messages.some((m) => m.error))
-    return yield* ended(
-      `North Chat reported an error (HTTP 200).${explanation(reply.error ?? undefined, response.headers, token)}`,
-    )
+  const errors = reply.messages.flatMap((message) => (message.error ? [message.error] : []))
+  if (reply.error || errors.length) {
+    const detail = explanation(reply.error ?? undefined, response.headers, redact, { functions: [...local], errors })
+    return yield* ended(`North Chat reported an error (HTTP 200).${detail}`)
+  }
   if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw))
     return yield* ended(
       `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,
@@ -535,46 +572,33 @@ const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
   const inline = media.inline()
   if (!baseURL || !context.apiKey || !inline) return yield* invalid("Restore the North connection before sending.")
   const access = yield* NorthFiles.ScanAccess
-  const call = Effect.fnUntraced(function* (request: HttpClientRequest.HttpClientRequest, operation: string) {
-    if (!(yield* access)) return yield* invalid(Diligence.removed)
-    return yield* send(baseURL, HttpClientRequest.bearerToken(request, context.apiKey!), {
-      operation,
-      schema: NorthFiles.Uploaded,
-      invalid: `Invalid North ${operation} reply.`,
-    }).pipe(Effect.mapError((error) => failed(error.message)))
-  })
-  const form = new FormData()
-  // North refuses a second file of the same name, and names outside the Latin alphabet.
-  form.append(
-    "file",
-    new Blob([Buffer.from(inline.base64, "base64")], { type: inline.mediaType }),
-    `opendiligence-${crypto.randomUUID()}.pdf`,
-  )
-  const path = (file: typeof NorthFiles.Uploaded.Type) => `${baseURL}/v1/files/${encodeURIComponent(file.id)}`
+  const token = context.apiKey
+  const redact = redactor(token, request.http?.fetch)
+  const files = NorthFiles.client(baseURL, token, redact)
+  const allowed = access.pipe(Effect.filterOrFail(Boolean, () => new Error(Diligence.removed)))
+  const pdf = new Blob([Buffer.from(inline.base64, "base64")], { type: inline.mediaType })
   // Stopping the chat also stops an upload that is under way.
   const uploaded = yield* Effect.acquireRelease(
-    call(HttpClientRequest.post(`${baseURL}/v1/files`).pipe(HttpClientRequest.bodyFormData(form)), "file upload"),
+    allowed.pipe(
+      Effect.andThen(files.upload(pdf, ".pdf")),
+      Effect.mapError((error) => failed(error.message)),
+    ),
     (file) =>
-      send(baseURL, HttpClientRequest.delete(path(file)).pipe(HttpClientRequest.bearerToken(context.apiKey!)), {
-        operation: "file removal",
-        schema: Schema.Unknown,
-        invalid: "",
-      }).pipe(
+      files.remove(file.id).pipe(
         Effect.timeout("5 seconds"),
-        Effect.ignore({ log: "Warn", message: `The upload ${file.id} could not be deleted from North's My Files.` }),
+        Effect.ignore({
+          log: "Warn",
+          message: `Could not confirm removal of upload ${redact(file.id)} from North's My Files.`,
+        }),
       ),
     { interruptible: true },
   )
-  const settled = (file: typeof NorthFiles.Uploaded.Type) => file.status === "processed" || file.status === "error"
-  const file = settled(uploaded)
-    ? uploaded
-    : yield* call(HttpClientRequest.get(path(uploaded)), "file check").pipe(
-        Effect.repeat({ schedule: Schedule.spaced("1 second"), until: settled }),
-        // A file that is only "uploaded" is documented as available too.
-        Effect.timeoutOrElse({ duration: "2 minutes", orElse: () => Effect.succeed(uploaded) }),
-      )
+  // North also makes an "uploaded" PDF available for direct use if processing takes longer.
+  const file = yield* NorthFiles.ready(allowed.pipe(Effect.andThen(files.check(uploaded.id))), uploaded).pipe(
+    Effect.mapError((error) => failed(error.message)),
+  )
   if (file.status === "error")
-    return yield* failed(`North could not process the file: ${file.status_details || "no reason given"}`)
+    return yield* failed(`North could not process the file: ${redact(file.status_details || "no reason given")}`)
   if (!(yield* access)) return yield* invalid(Diligence.removed)
   return yield* chat(request, context, { id: file.id, media })
 }, Effect.scoped)

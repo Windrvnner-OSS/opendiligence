@@ -28,6 +28,7 @@ import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
+import { NorthTools } from "@opencode/core/diligence/north-tools"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelChoices } from "@opencode/core/diligence/model-choices"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
@@ -60,7 +61,8 @@ const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
 const helperTools = ["calculator", "deal_changes", "financial_model", "glob", "grep", "read", "skill"]
-const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
+const stateful =
+  crashing || ["north-tools", "north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
   ? { arrived: Promise.withResolvers<void>(), response: Promise.withResolvers<void>() }
@@ -76,6 +78,7 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "north",
       "north-manual",
       "north-split",
+      "north-tools",
       "north-sessions",
       "north-restored",
       "north-crash",
@@ -152,7 +155,7 @@ const anthropicReply = (text: string) =>
   ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const split = scenario.startsWith("north-renewal-split")
-const portal = "https://portal.example/tenant"
+const portal = split ? "https://portal.example/company/start" : "https://portal.example/tenant"
 const base = "https://north.example" + (split ? "/gateway" : scenario === "north-split" ? "" : "/deployment/api")
 const gateway = "https://company.example/tenant/v1"
 const copilot = "https://company.example/tenant/copilot"
@@ -334,10 +337,15 @@ const it = testEffect(
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
             return new Response(null, { status: 401 })
           if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
+            if (req.headers.get("authorization") === "Bearer refreshed-key")
+              return Response.json(
+                { error_code: "FILE_REJECTED", message: "Rejected refreshed-key" },
+                { status: 403, headers: { "x-request-id": "file-request" } },
+              )
             const file = req.method === "POST" && (await req.clone().formData()).get("file")
             uploads.push(file instanceof Blob ? (await file.text()).slice(0, 5) : req.method)
             const id = file instanceof Blob ? "file-" + files.push(file) : req.url.split("/").at(-1)
-            return Response.json({ id, status: "processed" })
+            return Response.json(req.method === "DELETE" ? { id, deleted: true } : { id, status: "processed" })
           }
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
@@ -444,6 +452,19 @@ const it = testEffect(
             })
           if (req.url === base + "/v2/models" && scenario === "north-manual" && northList !== "listed")
             return northList === "refused" ? new Response(null, { status: 403 }) : Response.json(null)
+          if (req.url === base + "/v1/chat" && req.headers.get("authorization") === "Bearer refreshed-key")
+            return Response.json(
+              {
+                conversation_id: "hidden",
+                messages: [{ role: "assistant", error: "Rejected refreshed-key" }],
+                error: {
+                  error_code: "INVALID_FUNCTION_TOOL",
+                  message: "Bad request for Bearer refreshed-key",
+                  context: { field_errors: [{ field: "tools[0]", message: "Invalid refreshed-key" }] },
+                },
+              },
+              { headers: { "x-request-id": "req-refreshed-key" } },
+            )
           if (req.url === base + "/v1/chat" && echo)
             return Response.json({
               conversation_id: "hidden",
@@ -481,8 +502,7 @@ const it = testEffect(
           if (req.url === base + "/v1/chat")
             return Response.json({
               conversation_id: "hidden",
-              messages: [{ role: "assistant", content: "done" }],
-              finish_reason: "COMPLETE",
+              messages: [{ content: "done" }],
             })
           if (req.headers.has("echo-error"))
             return Response.json({ error: { message: "Incorrect API key provided: fixture-key" } }, { status: 401 })
@@ -520,7 +540,7 @@ it.live("sidecar connection: " + scenario, () =>
       const projects = yield* Project.Service
       const bus = yield* Bus.Service
       const atlas = yield* projects.resolve(location.directory)
-      if (scenario === "north-sessions" || crashing) {
+      if (scenario === "north-sessions" || scenario === "north-tools" || crashing) {
         yield* connect("cohere-north", "fixture-key", { baseURL: base })
         if (crashing)
           yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
@@ -724,10 +744,169 @@ it.live("sidecar connection: " + scenario, () =>
         expect(window(turns[1]).at(-1)).toEqual(user("Queued before exit"))
         expect(reads(id)).toEqual({})
       }
+      if (scenario === "north-tools") {
+        // Settings uses the same ordered definitions as Chat, including on a rejected first message.
+        const rpc = yield* Rpc.Service
+        const installation = Installation.current()!.id
+        const configure = (input: Omit<typeof NorthTools.Settings.Type, "installation">, id = installation) =>
+          rpc
+            .call("opendiligence.north", "tools", { installation: id, ...input })
+            .pipe(Effect.map(Schema.decodeUnknownSync(NorthTools.Snapshot)))
+        const tools = (disabled?: typeof NorthTools.Disabled.Type) => configure(disabled ? { disabled } : {})
+        const reset = { local: false, hosted: false, functions: [], north: [] }
+        expect((yield* configure({ disabled: reset }, "other").pipe(Effect.result))._tag).toBe("Failure")
+        expect(yield* tools()).toEqual({ disabled: reset, captured: false, modified: 0, tools: [] })
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: [], folders: [], experimental: { web: true } },
+        })
+        yield* rpc.call("opendiligence.north", "integrations", { installation, enabled: true })
+        const diagnostics = yield* sessions.create({ location, model, title: "Tools" })
+        yield* tools({ ...reset, functions: ["automation_create"], north: ["my_drive"] })
+        const rejected = (yield* reject(diagnostics.id, "Tool invalid")).made[0]
+        const snapshot = yield* tools()
+        expect(snapshot.captured).toBeTrue()
+        expect(JSON.stringify(snapshot)).not.toMatch(/Tool invalid|private document|fixture-key/)
+        expect(snapshot.tools.filter((tool) => tool.sent === undefined).map((tool) => tool.name)).toEqual([
+          "automation_create",
+          "my_drive",
+        ])
+        expect(
+          snapshot.tools.filter((tool) => tool.sent !== undefined).map((tool) => JSON.parse(tool.definition)),
+        ).toEqual(rejected.tools)
+        expect(snapshot.tools.find((tool) => tool.sent === 0)).toMatchObject({
+          group: "local",
+          name: "automation_delete",
+        })
+        expect(JSON.stringify(yield* sessions.messages({ sessionID: diagnostics.id }))).toContain(
+          "Function: automation_delete.",
+        )
+        const title = yield* SessionTitle.Service
+        yield* title.generate(diagnostics.id)
+        expect(turns.at(-1)?.tools).toEqual([])
+        expect(yield* tools()).toEqual(snapshot)
+        yield* tools(reset)
+        const both = (yield* ask(diagnostics.id, "Reset")).turn.tools
+        expect(both).toContainEqual(web)
+        expect(snapshot.tools.map((tool) => JSON.parse(tool.definition))).toEqual(both)
+        // Edit only the wire copy. The last submission and the next definition are distinct until another chat.
+        const name = "read"
+        const at = both.findIndex((tool) => tool.function?.name === name)
+        const original = snapshot.tools[at].definition
+        const edited = {
+          type: "function",
+          function: { name, description: "Try a smaller schema", parameters: { properties: {} } },
+        }
+        const definition = JSON.stringify(edited, null, 2)
+        const pending = yield* configure({ edit: { name, definition } })
+        expect(pending.modified).toBe(1)
+        expect(pending.tools[at]).toMatchObject({ definition: original, override: definition })
+        for (const edit of [
+          { name, definition: "{" },
+          { name, definition: JSON.stringify({ type: "function", function: { name: "skill" } }) },
+          { name, definition: JSON.stringify({ ...edited, extra: "not allowed" }) },
+          { name, definition: JSON.stringify({ type: "function", function: { name, parameters: [] } }) },
+          { name: "my_drive", definition: JSON.stringify({ type: "function", function: { name: "my_drive" } }) },
+        ])
+          expect(yield* configure({ edit }).pipe(Effect.flip)).toMatchObject({ type: "invalid" })
+        expect((yield* ask(diagnostics.id, "Edited")).turn.tools).toEqual(both.with(at, edited))
+        const restored = yield* configure({ edit: { name } })
+        expect(restored.modified).toBe(0)
+        expect(restored.tools[at]).toMatchObject({ definition, original })
+        expect(restored.tools[at].override).toBeUndefined()
+        expect((yield* ask(diagnostics.id, "Restored")).turn.tools).toEqual(both)
+        yield* tools({ ...reset, local: true })
+        yield* configure({
+          edit: { name, definition: JSON.stringify({ type: "function", function: { name, parameters: null } }) },
+        })
+        expect((yield* ask(diagnostics.id, "Hosted only")).turn.tools).toEqual([...defaults, prices])
+        expect(yield* configure({ reset: true })).toMatchObject({ disabled: reset, modified: 0 })
+        yield* tools({ ...reset, hosted: true })
+        expect((yield* ask(diagnostics.id, "Local only")).turn.tools).toEqual(both.filter((tool) => tool.function))
+        yield* tools({ ...reset, local: true, hosted: true })
+        expect((yield* ask(diagnostics.id, "Neither")).turn.tools).toEqual([])
+        const off = yield* tools()
+        expect(off.tools).toHaveLength(both.length)
+        expect(off.tools.every((tool) => tool.sent === undefined)).toBeTrue()
+
+        // The page reader observes hosted exclusions but keeps the primary Chat snapshot intact.
+        const resolved = yield* resolver.resolveModel(choices[0])
+        const options = { limit: 2, headers: { Authorization: "private-value" }, label: "fixture-key" }
+        const drive = { type: "north_tool", north_tool: { name: "my_drive", options } }
+        const input = {
+          model: resolved.model,
+          http: { fetch: resolved.fetch },
+          native: { northTools: [drive.north_tool] },
+        }
+        const media = Media.bytes(pdfOf(1), "application/pdf")
+        yield* ai
+          .generate({
+            ...input,
+            messages: [
+              Message.user([
+                { type: "text", text: "Scan" },
+                { type: "media", media },
+              ]),
+            ],
+          })
+          .pipe(Effect.provide(AI.layer))
+        expect(turns.at(-1)?.tools).toEqual([])
+        expect(yield* tools()).toEqual(off)
+        yield* tools(reset)
+        yield* ai.generate({ ...input, prompt: "Credentials" }).pipe(Effect.provide(AI.layer))
+        expect(turns.at(-1)?.tools).toEqual([drive])
+        const [hosted] = (yield* tools()).tools
+        expect(JSON.parse(hosted.definition)).toMatchObject({
+          north_tool: { options: { limit: 2, headers: { Authorization: "[redacted]" }, label: "[redacted]" } },
+        })
+        expect(violations).toEqual([])
+        return
+      }
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
-        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(withoutFiles)
+        const initial = (yield* ask(empty.id, "Empty opening")).turn
+        expect(names(initial)).toEqual(withoutFiles)
+        expect(parameters(initial, "automation_list").properties).toEqual({})
+        const create = parameters(initial, "automation_create")
+        const update = parameters(initial, "automation_update")
+        expect(create.required?.toSorted()).toEqual(["action", "name", "trigger"])
+        expect(update.required).toEqual(["id"])
+        expect(create.properties).not.toHaveProperty("timeout")
+        expect(update.properties.timeout).toMatchObject({ enum: [false] })
+        expect(update.properties.expires).toMatchObject({ anyOf: [{ type: "string" }, { enum: [false] }] })
+        for (const params of [create, update]) {
+          expect(params.properties.action).toMatchObject({
+            type: "object",
+            required: ["type", "prompt"],
+            properties: {
+              type: { enum: ["prompt"] },
+              prompt: { type: "string", minLength: 1 },
+              to: {
+                anyOf: [
+                  { required: ["session"], properties: { session: { pattern: "^ses" } }, additionalProperties: false },
+                  {
+                    required: ["subagent"],
+                    properties: { subagent: { type: "string" }, model: { type: "string" } },
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          })
+          expect(JSON.stringify(params.properties.action)).not.toContain('"not":{}')
+          expect(params.properties.trigger).toMatchObject({
+            anyOf: ["at", "every", "cron", "event"].map((type) => ({ properties: { type: { enum: [type] } } })),
+          })
+          expect(params.properties).toHaveProperty("expires")
+          expect(params.properties).toHaveProperty("state")
+          expect(JSON.stringify(params)).not.toMatch(/\bcode\b|\bshell\b/i)
+        }
+        expect(parameters(initial, "subagent").required?.toSorted()).toEqual(["agent", "description", "prompt"])
+        expect(parameters(initial, "question").properties.questions).toMatchObject({
+          type: "array",
+          items: { type: "object", properties: { options: { type: "array" } } },
+        })
         const check = yield* sessions.create({ location, model, title: "Arithmetic" })
         const beforeArithmetic = turns.length
         yield* ask(check.id, "Delegate arithmetic")
@@ -738,6 +917,10 @@ it.live("sidecar connection: " + scenario, () =>
           .slice(beforeArithmetic)
           .find((turn) => turn.messages.at(-1)?.tool_call_id === "private")
         expect(names(calculation!)).toEqual(["calculator", "read", "skill"])
+        expect(parameters(calculation!, "calculator")).toMatchObject({
+          properties: { code: { type: "string" }, source: expect.any(Object) },
+          required: ["code"],
+        })
         expect(window(calculation!).slice(-2)).toEqual([
           { role: "tool", id: "inline", content: "9" },
           { role: "tool", id: "private", content: expect.stringContaining("Choose inputs in Project Settings") },
@@ -751,7 +934,15 @@ it.live("sidecar connection: " + scenario, () =>
         expect(opening.made).toHaveLength(1)
         expect(opening.turn.model).toBe("chat")
         expect(opening.turn.messages[0].role).toBe("system")
-        expect(names(opening.turn)).toContain("read")
+        expect(parameters(opening.turn, "read")).toMatchObject({
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        })
+        expect(parameters(opening.turn, "financial_model")).toMatchObject({
+          properties: { source: { type: "string" } },
+          required: ["source"],
+        })
+        expect(names(opening.turn)).toContain("qa_select")
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
 
         // The settings worker changes consent without a new login or a discovery refresh.
@@ -768,11 +959,26 @@ it.live("sidecar connection: " + scenario, () =>
         expect(plain(opening.turn.messages[0].content)).toContain("Additional North integrations are off")
         yield* setExtras(true)
         expect(yield* settings).toMatchObject({ northIntegrations: true })
+        const log = { file: "log.xlsx", sheet: "Requests", create: false }
+        yield* Effect.promise(() =>
+          Bun.write(path.join(location.directory, log.file), Bun.file(path.join(import.meta.dir, log.file))),
+        )
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", log.file], folders: [] } })
+        const database = yield* Database.Service
+        const scope = yield* Diligence.current(database.db, atlas.id, atlas.canonical)
+        yield* Diligence.saveLog(kv, scope, log)
         const market = yield* sessions.create({ location, model, title: "Market" })
         const quote = yield* ask(market.id, "Use prices")
         expect(quote.made).toHaveLength(1)
         expect(quote.turn.tools).toContainEqual(prices)
         expect(names(quote.turn)).toContain("read")
+        expect(names(quote.turn).filter((name) => name.startsWith("qa_"))).toEqual([
+          "qa_inspect",
+          "qa_propose",
+          "qa_write",
+        ])
+        expect(parameters(quote.turn, "qa_propose").required).toContain("inspection")
+        expect(parameters(quote.turn, "qa_write").required).toEqual(["proposal"])
         expect(quote.turn.tools).not.toContainEqual(web)
         yield* setExtras(false)
         expect(yield* settings).toMatchObject({ northIntegrations: false })
@@ -1105,6 +1311,8 @@ it.live("sidecar connection: " + scenario, () =>
         const title = yield* SessionTitle.Service
         for (const [text, steer, requestsMade] of [
           ["Auth rejected", true, 2],
+          ["Token invalid", true, 2],
+          ["Tool invalid", true, 2],
           ["Forbidden", true, 2],
           ["Read pair then forbidden", false, 2],
           ["Switch rejected", true, 2],
@@ -1144,10 +1352,17 @@ it.live("sidecar connection: " + scenario, () =>
             expect(background).toHaveLength(2)
             for (const turn of background) expect(turn.tools).toEqual([])
           }
+          if (text === "Token invalid") {
+            const transcript = JSON.stringify(yield* sessions.messages({ sessionID: id }))
+            expect(transcript).toContain("HTTP 401")
+            expect(transcript).toContain("TOKEN_EXPIRED: The session expired")
+            expect(transcript).not.toContain("rotated-token")
+          }
+          if (text === "Tool invalid") yield* kv.set("tool-error", id)
           if (text === "Forbidden") {
             const transcript = JSON.stringify(yield* sessions.messages({ sessionID: id }))
             expect(transcript).toContain("MODEL_NOT_ALLOWED")
-            expect(transcript).toContain("Choose another model")
+            expect(transcript).toContain("Your group may not use this model")
             expect(transcript).toContain("Request ID: denied-123")
             expect(transcript).not.toContain("private document")
           }
@@ -1195,6 +1410,13 @@ it.live("sidecar connection: " + scenario, () =>
       }
       if (scenario === "north-restored") {
         // This process has a new recorder. Only OpenCode's own history can answer.
+        const failed = Session.ID.make(String(yield* kv.get("tool-error")))
+        const transcript = JSON.stringify(yield* sessions.messages({ sessionID: failed }))
+        expect(transcript).toContain("HTTP 400")
+        expect(transcript).toContain("INVALID_FUNCTION_TOOL: Missing parameter type")
+        expect(transcript).toContain("tools[0].function.parameters: Expected an object (object_type)")
+        expect(transcript).toContain("Request ID: tool-123")
+        expect(transcript).not.toMatch(/rotated-token|private document/)
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const restoredReviewer = Session.ID.make(String(yield* kv.get("reviewer")))
         const restoredParent = Session.ID.make(String(yield* kv.get("parent")))
@@ -1532,6 +1754,13 @@ it.live("sidecar connection: " + scenario, () =>
         // Updated instructions travel as a user message after the initial system prompt.
         expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
         expect(Array.isArray(body.tools)).toBe(true)
+        for (const tool of body.tools) {
+          if (tool.type !== "function") continue
+          const definition = decodeFunction(tool.function)
+          for (const key of definition.parameters.required ?? []) {
+            expect(Object.hasOwn(definition.parameters.properties, key), definition.name).toBe(true)
+          }
+        }
         const extras = ["Use prices", "Both enabled"].includes(plain(body.messages.at(-1)?.content)) ? [prices] : []
         const online = extras.length && names(body).includes("webfetch") ? [web] : []
         expect(body.tools.filter((t) => t.type !== "function")).toEqual(
@@ -2475,7 +2704,7 @@ it.live("sidecar connection: " + scenario, () =>
       const [reader] = yield* models.available()
       const scanned = yield* resolver.resolveModel(reader)
       const media = Media.bytes(pdfOf(1), "application/pdf")
-      const copying = yield* ai
+      const scan = ai
         .generate({
           model: scanned.model,
           http: { fetch: scanned.fetch },
@@ -2486,11 +2715,32 @@ it.live("sidecar connection: " + scenario, () =>
             ]),
           ],
         })
-        .pipe(Effect.provide(AI.layer), Effect.forkChild({ startImmediately: true }))
+        .pipe(Effect.provide(AI.layer))
+      const copying = yield* scan.pipe(Effect.forkChild({ startImmediately: true }))
       yield* asked
       yield* browser("scan")
       expect(Message.text((yield* Fiber.join(copying)).message)).toBe("done")
       expect(uploads).toEqual(["%PDF-", "DELETE"])
+
+      // A renewed HTTP 200 can contain an error that echoes the token used for the resend.
+      expire("refreshed-key")
+      const rejected = yield* ask.pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* asked
+      yield* browser("refreshed-key")
+      const error = yield* Fiber.join(rejected)
+      expect(chats().slice(-2)).toEqual(["scan", "refreshed-key"])
+      expect(JSON.stringify(error)).not.toContain("refreshed-key")
+      expect(error.message).toContain("Bad request for Bearer [redacted]")
+      expect(error.message).toContain("tools[0]: Invalid [redacted]")
+      expect(error.message).toContain("Request ID: req-[redacted]")
+      expect(error.message).toContain("Rejected [redacted]")
+      expect(error).toHaveProperty("isRetryable", false)
+
+      // A file rejection through an older transport also retains the request ID and redacts the current key.
+      const denied = yield* scan.pipe(Effect.flip)
+      expect(denied.message).toContain("North file upload failed (HTTP 403). FILE_REJECTED: Rejected [redacted]")
+      expect(denied.message).toContain("Request ID: file-request")
+      expect(JSON.stringify(denied)).not.toContain("refreshed-key")
 
       // A message prepared with the old token is sent with the new one.
       const [choice] = yield* models.available()
@@ -2693,6 +2943,11 @@ it.live("sidecar connection: " + scenario, () =>
     if (scenario === "north-split") {
       const north = Integration.ID.make("cohere-north")
       const login = { authentication: "password", email: "user@example.test" }
+      expect(Installation.northBase(portal + "/login/", base, "browser")).toEqual({
+        baseURL: base,
+        northPortal: portal + "/login",
+      })
+      expect(Installation.northBase(portal + "/login/", undefined, "browser")).toEqual({ baseURL: portal + "/api" })
       expect(Installation.northBase(portal + "/login/", base + "/api/")).toEqual({
         baseURL: base + "/api",
         northPortal: portal,
@@ -3056,6 +3311,22 @@ const withoutFiles = [
   "subagent",
 ]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
+// North /v1/chat accepts a name, optional description and optional parameter map.
+// These built-ins supply all three and describe object inputs, including tools with no arguments.
+const decodeFunction = Schema.decodeUnknownSync(
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    description: Schema.NonEmptyString,
+    parameters: Schema.Struct({
+      type: Schema.Literal("object"),
+      properties: Schema.Record(Schema.String, Schema.Json),
+      required: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  }),
+)
+const parameters = (turn: NorthRequest, name: string) =>
+  decodeFunction(turn.tools.find((tool) => tool.function?.name === name)?.function).parameters
+
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>
   typeof content === "string" ? content : (content ?? []).map((part) => part.text ?? "").join("")
@@ -3118,9 +3389,31 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
       { status: text === "Lost body" ? 200 : 401 },
     )
+  if (text === "Token invalid")
+    return Response.json(
+      { error_code: "TOKEN_EXPIRED", message: "The session expired for rotated-token" },
+      { status: 401 },
+    )
+  if (text === "Tool invalid")
+    return Response.json(
+      {
+        error_code: "INVALID_FUNCTION_TOOL",
+        message: "Missing parameter type",
+        request_id: "tool-123",
+        details: {
+          field_errors: [{ field: "tools[0].function.parameters", message: "Expected an object", code: "object_type" }],
+          input: "private document",
+        },
+      },
+      { status: 400 },
+    )
   if (text === "Forbidden")
     return Response.json(
-      { error_code: "MODEL_NOT_ALLOWED", message: "private document" },
+      {
+        error_code: "MODEL_NOT_ALLOWED",
+        message: "Your group may not use this model",
+        details: { input: "private document" },
+      },
       { status: 403, headers: { "x-request-id": "denied-123" } },
     )
   if (text === "Read pair then forbidden results") return new Response(null, { status: 403 })

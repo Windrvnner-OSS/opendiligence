@@ -252,7 +252,12 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         let (label, placeholder, description) = if conn::sel(c).is_some_and(conn::Sel::north_password) {
             ("Password", "Enter your North password", format!("Your email and password will be sent to {url}"))
         } else {
-            let hint = format!("Copy the value under “Retrieve your token” at {instance}/developer\nYour API token will be sent to {url}");
+            let hint = if url.strip_suffix("/api") == Some(instance) {
+                format!("Copy the value under “Retrieve your token” at {instance}/developer")
+            } else {
+                "Copy your API token from North’s developer page.".to_owned()
+            };
+            let hint = format!("{hint}\nYour API token will be sent to {url}");
             ("API token", "Paste your North API token", hint)
         };
         let error = match c {
