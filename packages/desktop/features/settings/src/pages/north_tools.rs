@@ -2,8 +2,9 @@
 //! Snapshots describe the previous request. Switches affect subsequent requests.
 use opencode_kit::integration::{NorthAction, NorthGroup, NorthTool, NorthTools};
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::scroller::scroller;
 use opencode_ui::widgets::button;
-use rune::{El, TextEdit, Tx, col, row, text};
+use rune::{El, TextEdit, Tx, col, row, rule, text};
 use rune_kit::ButtonVariant;
 
 use super::{BODY, NAME, providers};
@@ -45,7 +46,7 @@ impl Detail {
     }
 }
 
-fn next_definition(tool: &NorthTool) -> &str {
+fn current_definition(tool: &NorthTool) -> &str {
     tool.edited.as_deref().or(tool.original.as_deref()).unwrap_or(&tool.definition)
 }
 
@@ -134,7 +135,7 @@ impl State {
             (Phase::Open(panel), Event::Edit) => {
                 let index = panel.detail.index()?;
                 let tool = panel.snapshot.tools.get(index).filter(|t| t.group == NorthGroup::Local)?;
-                let field = Box::new(TextEdit::new(next_definition(tool)));
+                let field = Box::new(TextEdit::new(current_definition(tool)));
                 panel.detail = Detail::Edit { index, field, error: None };
                 return None;
             }
@@ -209,24 +210,17 @@ pub(super) fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .on_press(|s: &mut H, tx: &mut Tx| dispatch(s, Event::Reset, tx))
         .build(&kit(p))
         .key("north-tools-reset");
-    let mut body = col().w_full().padding(16.0).gap(10.0)
-        .child(text("North tool diagnostics").font(NAME).color(p.text))
-        .child(text("Limit tools or edit local definitions for the next request across projects. Reset or restart the server to clear all edits and exclusions. Permissions and tool execution stay the same.").font(BODY).color(p.muted).wrap())
+    let mut body = col().w_full().padding(16.0).gap(12.0)
+        .child(col().w_full().gap(4.0)
+            .child(text("North tool diagnostics").font(NAME).color(p.text))
+            .child(text("Changes apply across projects for this North account until you reset them or restart the server.")
+                .font(BODY).color(p.muted).wrap()))
         .child(row().w_full().gap(8.0).flex_wrap().child(inspect).child(reset));
     if let Phase::Failed(error) = phase {
         return body.child(text(error.clone()).role("alert").font(BODY).color(p.danger).wrap());
     }
     let Some(panel) = panel else { return body };
     let snapshot = &panel.snapshot;
-    let hint = if snapshot.captured {
-        "Showing the last request with available tools, even if it failed. Refresh after each chat. A switch affects all definitions with the same name in its group."
-    } else {
-        "Send a message in a North chat, then refresh to see individual tool definitions, even if the request failed."
-    };
-    body = body.child(text(hint).font(BODY).color(p.muted).wrap());
-    if snapshot.modified > 0 {
-        body = body.child(text(format!("Local definitions edited for future requests: {}", snapshot.modified)).font(NAME).color(p.text).wrap());
-    }
     let disabled = &snapshot.disabled;
     for (group, label, off) in [
         (NorthGroup::Local, "Local tools", disabled.local),
@@ -235,14 +229,22 @@ pub(super) fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         let toggle = crate::switch(p, &format!("north-group-{group:?}"), !off).label(label)
             .disabled(!editing)
             .on_press(move |s: &mut H, tx: &mut Tx| dispatch(s, Event::Group(group), tx));
-        body = body.child(row().w_full().center_y().gap(8.0).pt(8.0)
+        body = body.child(row().w_full().center_y().gap(12.0).min_h(28.0)
             .child(text(label).font(NAME).color(p.text).grow(1.0).shrink().wrap())
             .child(toggle));
     }
-    body = body.child(text("North web tools also require local webfetch.").font(BODY).color(p.muted).wrap());
-    if snapshot.captured && snapshot.tools.is_empty() {
-        return body.child(text("No tools were available for this request.").font(BODY).color(p.muted).wrap());
+    if snapshot.modified > 0 {
+        body = body.child(text(format!("Edited definitions: {}", snapshot.modified)).font(BODY).color(p.muted));
     }
+    if snapshot.tools.is_empty() {
+        let message = if snapshot.captured {
+            "No tools were available for the last request."
+        } else {
+            "Send a message in a North chat, then refresh to see its tools."
+        };
+        return body.child(text(message).font(BODY).color(p.muted).wrap());
+    }
+    body = body.child(rule(0.5, p.border)).child(text("Last request").font(NAME).color(p.text));
     for (index, tool) in snapshot.tools.iter().enumerate() {
         let (group, off, names) = match tool.group {
             NorthGroup::Local => ("Local", disabled.local, &disabled.functions),
@@ -265,10 +267,10 @@ pub(super) fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
             .on_press(move |s: &mut H, tx: &mut Tx| dispatch(s, Event::Inspect(index), tx))
             .build(&kit(p))
             .key(format!("north-json-{index}"));
-        let title = col().grow(1.0).shrink().min_w(0.0)
+        let title = col().grow(1.0).shrink().min_w(0.0).gap(4.0)
             .child(text(tool.name.clone()).font(NAME).color(p.text).wrap())
             .child(text(status).font(BODY).color(p.muted).wrap());
-        body = body.child(row().w_full().center_y().gap(8.0).child(title).child(show).child(toggle));
+        body = body.child(row().w_full().center_y().gap(12.0).child(title).child(show).child(toggle));
         if expanded {
             let definition = tool.definition.clone();
             let key = format!("north-copy-{index}");
@@ -278,46 +280,60 @@ pub(super) fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                     s.mark_copied(&key, tx);
                 })
                 .build(&kit(p));
-            let mut actions = row().w_full().gap(8.0).flex_wrap().child(copy);
-            if tool.group == NorthGroup::Local && !matches!(panel.detail, Detail::Edit { .. }) {
-                actions = actions.child(button("Edit JSON", ButtonVariant::Neutral)
+            if let Detail::Edit { field, error, .. } = &panel.detail {
+                body = body.child(editor::<H>(p, index, field, error.as_deref(), pending, s.can_write()));
+            } else if tool.group == NorthGroup::Local {
+                let edit = button("Edit JSON", ButtonVariant::Neutral)
                     .disabled(!editing)
                     .on_press(|s: &mut H, tx: &mut Tx| dispatch(s, Event::Edit, tx))
-                    .build(&kit(p)).key("north-edit"));
+                    .build(&kit(p)).key("north-edit");
+                let mut actions = row().w_full().gap(8.0).flex_wrap().child(edit);
                 if tool.edited.is_some() {
                     actions = actions.child(button("Reset definition", ButtonVariant::Neutral)
                         .disabled(!editing)
                         .on_press(|s: &mut H, tx: &mut Tx| dispatch(s, Event::Restore, tx))
                         .build(&kit(p)).key("north-restore"));
                 }
+                body = body.child(actions);
+                let current = current_definition(tool);
+                if current != tool.definition {
+                    let label = if tool.edited.is_some() { "Saved definition" } else { "Default definition" };
+                    body = body.child(text(label).font(NAME).color(p.text))
+                        .child(json_preview::<H>(p, format!("north-current-{index}"), current));
+                }
             }
-            body = body.child(actions);
-            if let Detail::Edit { field, error, .. } = &panel.detail {
-                body = body.child(editor::<H>(p, field, error.as_deref(), pending, s.can_write()));
-            } else if tool.edited.is_some() || tool.original.is_some() {
-                let label = if tool.edited.is_some() { "Next request · Edited" } else { "Next request · Default" };
-                body = body.child(text(label).font(NAME).color(p.text))
-                    .child(text(next_definition(tool).to_owned()).font(BODY.mono()).color(p.text).wrap());
-            }
-            let label = if tool.sent.is_some() { "Last request · Sent" } else { "Last request · Not sent" };
-            body = body.child(text(label).font(NAME).color(p.text))
-                .child(text(tool.definition.clone()).font(BODY.mono()).color(p.text).wrap());
+            let label = if tool.sent.is_some() { "Last request" } else { "Not sent" };
+            body = body.child(row().w_full().center_y().gap(8.0).flex_wrap()
+                .child(text(label).font(NAME).color(p.text).grow(1.0))
+                .child(copy))
+                .child(json_preview::<H>(p, format!("north-last-{index}"), &tool.definition));
         }
     }
     body
 }
 
+const JSON_HEIGHT: f32 = 14.0 * 20.0;
 
-fn editor<H: SettingsHost + 'static>(p: &Pal, field: &TextEdit, error: Option<&str>, pending: bool, writable: bool) -> El {
+fn json_preview<H: SettingsHost + 'static>(p: &Pal, key: String, definition: &str) -> El {
+    let content = text(definition.to_owned()).w_full().font(BODY.mono()).color(p.text).wrap();
+    scroller(key).build::<H>(p, col().w_full().max_h(JSON_HEIGHT), content)
+}
+
+fn editor<H: SettingsHost + 'static>(p: &Pal, index: usize, field: &TextEdit, error: Option<&str>, pending: bool, writable: bool) -> El {
     let input = opencode_ui::style::field(field, BODY.mono())
         .key("north-tool-definition")
-        .w_full().h(240.0)
+        .w_full().min_h(JSON_HEIGHT)
+        .spellcheck(false)
+        .line_home_end(true)
         .color(p.text)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
-        .label_static("Local tool JSON for the next request")
+        .label_static("Local tool JSON")
         .disabled(pending || !writable)
         .on_edit_opt(|s: &mut H| s.settings_pages_mut().north_tools.field_mut());
+    let scroll = scroller(format!("north-editor-{index}")).stable_gutter()
+        .build::<H>(p, col().w_full().h(JSON_HEIGHT), input);
+    let border = if error.is_some() { p.danger } else if field.focused { p.v2.border_focus } else { p.border_muted };
     let apply = button("Apply", ButtonVariant::Submit)
         .disabled(pending || !writable)
         .on_press(|s: &mut H, tx: &mut Tx| dispatch(s, Event::Apply, tx))
@@ -327,8 +343,7 @@ fn editor<H: SettingsHost + 'static>(p: &Pal, field: &TextEdit, error: Option<&s
         .on_press(|s: &mut H, tx: &mut Tx| dispatch(s, Event::Cancel, tx))
         .build(&kit(p)).key("north-cancel");
     col().w_full().gap(8.0)
-        .child(text("Next request · Edit only description and parameters. Keep the function name and type unchanged.").font(BODY).color(p.muted).wrap())
-        .child(col().w_full().padding(8.0).radius(6.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border_muted)).child(input))
+        .child(col().w_full().padding(8.0).radius(6.0).fill(p.bg_base).box_shadow(Pal::ring_in(border)).child(scroll))
         .children(error.map(|message| text(message.to_owned()).role("alert").font(BODY).color(p.danger).wrap()))
         .child(row().gap(8.0).child(apply).child(cancel))
 }
