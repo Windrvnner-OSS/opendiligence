@@ -1,10 +1,10 @@
-OpenDiligence 0.1.3 searches **every file of a large deal**, reads **Word contracts** with their clause numbers and tracked changes, and matches **replies in a returned Q&A log** itself.
+OpenDiligence {version} adds North sign-in and tool compatibility improvements, a manual update check in Settings and price estimates for models with missing rates.
 
 OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them. If you turn on web access, websites also see the addresses of the pages and pictures that load.
 
 **Check Excel figures you took from version 0.1.2 or earlier.** Those versions recalculated Excel files themselves, and could show an error or a wrong number where Excel had saved the right one. One cause is an `INDEX` formula with an empty row, such as `INDEX(A1:C1,,2)`. This version shows the results that Excel saved. It calculates a workbook itself only if a formula has no saved result or the file asks to be calculated when it opens, as files from some other programs do. The same goes for a Q&A log with formulas that this app has saved, until you save it again in Excel. The AI is then told that the figures are not Excel's. The preview doesn't show this.
 
-## What's new
+## Changes introduced in 0.1.3
 
 - **Recalculate a model.** Ask what happens when inputs of an Excel model change. The app recalculates the model in memory with the model's own formulas, after comparing its results with the ones Excel saved. Your file isn't changed. This is new and has not been tried in a chat with a live AI provider yet.
 - **Automations.** Ask in a deal chat for something to run later or on a schedule, such as a list of changed files every morning. See, run, pause or delete it on the Automations page. It runs while the app is open or in the background, and a run missed while the app was closed happens once, late, at the next start. It can draft Q&A log changes, and a save needs the same approval as in any chat. It can't run scripts, or start from an event yet. This has not been tried with a live AI provider yet.
@@ -79,6 +79,7 @@ bun install --frozen-lockfile
 
 ```sh
 export RUSTUP_TOOLCHAIN=1.99.1
+export OD_PACKAGE_VERSION="{version}"
 export GITHUB_SHA="$(git rev-parse HEAD)"
 export OD_TARGET=macos-arm64
 export OD_OUTPUT="$PWD/dist"
@@ -90,6 +91,7 @@ python3 script/owner-test/build.py
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "1.99.1"
+$env:OD_PACKAGE_VERSION = "{version}"
 $env:GITHUB_SHA = git rev-parse HEAD
 $env:OD_TARGET = "windows-x64"
 $env:OD_OUTPUT = Join-Path $PWD.Path "dist"
@@ -102,6 +104,7 @@ python script/owner-test/build.py
 ```sh
 bash script/owner-test/linux.sh setup
 export RUSTUP_TOOLCHAIN=1.99.1
+export OD_PACKAGE_VERSION="{version}"
 export GITHUB_SHA="$(git rev-parse HEAD)"
 export OD_TARGET=linux-x64
 export OD_OUTPUT="$PWD/dist"
@@ -122,7 +125,7 @@ Open `dist` in the checkout to find the Mac ZIP, Windows installer or Debian pac
 
 For a rotated key, use **Settings → Providers → Replace API key**. If you signed out, select **Sign in again** and enter a valid key for the same provider and endpoint. Retry requests that failed while the key was invalid. Your work stays on the device.
 
-## Beta limits
+## Known limitations
 
 Your chosen provider receives prompts and relevant content and may charge for usage. Check calculations, citations, partial reads and proposed edits before relying on them. You control communications with the counterparty.
 
