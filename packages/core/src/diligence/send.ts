@@ -191,7 +191,7 @@ function signed(headers: Headers, token: string, region?: string) {
   return region ? auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes(`/${region}/`) : /^Bearer \S/.test(auth)
 }
 
-export type GuardedFetch = typeof globalThis.fetch & { redactNorth?: (message: string) => string }
+export type GuardedFetch = typeof globalThis.fetch & { redactNorth?: (message: string, replacement?: string) => string }
 
 // Both session preparation and direct generation pass Resolved.fetch to the HTTP executor.
 // Re-read authorization here: a prepared background request can outlive its login or entitlement.
@@ -341,14 +341,18 @@ export function guarded(
         )
       }
       const message = await response.text().catch(() => "")
-      return new Response(message.replaceAll(token, "[redacted]"), { status, headers: headersOut })
+      const text =
+        !file && guarded.redactNorth
+          ? guarded.redactNorth(message, "[REDACTED]")
+          : message.replaceAll(token, "[redacted]")
+      return new Response(text, { status, headers: headersOut })
     },
     { preconnect: send.preconnect },
   )
   // The model still holds its original key after renewal. A successful HTTP response can carry a North error.
   if (saved.providerID === "cohere-north")
-    guarded.redactNorth = (message) => {
-      for (const auth of issued) message = message.replaceAll(auth.slice("Bearer ".length), "[redacted]")
+    guarded.redactNorth = (message, replacement = "[redacted]") => {
+      for (const auth of issued) message = message.replaceAll(auth.slice("Bearer ".length), replacement)
       return message
     }
   return guarded
