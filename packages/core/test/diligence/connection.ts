@@ -22,6 +22,7 @@ import { AI, ai, Media, Message, ToolDefinition } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
+import { isRecord } from "@opencode/util/record"
 import { App } from "@opencode/core/app"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
@@ -877,6 +878,8 @@ it.live("sidecar connection: " + scenario, () =>
         yield* kv.set("empty", empty.id)
         const initial = (yield* ask(empty.id, "Empty opening")).turn
         expect(names(initial)).toEqual(withoutFiles)
+        expect(initial.tools.slice(withoutFiles.length)).toEqual(defaults)
+        checkTypes(initial)
         expect(parameters(initial, "automation_list").properties).toEqual({})
         const create = parameters(initial, "automation_create")
         const update = parameters(initial, "automation_update")
@@ -884,7 +887,10 @@ it.live("sidecar connection: " + scenario, () =>
         expect(update.required).toEqual(["id"])
         expect(create.properties).not.toHaveProperty("timeout")
         expect(update.properties.timeout).toMatchObject({ enum: [false] })
-        expect(update.properties.expires).toMatchObject({ anyOf: [{ type: "string" }, { enum: [false] }] })
+        expect(update.properties.expires).toMatchObject({
+          type: ["string", "boolean"],
+          anyOf: [{ type: "string" }, { type: "boolean", enum: [false] }],
+        })
         for (const params of [create, update]) {
           expect(params.properties.action).toMatchObject({
             type: "object",
@@ -893,6 +899,7 @@ it.live("sidecar connection: " + scenario, () =>
               type: { enum: ["prompt"] },
               prompt: { type: "string", minLength: 1 },
               to: {
+                type: "object",
                 anyOf: [
                   { required: ["session"], properties: { session: { pattern: "^ses" } }, additionalProperties: false },
                   {
@@ -906,10 +913,13 @@ it.live("sidecar connection: " + scenario, () =>
           })
           expect(JSON.stringify(params.properties.action)).not.toContain('"not":{}')
           expect(params.properties.trigger).toMatchObject({
+            type: "object",
             anyOf: ["at", "every", "cron", "event"].map((type) => ({ properties: { type: { enum: [type] } } })),
           })
           expect(params.properties).toHaveProperty("expires")
-          expect(params.properties).toHaveProperty("state")
+          expect(params.properties.state).toMatchObject({
+            type: ["object", "array", "string", "number", "boolean", "null"],
+          })
           expect(JSON.stringify(params)).not.toMatch(/\bcode\b|\bshell\b/i)
         }
         expect(parameters(initial, "subagent").required?.toSorted()).toEqual(["agent", "description", "prompt"])
@@ -928,7 +938,10 @@ it.live("sidecar connection: " + scenario, () =>
           .find((turn) => turn.messages.at(-1)?.tool_call_id === "private")
         expect(names(calculation!)).toEqual(["calculator", "read", "skill"])
         expect(parameters(calculation!, "calculator")).toMatchObject({
-          properties: { code: { type: "string" }, source: expect.any(Object) },
+          properties: {
+            code: { type: "string" },
+            source: { type: ["string", "null"], anyOf: [{ type: "string", minLength: 1 }, { type: "null" }] },
+          },
           required: ["code"],
         })
         expect(window(calculation!).slice(-2)).toEqual([
@@ -948,11 +961,20 @@ it.live("sidecar connection: " + scenario, () =>
           properties: { path: { type: "string" } },
           required: ["path"],
         })
+        checkTypes(opening.turn)
+        const cell = { properties: { value: { type: ["number", "string", "boolean"] } } }
         expect(parameters(opening.turn, "financial_model")).toMatchObject({
-          properties: { source: { type: "string" } },
+          properties: {
+            source: { type: "string" },
+            changes: { type: ["array", "null"], anyOf: [{ items: cell }, { type: "null" }] },
+            scenarios: { type: ["array", "null"], anyOf: [{ items: { items: cell } }, { type: "null" }] },
+          },
           required: ["source"],
         })
         expect(names(opening.turn)).toContain("qa_select")
+        expect(parameters(opening.turn, "qa_select").properties.columns).toMatchObject({
+          properties: { question: { type: ["string", "null"] } },
+        })
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
 
         // The settings worker changes consent without a new login or a discovery refresh.
@@ -987,6 +1009,12 @@ it.live("sidecar connection: " + scenario, () =>
           "qa_propose",
           "qa_write",
         ])
+        checkTypes(quote.turn)
+        expect(parameters(quote.turn, "qa_inspect").properties.candidate).toMatchObject({ type: ["string", "null"] })
+        expect(parameters(quote.turn, "qa_propose").properties.append).toMatchObject({
+          type: ["array", "null"],
+          anyOf: [{ items: { properties: { number: { type: ["integer", "string", "null"] } } } }, { type: "null" }],
+        })
         expect(parameters(quote.turn, "qa_propose").required).toContain("inspection")
         expect(parameters(quote.turn, "qa_write").required).toEqual(["proposal"])
         expect(quote.turn.tools).not.toContainEqual(web)
@@ -3351,6 +3379,21 @@ const decodeFunction = Schema.decodeUnknownSync(
 )
 const parameters = (turn: NorthRequest, name: string) =>
   decodeFunction(turn.tools.find((tool) => tool.function?.name === name)?.function).parameters
+
+function checkTypes(turn: NorthRequest) {
+  function visit(node: unknown, path: string) {
+    if (!isRecord(node)) return
+    if (isRecord(node.properties)) {
+      for (const [name, property] of Object.entries(node.properties)) {
+        expect(property, path + "." + name).toHaveProperty("type")
+        visit(property, path + "." + name)
+      }
+    }
+    if (Array.isArray(node.anyOf)) node.anyOf.forEach((branch, i) => visit(branch, path + ".anyOf." + i))
+    if (node.items) visit(node.items, path + ".items")
+  }
+  for (const name of names(turn)) visit(parameters(turn, name), name)
+}
 
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>

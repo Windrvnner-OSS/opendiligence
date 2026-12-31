@@ -217,11 +217,34 @@ function parameters(tool: ToolDefinition) {
     properties: {
       ...input.properties,
       action,
-      state: { description: update ? "Replace saved JSON state. Pass null to reset." : "Initial JSON state." },
+      state: {
+        type: ["object", "array", "string", "number", "boolean", "null"],
+        description: update ? "Replace saved JSON state. Pass null to reset." : "Initial JSON state.",
+      },
       // A prompt cannot have a timeout, but an update may clear a previous one.
       timeout: update ? { type: "boolean", enum: [false], description: "Clear the previous timeout." } : undefined,
     },
   }
+}
+
+// North requires a type on the property itself. Keep anyOf for the constraints on each alternative.
+function propertyTypes(schema: unknown): unknown {
+  if (!isRecord(schema)) return schema
+  const result = { ...schema }
+  if (isRecord(schema.properties)) {
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([key, value]) => [key, propertyTypes(value)]),
+    )
+  }
+  if (schema.items) result.items = propertyTypes(schema.items)
+  if (!Array.isArray(schema.anyOf)) return result
+  const branches = schema.anyOf.map(propertyTypes)
+  result.anyOf = branches
+  const types = [...new Set(branches.map((branch) => (isRecord(branch) ? branch.type : undefined)))]
+  if (schema.type === undefined && types.length && types.every((type) => typeof type === "string")) {
+    result.type = types.length === 1 ? types[0] : types
+  }
+  return result
 }
 
 const chat = Effect.fn("North.chat")(function* (
@@ -245,7 +268,7 @@ const chat = Effect.fn("North.chat")(function* (
     names.add(tool.name)
     functions.push({
       type: "function" as const,
-      function: { name: tool.name, description: tool.description, parameters: parameters(tool) },
+      function: { name: tool.name, description: tool.description, parameters: propertyTypes(parameters(tool)) },
     })
   }
   // Resolve collisions before applying exclusions. Hiding a local tool must never enable a hosted one.
@@ -272,9 +295,8 @@ const chat = Effect.fn("North.chat")(function* (
   )
   const required = choice?.type === "tool" || choice?.type === "required"
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
-  const missing = ["my_drive", "python_interpreter"].filter(
-    (name) => !hosted.some((tool) => tool.north_tool.name === name),
-  )
+  const hostedNames = new Set(hosted.map((tool) => tool.north_tool.name))
+  const missing = ["my_drive", "python_interpreter"].filter((name) => !hostedNames.has(name))
   const notice =
     choice?.type === "none" ||
     choice?.type === "tool" ||
@@ -333,8 +355,7 @@ const chat = Effect.fn("North.chat")(function* (
   const next = file
     ? ""
     : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
-  const ended = (message: string) => failed(message + next)
-  const lost = ended("North's answer didn't arrive.")
+  const lost = failed("North's answer didn't arrive." + next)
   const errorMessage = (status: number, text?: string) => {
     if (!text) return `HTTP ${status}`
     // The installed transport already redacts HTTP failures before the executor sees them.
@@ -423,11 +444,10 @@ const chat = Effect.fn("North.chat")(function* (
   const results = new Map<string, string>()
   for (const message of messages) {
     if (!message.tool_call_id) {
-      if (message.role === "tool") return yield* ended("Missing North tool result ID.")
+      if (message.role === "tool") return yield* rejected()
       continue
     }
-    if (message.tool_calls?.length || results.has(message.tool_call_id))
-      return yield* ended("Invalid or duplicate North tool result.")
+    if (message.tool_calls?.length || results.has(message.tool_call_id)) return yield* rejected()
     results.set(
       message.tool_call_id,
       typeof message.content === "string"
@@ -452,9 +472,10 @@ const chat = Effect.fn("North.chat")(function* (
     for (const call of message.tool_calls ?? []) {
       const id = call.tool_call_id
       const name = call.tool_id ?? call.function.name
-      // A tool that isn't the app's runs on North. The name can be new, because one entry can stand for a whole server.
-      if (!name || (!local.has(name) && !hosted.length)) return yield* ended("North requested an unauthorized tool.")
-      if (id && ids.has(id)) return yield* ended("Duplicate North tool call ID.")
+      if (!name) return yield* rejected()
+      const target = call.function.name ?? name
+      if (!hosted.length && !local.has(name) && !local.has(target)) return yield* rejected()
+      if (id && ids.has(id)) return yield* rejected()
       if (id) ids.add(id)
       const result = id ? results.get(id) : undefined
       if (id) results.delete(id)
@@ -469,7 +490,8 @@ const chat = Effect.fn("North.chat")(function* (
       else if (call.elicitations?.some((item) => item.state !== "accepted"))
         text(`[${call.display_name || name} asks for more input, which works only in North's own chat.]`)
       else if (result !== undefined || call.state === "result") {
-        if (local.has(name)) text("[North reported this call completed. No local action taken.]")
+        // One hosted server can return results under child IDs absent from the submitted list.
+        if (!hosted.length || local.has(name)) text("[North reported this call completed. No local action taken.]")
         else if (fresh && result !== undefined)
           events.push(
             StreamEvent.toolCall({
@@ -487,29 +509,30 @@ const chat = Effect.fn("North.chat")(function* (
               native: { "cohere-north": { ...call, tool_call_id: fresh, state: "result" } },
             }),
           )
-      } else if (!local.has(name)) text("[North hosted tool has no returned result.]")
-      else {
-        if (!fresh || (call.type && call.type !== "function") || (call.function.name && call.function.name !== name))
-          return yield* ended("Invalid North local tool call.")
+      } else if (local.has(target)) {
+        // North's internal ID may differ from the submitted function name, but cannot identify another sent tool.
+        if (name !== target && (local.has(name) || hostedNames.has(name))) return yield* rejected()
+        if (!fresh || (call.type && call.type !== "function")) return yield* rejected()
         if (raw === "MAX_TOKENS") continue
         pending.push(fresh)
-        events.push(StreamEvent.toolCallText({ id: fresh, name, input: call.function.arguments ?? "{}" }))
-      }
+        events.push(StreamEvent.toolCallText({ id: fresh, name: target, input: call.function.arguments ?? "{}" }))
+      } else if (!local.has(name) && (hostedNames.has(name) || hostedNames.has(target)))
+        text("[North hosted tool has no returned result.]")
+      else return yield* rejected()
     }
   }
   const answered = pending.length > 0 || events.some((event) => event.type === "text-delta")
   // North has already run these, so their results are kept even if no answer follows.
   const ran = events.some((event) => event.type === "tool-result")
   if (results.size) {
-    if ((!answered && !ran) || pending.length) return yield* ended("Unmatched North tool result.")
+    if ((!answered && !ran) || pending.length) return yield* rejected()
     text("\n[Unmatched North tool result omitted.]")
   }
   if (!answered) {
     // An undisplayable completion is still a completed reply. Say so instead of failing.
     const stopped = raw === "COMPLETE" || raw === "STOP_SEQUENCE"
     const empty = messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
-    if (!ran && (!stopped || (!omitted && !empty)))
-      return yield* ended("North returned no supported assistant answer or pending local call.")
+    if (!ran && (!stopped || (!omitted && !empty))) return yield* rejected()
     text(
       omitted
         ? `[North returned ${labels[omitted]} that OpenDiligence can't display.]`

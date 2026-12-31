@@ -294,7 +294,14 @@ it.effect(
         Response.json({
           conversation_id: "first-reply",
           finish_reason: "TOOL_CALL",
-          messages: [{ tool_calls: calls.map((c, i) => ({ ...c, id: "database-" + i })) }],
+          messages: [
+            {
+              tool_calls: [
+                { ...calls[0], id: "database-0", state: "pending", tool_id: "opaque" },
+                { ...calls[1], id: "database-1" },
+              ],
+            },
+          ],
         }),
         Response.json(answer),
       )
@@ -330,7 +337,6 @@ it.effect("fails closed on non-local calls, unusable IDs, redirects, API errors 
     for (const response of [
       Response.json({ ...answer, messages: [{ tool_calls: [{ id: "database", function: calls[0].function }] }] }),
       Response.json({ ...answer, messages: [{ tool_calls: [calls[0], calls[0]] }] }),
-      Response.json({ ...answer, messages: [{ tool_calls: [{ ...calls[0], tool_id: "unapproved" }] }] }),
       Response.json({ ...answer, messages: [{ tool_calls: [{ ...calls[0], function: { name: "remote" } }] }] }),
       Response.json({ ...answer, messages: [{ tool_call_id: "remote", content: "hosted result" }] }),
       Response.json({ ...answer, finish_reason: "ERROR_LIMIT", error: { error_code: "LIMIT", message: "synthetic" } }),
@@ -929,19 +935,57 @@ it.effect("sends the app's tools and the agent's own North tools together, and o
   }),
 )
 
+it.effect("rejects conflicting or unsent pending tools before executing any call", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    let executions = 0
+    const counted = { ...double, execute: () => Effect.sync(() => String(++executions)) }
+    const other = { ...counted, name: "other" }
+    for (const [tools, toolChoice, call] of [
+      [[counted, other], "auto", { tool_id: "other" }],
+      [[counted], "auto", { tool_id: lookup.name }],
+      [[counted], "auto", { tool_id: "double", function: { name: "unknown" } }],
+      [[counted], "auto", { tool_id: "opaque", function: { name: "Double" } }],
+      [[counted], "none", { tool_id: "opaque" }],
+      [[counted, other], { type: "tool", name: "other" }, { tool_id: "opaque" }],
+      [[], "auto", { tool_id: "opaque" }],
+    ] as const) {
+      const pending = { ...calls[1], state: "pending", ...call }
+      const tool_calls = toolChoice === "auto" && tools.length ? [calls[0], pending] : [pending]
+      const body = JSON.stringify({ ...answer, messages: [{ tool_calls, content: "Bearer synthetic" }] }, null, 2)
+      const log = recording(new Response(body))
+      const input = { model, prompt: "calculate", tools, native }
+      const request: LLMRequestInput = { ...input, toolChoice }
+      const run = toolChoice === "auto" ? ai.collect(ai.loop(input)) : ai.generate(request)
+      const error = yield* run.pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      expect(error.message).toBe(body.replace("synthetic", "[REDACTED]"))
+      expect(executions).toBe(0)
+      expect(log.sent).toHaveLength(1)
+    }
+  }),
+)
+
 it.effect("reads the entire hosted reply before dispatch and never executes a returned action", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    const messages = [{ tool_calls: [remote] }, returned, { content: "answer" }]
+    const child = { ...remote, tool_call_id: "child", tool_id: "example.prices", state: "pending" }
+    const messages = [
+      { tool_calls: [remote, child] },
+      returned,
+      { ...returned, tool_call_id: "child" },
+      { content: "answer" },
+    ]
     const log = recording(Response.json({ ...answer, messages }))
     const result = yield* ai
       .collect(ai.loop({ model, prompt: "ask", tools: [double], native }))
       .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
     expect(Message.text(result.message)).toBe("answer")
     // The chat shows which tool North used and what it returned.
-    expect(result.message.content.slice(0, 2)).toMatchObject([
+    expect(result.message.content.slice(0, 4)).toMatchObject([
       { type: "tool-call", id: "remote", name: lookup.name, providerExecuted: true },
       { type: "tool-result", id: "remote", result: { type: "text", value: "Hosted data" }, providerExecuted: true },
+      { type: "tool-call", id: "child", name: "example.prices", providerExecuted: true },
+      { type: "tool-result", id: "child", result: { type: "text", value: "Hosted data" }, providerExecuted: true },
     ])
     expect(log.sent).toHaveLength(1)
   }),
@@ -995,17 +1039,18 @@ it.effect("preserves text and calls alongside omitted content without resolving 
 it.effect("does not dispatch blocked, rejected, eliciting or already resolved calls", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    for (const detail of [
-      { state: "pending_approval" },
-      { state: "rejected" },
-      { state: "pending", elicitations: [{ elicitation_id: "e", message: "choose", state: "pending" }] },
-      { state: "result" },
+    for (const [detail, ...results] of [
+      [{ state: "pending_approval" }],
+      [{ state: "rejected" }],
+      [{ state: "pending", elicitations: [{ elicitation_id: "e", message: "choose", state: "pending" }] }],
+      [{ state: "result" }],
+      [{ state: "pending" }, { tool_call_id: "call-a", content: "8" }],
     ]) {
       const log = recording(
         Response.json({
           ...answer,
           finish_reason: "TOOL_CALL",
-          messages: [{ tool_calls: [{ ...calls[0], ...detail }] }],
+          messages: [{ tool_calls: [{ ...calls[0], tool_id: "opaque", ...detail }] }, ...results],
         }),
       )
       const result = yield* ai
@@ -1027,6 +1072,8 @@ it.effect("a North server's tool can have a name its agent does not list, and sa
     const found = yield* run([{ tool_calls: [{ ...remote, tool_id: "example.prices" }] }, returned, { content: "42" }])
     expect(Message.text(found.message)).toBe("42")
     expect(found.message.content[0]).toMatchObject({ name: "example.prices", providerExecuted: true })
+    const pending = yield* run([{ tool_calls: [{ ...remote, state: "pending" }] }])
+    expect(Message.text(pending.message)).toContain("North hosted tool has no returned result")
     const waiting = yield* run([{ tool_calls: [{ ...remote, state: "pending_approval", display_name: "Send email" }] }])
     expect(Message.text(waiting.message)).toContain("approval to use Send email. Review the request in North")
     expect(Message.text(waiting.message)).not.toContain("Always allow")
@@ -1072,11 +1119,15 @@ it.effect("mixed results in either order run only the local call, once, and a re
     for (const reverse of [false, true]) {
       // Replay the completed call and result without the optional approval exchange.
       const accepted = { ...remote, elicitations: [{ elicitation_id: "e", message: "choose", state: "accepted" }] }
-      const messages = [{ tool_calls: [accepted, { ...calls[0], state: "approved" }] }, returned]
+      const messages = [{ tool_calls: [accepted, { ...calls[0], state: "approved", tool_id: "opaque" }] }, returned]
       const log = recording(
         Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: reverse ? messages.reverse() : messages }),
         Response.json(answer),
-        Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: [calls[0]] }] }),
+        Response.json({
+          ...answer,
+          finish_reason: "TOOL_CALL",
+          messages: [{ tool_calls: [{ ...calls[0], state: "pending", tool_id: "opaque" }] }],
+        }),
         Response.json(answer),
       )
       let executions = 0
@@ -1164,10 +1215,16 @@ it.effect("rejects a selection that is not available before sending", () =>
 
 const documentOnly = [{ content: [{ type: "document", document: { data: { title: "Example" } } }] }]
 
-it.effect("rejects a duplicate result, a failed tool reply and an empty reply before any local dispatch", () =>
+it.effect("preserves rejected North replies with mixed tools before any local dispatch", () =>
   Effect.gen(function* () {
     const model = yield* language()
+    let executions = 0
+    const counted = { ...double, execute: () => Effect.sync(() => String(++executions)) }
     for (const reply of [
+      { messages: [{ tool_calls: [remote, calls[0], { function: {} }] }, returned] },
+      { messages: [{ tool_calls: [calls[0], { function: calls[1].function }] }] },
+      { messages: [{ role: "tool", content: "missing ID" }] },
+      { messages: [{ tool_calls: [calls[0]] }, returned] },
       { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
       { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
       { messages: [{ content: [{ type: "document" }] }] },
@@ -1179,10 +1236,14 @@ it.effect("rejects a duplicate result, a failed tool reply and an empty reply be
       { messages: [{ tool_calls: [calls[0], calls[0]] }], finish_reason: "TOOL_CALL" },
       { messages: [{ tool_calls: [calls[0]] }, { tool_calls: [{ ...calls[1], tool_call_id: "call-a" }] }] },
     ]) {
-      const log = recording(Response.json({ ...answer, ...reply }))
-      yield* ai
-        .collect(ai.loop({ model, prompt: "hello", tools: [double], native }))
+      const body = `  ${JSON.stringify({ ...answer, ...reply, detail: "Bearer synthetic / unrelated-token" }, null, 2)}\r\n`
+      const log = recording(new Response(body))
+      const error = yield* ai
+        .collect(ai.loop({ model, prompt: "hello", tools: [counted], native }))
         .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      expect(error.message).toBe(body.replaceAll("synthetic", "[REDACTED]"))
+      expect(error.isRetryable).toBeFalse()
+      expect(executions).toBe(0)
       expect(log.sent).toHaveLength(1)
     }
   }),
@@ -1282,10 +1343,14 @@ for (const [name, response, message] of [
   ["empty body", new Response(null), "HTTP 200"],
   ["unexpected status", new Response("not ready", { status: 202 }), "not ready"],
   ["no content", new Response(null, { status: 204 }), "HTTP 204"],
+  ["empty reply", { messages: [{ role: "assistant" }] }, undefined],
   [
-    "empty reply",
-    { messages: [{ role: "assistant" }] },
-    `North returned no supported assistant answer or pending local call. ${unsent}`,
+    "unknown tool with only local tools available",
+    {
+      finish_reason: "TOOL_CALL",
+      messages: [{ tool_calls: [calls[0], { ...remote, function: { name: "lookup" } }], content: "Bearer synthetic" }],
+    },
+    undefined,
   ],
   ["server error", new Response(null, { status: 500 }), "HTTP 500"],
   ["bad gateway", new Response(null, { status: 502 }), "HTTP 502"],
