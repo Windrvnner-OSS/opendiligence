@@ -102,7 +102,15 @@ class Files:
         self.notes = notes
         self.events = []
         self.uploads = {}
-        self.status = "processed"
+        self.expected = None
+
+    def expect(self, data, reuse=None, status="processed"):
+        require(not self.events, f"Unexpected file requests between reads: {self.events}")
+        self.expected = data
+        self.key = reuse or secrets.token_hex(12)
+        self.status = status
+        self.sequence = ["read"] + ([] if reuse else ["POST"]) + [("GET", self.key)]
+        return self.key
 
     def upload(self, content_type, data):
         self.events.append("POST")
@@ -116,42 +124,36 @@ class Files:
                 or part.get_param("name", header="content-disposition") != "file"):
             return 400, {}
         raw = part.get_payload(decode=True)
-        if raw != self.expected:
+        if raw is None or raw != self.expected or self.key in self.uploads:
             return 400, {}
-        file = {"id": secrets.token_hex(12), "filename": part.get_filename(), "bytes": len(raw),
+        file = {"id": self.key, "filename": part.get_filename(), "bytes": len(raw),
                 "created_at": int(time.time()), "status": "uploaded"}
         self.uploads[file["id"]] = (file, raw)
         return 200, file
 
     def get(self, key):
         self.events.append(("GET", key))
-        if key not in self.uploads:
+        if key not in self.uploads or key != self.key:
             return 404, {}
         file, _ = self.uploads[key]
         file["status"] = self.status
         return 200, file
 
-    def expect(self, data, reuse=None, status="processed"):
-        self.expected = data
-        self.reuse = reuse
-        self.status = status
-        self.events.clear()
-
     def check(self, body, content):
-        if not self.uploads:
+        if self.events != self.sequence or self.key not in self.uploads:
             return None
-        key = next(reversed(self.uploads)) if self.reuse is None else self.reuse
-        file, raw = self.uploads[key]
-        expected = ["read"] + (["POST"] if self.reuse is None else []) + [("GET", key)]
-        if self.events != expected or raw != self.expected or file["status"] != self.status:
+        file, raw = self.uploads[self.key]
+        if raw != self.expected or file["status"] != self.status:
             return None
         if self.status == "processed":
-            if (body.get("file_ids") != [key] or not content.startswith(f"[My Files ID {key}.")
+            if (body.get("file_ids") != [self.key] or not content.startswith(f"[My Files ID {self.key}.")
                     or "[Original unavailable:" in content):
                 return None
-        elif body.get("file_ids") or not content.startswith("[Original unavailable:"):
-            return None
-        self.events.append("attached" if self.status == "processed" else "local")
+        else:
+            reason = "still processing" if self.status == "uploaded" else "could not"
+            if body.get("file_ids") or not content.startswith(f"[Original unavailable: North {reason}"):
+                return None
+        self.events.clear()
         return raw
 
 
@@ -179,14 +181,16 @@ def conversation_reply(body, files):
         citation = f"{NOTES} line 1"
     else:
         return None
-    index = messages.index(user)
-    tool = next((item for item in messages[index + 1:]
-                 if item["role"] == "tool" and item.get("tool_call_id") == call), None)
-    if tool is None:
+    tool = messages[-1]
+    if tool["role"] == "user":
         if body.get("file_ids"):
             return None
-        files.events.append("read")
-        return tool_call(body, "read", call, {"path": source})
+        reply = tool_call(body, "read", call, {"path": source})
+        if reply:
+            files.events.append("read")
+        return reply
+    if tool["role"] != "tool" or tool.get("tool_call_id") != call:
+        return None
     content = message_text(tool)
     match = re.search(pattern, content)
     if not match or marker not in content:
@@ -239,7 +243,7 @@ def provider(token, requests, files):
             if not self.authorized():
                 return
             if self.path.startswith(PREFIX + "/v1/files/"):
-                self.respond(*files.get(self.path.rsplit("/", 1)[1]))
+                self.respond(*files.get(self.path.removeprefix(PREFIX + "/v1/files/")))
             elif self.path == PREFIX + "/v1/users/me":
                 requests.append("identity")
                 self.respond(200, {"id": "fixture-user"})
@@ -384,15 +388,14 @@ def check_chat(api, project, requests, files, original, office, process):
         require(text in replies, "Expected cited assistant reply was missing from the transcript: "
                                  f"{json.dumps(history[:3])[:3000]}")
 
-    files.expect(original)
+    workbook_id = files.expect(original)
     first = ask(WORKBOOK_PROMPT)
     workbook_reply = f"{ANSWER} [{WORKBOOK} Q&A!C2]"
     require_reply(first, workbook_reply)
-    workbook_id = next(iter(files.uploads))
     require(selection(WORKBOOK, NOTES) == initial, "Adding a source retired the active chat binding")
     notes = project / NOTES
     data = notes.read_bytes()
-    files.expect(data)
+    notes_id = files.expect(data)
     second = ask(NOTES_PROMPT)
     notes_reply = f"{files.notes} {data.decode().splitlines()[-1]} [{NOTES} line 1]"
     require_reply(second, workbook_reply)
@@ -465,7 +468,7 @@ def check_chat(api, project, requests, files, original, office, process):
             "Restore left a permission request or contacted the provider")
 
     selection(NOTES)
-    files.expect(data, reuse=next(reversed(files.uploads)))
+    files.expect(data, reuse=notes_id)
     chat = create_chat("Synthetic repeat read")
     path = "/api/session/" + chat
     require_reply(ask(NOTES_PROMPT), notes_reply)
@@ -478,8 +481,9 @@ def check_chat(api, project, requests, files, original, office, process):
     path = "/api/session/" + chat
     require_reply(ask(NOTES_PROMPT), f"{files.notes} {reference} [{NOTES} line 1]")
 
-    notes.write_bytes(changed + b"indexing failure\n")
-    files.expect(notes.read_bytes(), status="error")
+    failed = changed + b"indexing failure\n"
+    notes.write_bytes(failed)
+    files.expect(failed, status="error")
     chat = create_chat("Synthetic processing failure")
     path = "/api/session/" + chat
     require_reply(ask(NOTES_PROMPT), f"{files.notes} (local evidence only) [{NOTES} line 1]")
@@ -571,6 +575,7 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
             return request(opener, origin, authorization, path, payload, method)
 
         check_chat(api, project, requests, files, original, office, process)
+        require(not files.events, f"Unexpected file requests after the last read: {files.events}")
         require(requests.count("agent lookup") == 1, "Expected one lookup of the North agent")
         require("North defaults" in requests, "Expected My Files and Python together in a North chat")
         require("fixture.prices" not in requests, "The installed chat offered an extra North connector without opt-in")
