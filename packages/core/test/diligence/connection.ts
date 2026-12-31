@@ -822,7 +822,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* tools()).toEqual(off)
         yield* tools(reset)
         yield* ai.generate({ ...input, prompt: "Credentials" }).pipe(Effect.provide(AI.layer))
-        expect(turns.at(-1)?.tools).toContainEqual({ type: "north_tool", north_tool: { name: "my_drive", options } })
+        expect(turns.at(-1)?.tools).toEqual([{ type: "north_tool", north_tool: { name: "my_drive", options } }])
         const [hosted] = (yield* tools()).tools
         expect(JSON.parse(hosted.definition)).toMatchObject({
           north_tool: { options: { limit: 2, headers: { Authorization: "[redacted]" }, label: "[redacted]" } },
