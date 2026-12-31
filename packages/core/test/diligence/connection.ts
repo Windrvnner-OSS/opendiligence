@@ -499,8 +499,7 @@ const it = testEffect(
           if (req.url === base + "/v1/chat")
             return Response.json({
               conversation_id: "hidden",
-              messages: [{ role: "assistant", content: "done" }],
-              finish_reason: "COMPLETE",
+              messages: [{ content: "done" }],
             })
           if (req.headers.has("echo-error"))
             return Response.json({ error: { message: "Incorrect API key provided: fixture-key" } }, { status: 401 })
@@ -745,7 +744,48 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
-        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(withoutFiles)
+        const initial = (yield* ask(empty.id, "Empty opening")).turn
+        expect(names(initial)).toEqual(withoutFiles)
+        expect(parameters(initial, "automation_list").properties).toEqual({})
+        const create = parameters(initial, "automation_create")
+        const update = parameters(initial, "automation_update")
+        expect(create.required?.toSorted()).toEqual(["action", "name", "trigger"])
+        expect(update.required).toEqual(["id"])
+        expect(create.properties).not.toHaveProperty("timeout")
+        expect(update.properties.timeout).toMatchObject({ enum: [false] })
+        expect(update.properties.expires).toMatchObject({ anyOf: [{ type: "string" }, { enum: [false] }] })
+        for (const params of [create, update]) {
+          expect(params.properties.action).toMatchObject({
+            type: "object",
+            required: ["type", "prompt"],
+            properties: {
+              type: { enum: ["prompt"] },
+              prompt: { type: "string", minLength: 1 },
+              to: {
+                anyOf: [
+                  { required: ["session"], properties: { session: { pattern: "^ses" } }, additionalProperties: false },
+                  {
+                    required: ["subagent"],
+                    properties: { subagent: { type: "string" }, model: { type: "string" } },
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          })
+          expect(JSON.stringify(params.properties.action)).not.toContain('"not":{}')
+          expect(params.properties.trigger).toMatchObject({
+            anyOf: ["at", "every", "cron", "event"].map((type) => ({ properties: { type: { enum: [type] } } })),
+          })
+          expect(params.properties).toHaveProperty("expires")
+          expect(params.properties).toHaveProperty("state")
+          expect(JSON.stringify(params)).not.toMatch(/\bcode\b|\bshell\b/i)
+        }
+        expect(parameters(initial, "subagent").required?.toSorted()).toEqual(["agent", "description", "prompt"])
+        expect(parameters(initial, "question").properties.questions).toMatchObject({
+          type: "array",
+          items: { type: "object", properties: { options: { type: "array" } } },
+        })
         const check = yield* sessions.create({ location, model, title: "Arithmetic" })
         const beforeArithmetic = turns.length
         yield* ask(check.id, "Delegate arithmetic")
@@ -756,6 +796,10 @@ it.live("sidecar connection: " + scenario, () =>
           .slice(beforeArithmetic)
           .find((turn) => turn.messages.at(-1)?.tool_call_id === "private")
         expect(names(calculation!)).toEqual(["calculator", "read", "skill"])
+        expect(parameters(calculation!, "calculator")).toMatchObject({
+          properties: { code: { type: "string" }, source: expect.any(Object) },
+          required: ["code"],
+        })
         expect(window(calculation!).slice(-2)).toEqual([
           { role: "tool", id: "inline", content: "9" },
           { role: "tool", id: "private", content: expect.stringContaining("Choose inputs in Project Settings") },
@@ -769,7 +813,15 @@ it.live("sidecar connection: " + scenario, () =>
         expect(opening.made).toHaveLength(1)
         expect(opening.turn.model).toBe("chat")
         expect(opening.turn.messages[0].role).toBe("system")
-        expect(names(opening.turn)).toContain("read")
+        expect(parameters(opening.turn, "read")).toMatchObject({
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        })
+        expect(parameters(opening.turn, "financial_model")).toMatchObject({
+          properties: { source: { type: "string" } },
+          required: ["source"],
+        })
+        expect(names(opening.turn)).toContain("qa_select")
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
 
         // The settings worker changes consent without a new login or a discovery refresh.
@@ -786,11 +838,26 @@ it.live("sidecar connection: " + scenario, () =>
         expect(plain(opening.turn.messages[0].content)).toContain("Additional North integrations are off")
         yield* setExtras(true)
         expect(yield* settings).toMatchObject({ northIntegrations: true })
+        const log = { file: "log.xlsx", sheet: "Requests", create: false }
+        yield* Effect.promise(() =>
+          Bun.write(path.join(location.directory, log.file), Bun.file(path.join(import.meta.dir, log.file))),
+        )
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", log.file], folders: [] } })
+        const database = yield* Database.Service
+        const scope = yield* Diligence.current(database.db, atlas.id, atlas.canonical)
+        yield* Diligence.saveLog(kv, scope, log)
         const market = yield* sessions.create({ location, model, title: "Market" })
         const quote = yield* ask(market.id, "Use prices")
         expect(quote.made).toHaveLength(1)
         expect(quote.turn.tools).toContainEqual(prices)
         expect(names(quote.turn)).toContain("read")
+        expect(names(quote.turn).filter((name) => name.startsWith("qa_"))).toEqual([
+          "qa_inspect",
+          "qa_propose",
+          "qa_write",
+        ])
+        expect(parameters(quote.turn, "qa_propose").required).toContain("inspection")
+        expect(parameters(quote.turn, "qa_write").required).toEqual(["proposal"])
         expect(quote.turn.tools).not.toContainEqual(web)
         yield* setExtras(false)
         expect(yield* settings).toMatchObject({ northIntegrations: false })
@@ -1566,6 +1633,13 @@ it.live("sidecar connection: " + scenario, () =>
         // Updated instructions travel as a user message after the initial system prompt.
         expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
         expect(Array.isArray(body.tools)).toBe(true)
+        for (const tool of body.tools) {
+          if (tool.type !== "function") continue
+          const definition = decodeFunction(tool.function)
+          for (const key of definition.parameters.required ?? []) {
+            expect(Object.hasOwn(definition.parameters.properties, key), definition.name).toBe(true)
+          }
+        }
         const extras = ["Use prices", "Both enabled"].includes(plain(body.messages.at(-1)?.content)) ? [prices] : []
         const online = extras.length && names(body).includes("webfetch") ? [web] : []
         expect(body.tools.filter((t) => t.type !== "function")).toEqual(
@@ -3116,6 +3190,22 @@ const withoutFiles = [
   "subagent",
 ]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
+// North /v1/chat accepts a name, optional description and optional parameter map.
+// These built-ins supply all three and describe object inputs, including tools with no arguments.
+const decodeFunction = Schema.decodeUnknownSync(
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    description: Schema.NonEmptyString,
+    parameters: Schema.Struct({
+      type: Schema.Literal("object"),
+      properties: Schema.Record(Schema.String, Schema.Json),
+      required: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  }),
+)
+const parameters = (turn: NorthRequest, name: string) =>
+  decodeFunction(turn.tools.find((tool) => tool.function?.name === name)?.function).parameters
+
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>
   typeof content === "string" ? content : (content ?? []).map((part) => part.text ?? "").join("")

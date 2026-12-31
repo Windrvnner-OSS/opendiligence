@@ -189,14 +189,14 @@ export const probe = Effect.fn("North.probe")(
       invalid: "Invalid North test reply.",
     })
     const text = reply.messages
-      .filter((message) => message.role === "assistant")
+      .filter((message) => message.role !== "tool" && !message.tool_call_id)
       .flatMap(({ content }) =>
         typeof content === "string" ? [content] : (content ?? []).map((p) => (p.type === "text" ? p.text : "")),
       )
       .join("")
       .trim()
     if (
-      reply.finish_reason !== "COMPLETE" ||
+      (reply.finish_reason !== undefined && reply.finish_reason !== "COMPLETE") ||
       reply.error ||
       reply.messages.some((m) => m.error) ||
       !text ||
