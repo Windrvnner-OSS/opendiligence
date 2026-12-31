@@ -199,7 +199,8 @@ fn look(mut s: SigningIn, now: f64, place: Place, loading: bool) -> (State, Vec<
         s.token = lost(s.token, now);
     }
     s.token = match s.token {
-        Token::Unread { from, lost } if lost < READS_LOST && place == Place::North && now >= from => {
+        // The portal can set its cookie without navigating, or during a redirect to another host.
+        Token::Unread { from, lost } if lost < READS_LOST && now >= from => {
             effects.push(Effect::ReadToken);
             Token::Reading { until: now + ANSWER, lost }
         }
