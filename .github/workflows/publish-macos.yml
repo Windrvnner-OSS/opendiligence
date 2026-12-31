@@ -1,27 +1,54 @@
-name: Publish OpenDiligence for macOS
-
+name: Publish tested Apple silicon ZIP for 0.1.3 hotfix
 on:
   workflow_dispatch:
-    inputs:
-      mode:
-        description: Check without changes, publish this platform, or verify its public downloads
-        type: choice
-        options: [check, publish, verify]
-        default: check
-        required: true
-      run_id:
-        description: Manual owner test run ID on dev with passing macOS and shared checks (artifacts last 7 days)
-        type: string
-        required: true
-
 permissions:
   actions: read
   contents: write
-
 jobs:
-  release:
-    uses: ./.github/workflows/beta-assets.yml
-    with:
-      target: macos-arm64
-      mode: ${{ inputs.mode }}
-      run_id: ${{ inputs.run_id }}
+  stage:
+    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/stage-hotfix'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5b2849ed320dc6d5f18f2d1a6212a952793a615c
+          persist-credentials: false
+          sparse-checkout: script/owner-test
+      - name: Validate tested Mac ZIP and stage updated checksums
+        working-directory: script/owner-test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import release as r
+          source = "5b2849ed320dc6d5f18f2d1a6212a952793a615c"
+          run_id = "52888844975"
+          for rid, event in ((run_id, "push"), ("52888866818", "workflow_dispatch")):
+              run = r.api(f"actions/runs/{rid}")
+              assert run["event"] == event and run["head_branch"] == "dev"
+              assert run["path"] == ".github/workflows/owner-test.yml" and run["status"] == "completed"
+              assert run["head_sha"] == source and run["head_repository"]["full_name"] == r.REPO
+          r.require_jobs("52888866818", "windows-x64", source)
+          r.require_jobs("52888866818", "linux-x64", source)
+          passed = {j["name"] for j in r.pages(f"actions/runs/{run_id}/jobs", ".jobs[]")
+                    if j["head_sha"] == source and j["conclusion"] == "success"}
+          assert {"Build macos-arm64", "Verify installed macos-arm64"} <= passed
+          package = r.collect_package(run_id, source, Path("macos-arm64"), "macos-arm64")
+          digest = r.sha256(package)
+          assert digest == "007740dcb43e06f10ec7236ddb501fd22c96bebcdd128f41692af9c6bbc8e348"
+          assert r.tag_commit(r.TAG) == "4463974170237ba10d912fa5af02709ed874fccd"
+          assert r.tag_commit("v0.1.3-beta-hotfix.1") == source
+          item = r.api("releases/504735205")
+          assert item["tag_name"] == r.TAG and item["prerelease"] and not item["draft"]
+          assert {a["id"] for a in item["assets"]} == {975114743,975849733,975849732,975855135}
+          digests = r.asset_digests(item)
+          assert digests.pop("SHA256SUMS") == "c2d354cb57320f6886995642405c753120e732edc83f95407f2fd0b0e9c3b22a"
+          path = Path("SHA256SUMS.macos")
+          path.write_text(r.sums(digests))
+          assert r.sha256(path) == "c2d354cb57320f6886995642405c753120e732edc83f95407f2fd0b0e9c3b22a"
+          digests[package.name] = digest
+          path.write_text(r.sums(digests))
+          r.call("gh", "release", "upload", "--repo", r.REPO, "--", r.TAG, str(package), str(path))
+          PY
