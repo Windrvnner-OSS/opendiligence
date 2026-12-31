@@ -146,6 +146,11 @@ async function northProfile(root: string) {
   return file
 }
 
+test("North Settings can inspect and narrow the actual Chat tools, even after an error", async () => {
+  await using dir = await tmpdir()
+  await launchCore(await northProfile(dir.path), "north-tools")
+})
+
 test("North continues a chat from OpenCode history across Core process restarts", async () => {
   await using dir = await tmpdir()
   const file = await northProfile(dir.path)

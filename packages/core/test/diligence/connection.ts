@@ -28,6 +28,7 @@ import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
+import { NorthTools } from "@opencode/core/diligence/north-tools"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelChoices } from "@opencode/core/diligence/model-choices"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
@@ -60,7 +61,8 @@ const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
 const helperTools = ["calculator", "deal_changes", "financial_model", "glob", "grep", "read", "skill"]
-const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
+const stateful =
+  crashing || ["north-tools", "north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
   ? { arrived: Promise.withResolvers<void>(), response: Promise.withResolvers<void>() }
@@ -76,6 +78,7 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "north",
       "north-manual",
       "north-split",
+      "north-tools",
       "north-sessions",
       "north-restored",
       "north-crash",
@@ -537,7 +540,7 @@ it.live("sidecar connection: " + scenario, () =>
       const projects = yield* Project.Service
       const bus = yield* Bus.Service
       const atlas = yield* projects.resolve(location.directory)
-      if (scenario === "north-sessions" || crashing) {
+      if (scenario === "north-sessions" || scenario === "north-tools" || crashing) {
         yield* connect("cohere-north", "fixture-key", { baseURL: base })
         if (crashing)
           yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
@@ -740,6 +743,92 @@ it.live("sidecar connection: " + scenario, () =>
         expect(window(turns[0]).slice(-2)).toEqual([user("Unanswered"), user(resume)])
         expect(window(turns[1]).at(-1)).toEqual(user("Queued before exit"))
         expect(reads(id)).toEqual({})
+      }
+      if (scenario === "north-tools") {
+        // Settings uses the same ordered definitions as Chat, including on a rejected first message.
+        const rpc = yield* Rpc.Service
+        const installation = Installation.current()!.id
+        const tools = (disabled?: typeof NorthTools.Disabled.Type, id = installation) =>
+          rpc
+            .call("opendiligence.north", "tools", { installation: id, ...(disabled && { disabled }) })
+            .pipe(Effect.map(Schema.decodeUnknownSync(NorthTools.Snapshot)))
+        const reset = { local: false, hosted: false, functions: [], north: [] }
+        expect((yield* tools(reset, "other").pipe(Effect.result))._tag).toBe("Failure")
+        expect(yield* tools()).toEqual({ disabled: reset, captured: false, tools: [] })
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: [], folders: [], experimental: { web: true } },
+        })
+        yield* rpc.call("opendiligence.north", "integrations", { installation, enabled: true })
+        const diagnostics = yield* sessions.create({ location, model, title: "Tools" })
+        yield* tools({ ...reset, functions: ["automation_create"], north: ["my_drive"] })
+        const rejected = (yield* reject(diagnostics.id, "Tool invalid")).made[0]
+        const snapshot = yield* tools()
+        expect(snapshot.captured).toBeTrue()
+        expect(JSON.stringify(snapshot)).not.toMatch(/Tool invalid|private document|fixture-key/)
+        expect(snapshot.tools.filter((tool) => tool.sent === undefined).map((tool) => tool.name)).toEqual([
+          "automation_create",
+          "my_drive",
+        ])
+        expect(
+          snapshot.tools.filter((tool) => tool.sent !== undefined).map((tool) => JSON.parse(tool.definition)),
+        ).toEqual(rejected.tools)
+        expect(snapshot.tools.find((tool) => tool.sent === 0)).toMatchObject({
+          group: "local",
+          name: "automation_delete",
+        })
+        expect(JSON.stringify(yield* sessions.messages({ sessionID: diagnostics.id }))).toContain(
+          "Function: automation_delete.",
+        )
+        const title = yield* SessionTitle.Service
+        yield* title.generate(diagnostics.id)
+        expect(turns.at(-1)?.tools).toEqual([])
+        expect(yield* tools()).toEqual(snapshot)
+        yield* tools(reset)
+        const both = (yield* ask(diagnostics.id, "Reset")).turn.tools
+        expect(both).toContainEqual(web)
+        expect(snapshot.tools.map((tool) => JSON.parse(tool.definition))).toEqual(both)
+        yield* tools({ ...reset, local: true })
+        expect((yield* ask(diagnostics.id, "Hosted only")).turn.tools).toEqual([...defaults, prices])
+        yield* tools({ ...reset, hosted: true })
+        expect((yield* ask(diagnostics.id, "Local only")).turn.tools).toEqual(both.filter((tool) => tool.function))
+        yield* tools({ ...reset, local: true, hosted: true })
+        expect((yield* ask(diagnostics.id, "Neither")).turn.tools).toEqual([])
+        const off = yield* tools()
+        expect(off.tools).toHaveLength(both.length)
+        expect(off.tools.every((tool) => tool.sent === undefined)).toBeTrue()
+
+        // The page reader observes hosted exclusions but keeps the primary Chat snapshot intact.
+        const resolved = yield* resolver.resolveModel(choices[0])
+        const options = { limit: 2, headers: { Authorization: "private-value" }, label: "fixture-key" }
+        const input = {
+          model: resolved.model,
+          http: { fetch: resolved.fetch },
+          native: { northTools: [{ name: "my_drive", options }] },
+        }
+        const media = Media.bytes(pdfOf(1), "application/pdf")
+        yield* ai
+          .generate({
+            ...input,
+            messages: [
+              Message.user([
+                { type: "text", text: "Scan" },
+                { type: "media", media },
+              ]),
+            ],
+          })
+          .pipe(Effect.provide(AI.layer))
+        expect(turns.at(-1)?.tools).toEqual([])
+        expect(yield* tools()).toEqual(off)
+        yield* tools(reset)
+        yield* ai.generate({ ...input, prompt: "Credentials" }).pipe(Effect.provide(AI.layer))
+        expect(turns.at(-1)?.tools).toContainEqual({ type: "north_tool", north_tool: { name: "my_drive", options } })
+        const [hosted] = (yield* tools()).tools
+        expect(JSON.parse(hosted.definition)).toMatchObject({
+          north_tool: { options: { limit: 2, headers: { Authorization: "[redacted]" }, label: "[redacted]" } },
+        })
+        expect(violations).toEqual([])
+        return
       }
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
