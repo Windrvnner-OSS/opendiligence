@@ -81,15 +81,13 @@ class OwnerChecks(TestCase):
 class PlatformRelease(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.pdf = self.root / Path(release.PDF).name
-        self.pdf.write_bytes(b"%PDF-1.7")
         self.packages = {}
         for name, target in release.INSTALLERS.items():
             self.packages[target] = self.root / name
             self.packages[target].write_text(target)
 
     def prepare(self, target, run_id, item=None):
-        return release.prepare(item, SHA, run_id, self.packages[target], self.pdf, self.root)
+        return release.prepare(item, SHA, run_id, self.packages[target], self.root)
 
     def first_release(self):
         _, digests, notes = self.prepare(WINDOWS, "1")
@@ -99,7 +97,9 @@ class PlatformRelease(TestCase):
     def test_first_platform_creates_the_tag_and_checks_draft_and_public_bytes(self):
         checksums, digests, notes = self.prepare(MAC, "3")
         self.assertNotIn("Mac download will follow", notes)
-        files = (self.packages[MAC], self.pdf, checksums)
+        self.assertNotIn("Aurora-Comparison.pdf", notes)
+        self.assertEqual(set(digests), {self.packages[MAC].name, "SHA256SUMS"})
+        files = (self.packages[MAC], checksums)
         item = dict(id=42, draft=True, body=notes, assets=[])
         downloads = []
         self.enterContext(patch.object(release, "tag_commit", return_value=SHA))
@@ -142,7 +142,7 @@ class PlatformRelease(TestCase):
             self.assertIn(f"{release.sha256(package)}  {package.name}\n", checksums.read_text())
         self.assertNotIn(self.packages[MAC].name, notes)
         self.assertIn("Mac download will follow", notes)
-        self.assertEqual(len(checksums.read_text().splitlines()), 3)
+        self.assertEqual(len(checksums.read_text().splitlines()), 2)
         self.assertEqual(digests["SHA256SUMS"], release.sha256(checksums))
 
         # Simulate an interruption just after uploading the new installer.
@@ -153,7 +153,7 @@ class PlatformRelease(TestCase):
         self.enterContext(patch.object(release, "current_release", return_value=item))
         self.enterContext(patch.object(release, "verify_files"))
         command = self.enterContext(patch.object(release, "call"))
-        release.publish(item, SHA, SHA, (linux, self.pdf, checksums), digests, notes, self.root)
+        release.publish(item, SHA, SHA, (linux, checksums), digests, notes, self.root)
         upload, edit = command.call_args_list
         self.assertIn("--clobber", upload.args)
         self.assertEqual(upload.args[-1], str(checksums))
@@ -165,7 +165,7 @@ class PlatformRelease(TestCase):
         checksums, digests, notes = self.prepare(WINDOWS, "1", item)
         self.enterContext(patch.object(release, "tag_commit", return_value=SHA))
         command = self.enterContext(patch.object(release, "call"))
-        release.publish(item, SHA, SHA, (self.packages[WINDOWS], self.pdf, checksums), digests, notes, self.root)
+        release.publish(item, SHA, SHA, (self.packages[WINDOWS], checksums), digests, notes, self.root)
         command.assert_not_called()
         with self.assertRaisesRegex(ValueError, "immutable"):
             self.prepare(MAC, "2", item)
