@@ -85,6 +85,31 @@ it.effect("discovery uses the API base and JSON headers, including for an empty 
   }),
 )
 
+it.effect("model discovery retains structured diagnostics without credentials or unrelated details", () =>
+  Effect.gen(function* () {
+    const log = fixture(
+      Response.json(
+        {
+          error_code: "MODEL_DISCOVERY_FAILED",
+          message: `Rejected Bearer ${token}`,
+          details: {
+            field_errors: [{ field: "cursor", message: "Invalid page", code: "invalid" }],
+            input: "private value",
+          },
+        },
+        { status: 400, headers: { "x-request-id": "model-request" } },
+      ),
+    )
+    const error = yield* Effect.flip(log.models)
+    expect(error.message).toContain("North model discovery failed (HTTP 400).")
+    expect(error.message).toContain("MODEL_DISCOVERY_FAILED: Rejected Bearer [redacted]")
+    expect(error.message).toContain("cursor: Invalid page (invalid)")
+    expect(error.message).toContain("Request ID: model-request")
+    expect(error.message).not.toContain(token)
+    expect(error.message).not.toContain("private value")
+  }),
+)
+
 it.effect("North distinguishes bad credentials, insufficient permission and missing paths without probing", () =>
   Effect.gen(function* () {
     for (const [status, guidance] of [

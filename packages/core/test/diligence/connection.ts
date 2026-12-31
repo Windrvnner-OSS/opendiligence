@@ -334,10 +334,15 @@ const it = testEffect(
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
             return new Response(null, { status: 401 })
           if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
+            if (req.headers.get("authorization") === "Bearer refreshed-key")
+              return Response.json(
+                { error_code: "FILE_REJECTED", message: "Rejected refreshed-key" },
+                { status: 403, headers: { "x-request-id": "file-request" } },
+              )
             const file = req.method === "POST" && (await req.clone().formData()).get("file")
             uploads.push(file instanceof Blob ? (await file.text()).slice(0, 5) : req.method)
             const id = file instanceof Blob ? "file-" + files.push(file) : req.url.split("/").at(-1)
-            return Response.json({ id, status: "processed" })
+            return Response.json(req.method === "DELETE" ? { id, deleted: true } : { id, status: "processed" })
           }
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
@@ -444,6 +449,19 @@ const it = testEffect(
             })
           if (req.url === base + "/v2/models" && scenario === "north-manual" && northList !== "listed")
             return northList === "refused" ? new Response(null, { status: 403 }) : Response.json(null)
+          if (req.url === base + "/v1/chat" && req.headers.get("authorization") === "Bearer refreshed-key")
+            return Response.json(
+              {
+                conversation_id: "hidden",
+                messages: [{ role: "assistant", error: "Rejected refreshed-key" }],
+                error: {
+                  error_code: "INVALID_FUNCTION_TOOL",
+                  message: "Bad request for Bearer refreshed-key",
+                  context: { field_errors: [{ field: "tools[0]", message: "Invalid refreshed-key" }] },
+                },
+              },
+              { headers: { "x-request-id": "req-refreshed-key" } },
+            )
           if (req.url === base + "/v1/chat" && echo)
             return Response.json({
               conversation_id: "hidden",
@@ -1105,6 +1123,8 @@ it.live("sidecar connection: " + scenario, () =>
         const title = yield* SessionTitle.Service
         for (const [text, steer, requestsMade] of [
           ["Auth rejected", true, 2],
+          ["Token invalid", true, 2],
+          ["Tool invalid", true, 2],
           ["Forbidden", true, 2],
           ["Read pair then forbidden", false, 2],
           ["Switch rejected", true, 2],
@@ -1144,10 +1164,17 @@ it.live("sidecar connection: " + scenario, () =>
             expect(background).toHaveLength(2)
             for (const turn of background) expect(turn.tools).toEqual([])
           }
+          if (text === "Token invalid") {
+            const transcript = JSON.stringify(yield* sessions.messages({ sessionID: id }))
+            expect(transcript).toContain("HTTP 401")
+            expect(transcript).toContain("TOKEN_EXPIRED: The session expired")
+            expect(transcript).not.toContain("rotated-token")
+          }
+          if (text === "Tool invalid") yield* kv.set("tool-error", id)
           if (text === "Forbidden") {
             const transcript = JSON.stringify(yield* sessions.messages({ sessionID: id }))
             expect(transcript).toContain("MODEL_NOT_ALLOWED")
-            expect(transcript).toContain("Choose another model")
+            expect(transcript).toContain("Your group may not use this model")
             expect(transcript).toContain("Request ID: denied-123")
             expect(transcript).not.toContain("private document")
           }
@@ -1195,6 +1222,13 @@ it.live("sidecar connection: " + scenario, () =>
       }
       if (scenario === "north-restored") {
         // This process has a new recorder. Only OpenCode's own history can answer.
+        const failed = Session.ID.make(String(yield* kv.get("tool-error")))
+        const transcript = JSON.stringify(yield* sessions.messages({ sessionID: failed }))
+        expect(transcript).toContain("HTTP 400")
+        expect(transcript).toContain("INVALID_FUNCTION_TOOL: Missing parameter type")
+        expect(transcript).toContain("tools[0].function.parameters: Expected an object (object_type)")
+        expect(transcript).toContain("Request ID: tool-123")
+        expect(transcript).not.toMatch(/rotated-token|private document/)
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const restoredReviewer = Session.ID.make(String(yield* kv.get("reviewer")))
         const restoredParent = Session.ID.make(String(yield* kv.get("parent")))
@@ -2475,7 +2509,7 @@ it.live("sidecar connection: " + scenario, () =>
       const [reader] = yield* models.available()
       const scanned = yield* resolver.resolveModel(reader)
       const media = Media.bytes(pdfOf(1), "application/pdf")
-      const copying = yield* ai
+      const scan = ai
         .generate({
           model: scanned.model,
           http: { fetch: scanned.fetch },
@@ -2486,11 +2520,32 @@ it.live("sidecar connection: " + scenario, () =>
             ]),
           ],
         })
-        .pipe(Effect.provide(AI.layer), Effect.forkChild({ startImmediately: true }))
+        .pipe(Effect.provide(AI.layer))
+      const copying = yield* scan.pipe(Effect.forkChild({ startImmediately: true }))
       yield* asked
       yield* browser("scan")
       expect(Message.text((yield* Fiber.join(copying)).message)).toBe("done")
       expect(uploads).toEqual(["%PDF-", "DELETE"])
+
+      // A renewed HTTP 200 can contain an error that echoes the token used for the resend.
+      expire("refreshed-key")
+      const rejected = yield* ask.pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* asked
+      yield* browser("refreshed-key")
+      const error = yield* Fiber.join(rejected)
+      expect(chats().slice(-2)).toEqual(["scan", "refreshed-key"])
+      expect(JSON.stringify(error)).not.toContain("refreshed-key")
+      expect(error.message).toContain("Bad request for Bearer [redacted]")
+      expect(error.message).toContain("tools[0]: Invalid [redacted]")
+      expect(error.message).toContain("Request ID: req-[redacted]")
+      expect(error.message).toContain("Rejected [redacted]")
+      expect(error).toHaveProperty("isRetryable", false)
+
+      // A file rejection through an older transport also retains the request ID and redacts the current key.
+      const denied = yield* scan.pipe(Effect.flip)
+      expect(denied.message).toContain("North file upload failed (HTTP 403). FILE_REJECTED: Rejected [redacted]")
+      expect(denied.message).toContain("Request ID: file-request")
+      expect(JSON.stringify(denied)).not.toContain("refreshed-key")
 
       // A message prepared with the old token is sent with the new one.
       const [choice] = yield* models.available()
@@ -3123,9 +3178,31 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
       { status: text === "Lost body" ? 200 : 401 },
     )
+  if (text === "Token invalid")
+    return Response.json(
+      { error_code: "TOKEN_EXPIRED", message: "The session expired for rotated-token" },
+      { status: 401 },
+    )
+  if (text === "Tool invalid")
+    return Response.json(
+      {
+        error_code: "INVALID_FUNCTION_TOOL",
+        message: "Missing parameter type",
+        request_id: "tool-123",
+        details: {
+          field_errors: [{ field: "tools[0].function.parameters", message: "Expected an object", code: "object_type" }],
+          input: "private document",
+        },
+      },
+      { status: 400 },
+    )
   if (text === "Forbidden")
     return Response.json(
-      { error_code: "MODEL_NOT_ALLOWED", message: "private document" },
+      {
+        error_code: "MODEL_NOT_ALLOWED",
+        message: "Your group may not use this model",
+        details: { input: "private document" },
+      },
       { status: 403, headers: { "x-request-id": "denied-123" } },
     )
   if (text === "Read pair then forbidden results") return new Response(null, { status: 403 })

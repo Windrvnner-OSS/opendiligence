@@ -21,7 +21,7 @@ import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
 import { agentTools, chatTools, defaultAgent, discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, Result, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 
 test("Connect includes Cohere North", () => {
@@ -509,6 +509,25 @@ it.effect("reports missing hosted capabilities and discovery failures separately
   }),
 )
 
+it.effect("hosted tool discovery keeps the service diagnostic and removes the bearer credential", () =>
+  Effect.gen(function* () {
+    const log = recording(
+      Response.json(
+        { error_code: "TOOLS_UNAVAILABLE", message: "Unavailable for synthetic", request_id: "hosted-request" },
+        { status: 403 },
+      ),
+    )
+    const error = yield* agentTools("https://north.example/api", "synthetic", "agent").pipe(
+      Effect.provide(log.http),
+      Effect.flip,
+    )
+    expect(error.message).toContain("North tool discovery failed (HTTP 403).")
+    expect(error.message).toContain("TOOLS_UNAVAILABLE: Unavailable for [redacted]")
+    expect(error.message).toContain("Request ID: hosted-request")
+    expect(error).toHaveProperty("transient", false)
+  }),
+)
+
 for (const [failure, seconds] of [
   [500, 30],
   ["offline", 30],
@@ -553,7 +572,11 @@ it.effect("PDF requests respect the current hosted tool selection and an explici
       [false, "auto"],
       [true, "none"],
     ] as const) {
-      const log = recording(uploaded("processed"), Response.json(answer), Response.json({ deleted: true }))
+      const log = recording(
+        uploaded("processed"),
+        Response.json(answer),
+        Response.json({ id: "file-1", deleted: true }),
+      )
       const options = { northAdditional: additional, northTools: additional ? [...available, lookup] : available }
       yield* ai
         .generate({
@@ -581,7 +604,11 @@ it.effect("a PDF keeps permitted app calls and their results across requests", (
   Effect.gen(function* () {
     const model = yield* language()
     const media = Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf")
-    const round = (reply: object) => [uploaded("processed"), Response.json(reply), Response.json({ deleted: true })]
+    const round = (reply: object) => [
+      uploaded("processed"),
+      Response.json(reply),
+      Response.json({ id: "file-1", deleted: true }),
+    ]
     const log = recording(
       ...round({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: [calls[0]] }] }),
       ...round(answer),
@@ -620,7 +647,10 @@ it.effect("stopping a question about a PDF deletes the upload", () =>
       Effect.gen(function* () {
         sent.push(request.method)
         if (request.method === "GET") yield* Deferred.succeed(checking, undefined).pipe(Effect.andThen(Effect.never))
-        return HttpClientResponse.fromWeb(request, uploaded("uploaded"))
+        return HttpClientResponse.fromWeb(
+          request,
+          request.method === "DELETE" ? Response.json({ id: "file-1", deleted: true }) : uploaded("uploaded"),
+        )
       }),
     )
     const media = Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf")
@@ -630,6 +660,38 @@ it.effect("stopping a question about a PDF deletes the upload", () =>
     yield* Deferred.await(checking)
     yield* Fiber.interrupt(fiber)
     expect(sent).toEqual(["POST", "GET", "DELETE"])
+  }),
+)
+
+it.effect("a temporary PDF checks the returned ID and status before chat and deletes only its own ID", () =>
+  Effect.gen(function* () {
+    for (const check of [Response.json({ id: "other", status: "processed" }), uploaded("unexpected")]) {
+      const { log, result } = yield* askPdf(uploaded("uploaded"), check, Response.json({ id: "file-1", deleted: true }))
+      expect(Result.isFailure(result)).toBeTrue()
+      expect(log.sent.map((request) => request.method)).toEqual(["POST", "GET", "DELETE"])
+      expect(log.sent[2].url).toBe(log.sent[0].url + "/file-1")
+    }
+  }),
+)
+
+it.effect("a temporary PDF reports unconfirmed removal without losing the answer", () =>
+  Effect.gen(function* () {
+    for (const reply of [
+      { id: "file-1", deleted: false },
+      { id: "other", deleted: true },
+      { id: "file-1", deleted: true },
+    ]) {
+      const warnings: unknown[] = []
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(message)
+      })
+      const { result } = yield* askPdf(uploaded("processed"), Response.json(answer), Response.json(reply)).pipe(
+        Effect.provide(Logger.layer([logger])),
+      )
+      expect(Result.isSuccess(result)).toBeTrue()
+      expect(warnings).toHaveLength(reply.deleted && reply.id === "file-1" ? 0 : 1)
+      if (warnings.length) expect(JSON.stringify(warnings)).toContain("file-1")
+    }
   }),
 )
 
@@ -643,9 +705,25 @@ it.effect("says why North could not take a PDF and leaves no upload behind", () 
     )
     expect(refused.log.sent).toHaveLength(1)
 
+    const rejected = yield* askPdf(
+      Response.json(
+        {
+          error_code: "FILE_SIZE_LIMIT_EXCEEDED",
+          message: "File too large for synthetic",
+          request_id: "file-request",
+          details: { input: "private value" },
+        },
+        { status: 400 },
+      ),
+    )
+    expect(failure(rejected.result)).toBe(
+      "North file upload failed (HTTP 400). FILE_SIZE_LIMIT_EXCEEDED: File too large for [redacted] Request ID: file-request.",
+    )
+    expect(rejected.log.sent).toHaveLength(1)
+
     const deleted = () => Response.json({ id: "file-1", deleted: true })
-    const unread = yield* askPdf(uploaded("uploaded"), uploaded("error", "No text layer"), deleted())
-    expect(failure(unread.result)).toBe("North could not process the file: No text layer")
+    const unread = yield* askPdf(uploaded("uploaded"), uploaded("error", "No text layer for synthetic"), deleted())
+    expect(failure(unread.result)).toBe("North could not process the file: No text layer for [redacted]")
     expect(unread.log.sent.map((r) => r.method)).toEqual(["POST", "GET", "DELETE"])
 
     const denied = yield* askPdf(uploaded("processed"), new Response(null, { status: 403 }), deleted())
@@ -689,13 +767,13 @@ it.effect("shows North's HTTP error, field and support ID without copying the re
       Response.json(
         {
           error_type: "invalid_request_error",
-          error_code: "INVALID_PARAMETER",
-          message: "max_tokens must be <= 4096.",
+          error_code: "INVALID_FUNCTION_TOOL",
+          message: "Tool read requires an object schema for parameters.",
           request_id: "abc123-def456-ghi789",
           trace_id: "private-trace",
           status_code: 400,
           is_retryable: false,
-          details: { field: "max_tokens", input: "private document" },
+          details: { field: "tools[1].function.parameters", input: "private document" },
         },
         { status: 400, headers: { "set-cookie": "private-cookie" } },
       ),
@@ -706,7 +784,13 @@ it.effect("shows North's HTTP error, field and support ID without copying the re
           message: 'Invalid parameter "messages[0].content".',
           status_code: 422,
           is_retryable: false,
-          details: { field_errors: [{ field: "messages.0.content", message: "private input", code: "list_type" }] },
+          details: {
+            field_errors: [
+              { field: "messages[0].content", message: "Expected a list", code: "list_type", input: "private" },
+              null,
+              { field: "stream", message: "Expected a boolean", code: "bool_type" },
+            ],
+          },
         },
         { status: 422, headers: { "x-request-id": "req-2" } },
       ),
@@ -716,76 +800,113 @@ it.effect("shows North's HTTP error, field and support ID without copying the re
       .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
     const bad = yield* run
     expect(bad.message).toContain("HTTP 400")
-    expect(bad.message).toContain("INVALID_PARAMETER")
-    expect(bad.message).toContain("max_tokens must be <= 4096.")
-    expect(bad.message).toContain("Field: max_tokens")
+    expect(bad.message).toContain("INVALID_FUNCTION_TOOL")
+    expect(bad.message).toContain("Tool read requires an object schema for parameters.")
+    expect(bad.message).toContain("Field: tools[1].function.parameters")
     expect(bad.message).toContain("Request ID: abc123-def456-ghi789")
     expect(bad.isRetryable).toBeFalse()
     expect(JSON.stringify(bad)).not.toContain("private")
     const validation = yield* run
     expect(validation.message).toContain("HTTP 422")
     expect(validation.message).toContain('Invalid parameter "messages[0].content".')
-    expect(validation.message).toContain("Field: messages.0.content")
+    expect(validation.message).toContain("Field: messages[0].content: Expected a list (list_type)")
+    expect(validation.message).toContain("Field: stream: Expected a boolean (bool_type)")
+    expect(validation.isRetryable).toBeFalse()
     expect(validation.message).toContain("Request ID: req-2")
     expect(JSON.stringify(validation)).not.toContain("private")
   }),
 )
 
-it.effect("explains common North failures without quoting the input", () =>
+it.effect("North identifies the submitted function for bracket and dot paths without copying tool definitions", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    for (const [error_code, message, hint] of [
-      ["QUOTA_EXCEEDED", "Monthly quota used up", "quota is exhausted"],
-      ["CONNECTOR_AUTH_REQUIRED", "A connector needs you to sign in again", "Sign in again"],
-      ["MODEL_NOT_ALLOWED", "Your group may not use this model", "Choose another model"],
-      ["CONTEXT_LENGTH_EXCEEDED", "Too many tokens", "Start a new chat"],
+    const log = recording(
+      Response.json(
+        {
+          error_code: "INVALID_FUNCTION_TOOL",
+          message: "Check the parameters",
+          request_id: "index-request",
+          details: {
+            field: "tools[0].function.parameters",
+            field_errors: [
+              { field: "tools.0.function.name", message: "Check the name", code: "invalid" },
+              { field: "tools[1]" },
+              { field: "tools.20" },
+            ],
+          },
+        },
+        { status: 400 },
+      ),
+    )
+    const error = yield* ai
+      .generate({
+        model,
+        prompt: "hello",
+        tools: [double],
+        native: { northTools: [{ name: "my_drive" }] },
+      })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+    expect(error.message).toContain("tools[0].function.parameters. Function: double.")
+    expect(error.message).toContain("tools.0.function.name: Check the name (invalid). Function: double.")
+    expect(error.message).toContain("Field: tools[1]. Field: tools.20. Request ID: index-request.")
+    expect(error.message).not.toContain("Double a number")
+    expect(error.message).not.toContain("my_drive")
+    expect(log.sent).toHaveLength(1)
+  }),
+)
+
+it.effect("keeps North's own explanations for common and unknown errors", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const [error_code, message] of [
+      ["QUOTA_EXCEEDED", "Monthly quota used up"],
+      ["CONNECTOR_AUTH_REQUIRED", "A connector needs you to sign in again"],
+      ["MODEL_NOT_ALLOWED", "Your group may not use this model"],
+      ["CONTEXT_LENGTH_EXCEEDED", "Too many tokens"],
+      ["NEW_ERROR", "Invalid schema:\n" + "nested.".repeat(40) + "type must be a string."],
     ]) {
       const log = recording(Response.json({ ...answer, error: { error_code, message } }))
       const error = yield* ai
         .generate({ model, prompt: "hello" })
         .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-      expect(error.message).toContain(error_code)
-      expect(error.message).toContain(hint)
-      expect(error.message).not.toContain(message)
+      expect(error.message).toContain(`HTTP 200). ${error_code}: ${message}`)
+      expect(error.isRetryable).toBeFalse()
     }
   }),
 )
 
-it.effect("omits unstructured North responses, unsafe messages and credential echoes in all fields", () =>
+it.effect("uses North headers for malformed errors and redacts credential echoes without losing the reason", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    for (const response of [
-      new Response("<html>private</html>", { status: 400 }),
-      Response.json({ message: "private document" }, { status: 400 }),
-      Response.json({ error_code: "private text", message: "private document" }, { status: 400 }),
-      Response.json({ error_code: "INVALID_INPUT", message: "private document" }, { status: 400 }),
+    const log = recording(
+      new Response("<html>private</html>", {
+        status: 400,
+        headers: { "x-north-error-code": "NEW_ERROR", "x-request-id": "req-header" },
+      }),
       Response.json({
         ...answer,
         error: {
-          error_code: "INVALID_INPUT",
-          message: "Invalid input: Project Acorn will acquire Atlas for 5 million.",
+          error_code: "INVALID_synthetic",
+          message: "Token synthetic expired",
+          request_id: "req-synthetic",
+          context: {
+            field: "synthetic",
+            field_errors: [{ field: "tools[0]", message: "Rejected synthetic", code: "synthetic" }],
+            input: "private",
+          },
         },
       }),
-      Response.json({ error_code: "DENIED", message: "Bearer private", request_id: "private id" }, { status: 403 }),
-      Response.json({ error_code: "LIMIT", message: "<script>private" }, { status: 400 }),
-      Response.json({ error_code: "LIMIT", message: "See https://private.example" }, { status: 400 }),
-      Response.json({ error_code: "LIMIT", message: "private".repeat(100) }, { status: 400 }),
-      Response.json({ error_code: "LIMIT", message: "invalid\nprivate document" }, { status: 400 }),
-      Response.json({
-        ...answer,
-        error: {
-          error_code: "synthetic",
-          message: "synthetic",
-          request_id: "synthetic",
-          context: { field: "synthetic" },
-        },
-      }),
-    ]) {
-      const error = yield* ai
-        .generate({ model, prompt: "hello" })
-        .pipe(Effect.provide(AI.layer), Effect.provide(recording(response).http), Effect.flip)
-      expect(JSON.stringify(error)).not.toMatch(/private|synthetic|Acorn/)
-    }
+    )
+    const run = ai
+      .generate({ model, prompt: "hello" })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+    const malformed = yield* run
+    expect(malformed.message).toContain("HTTP 400). NEW_ERROR. Request ID: req-header")
+    expect(JSON.stringify(malformed)).not.toContain("private")
+    const expired = yield* run
+    expect(expired.message).toContain("Token [redacted] expired")
+    expect(expired.message).toContain("Field: tools[0]: Rejected [redacted]")
+    expect(JSON.stringify(expired)).not.toMatch(/private|synthetic/)
   }),
 )
 
@@ -1210,7 +1331,12 @@ for (const [name, response, message] of [
       },
       { headers: { "x-request-id": "req-3" } },
     ),
-    `North Chat reported an error (HTTP 200). LIMIT: This conversation is too long. Start a new chat. Request ID: req-3. ${unsent}`,
+    `North Chat reported an error (HTTP 200). LIMIT: This conversation is too long. Request ID: req-3. ${unsent}`,
+  ],
+  [
+    "assistant message error",
+    { messages: [{ error: "Tool arguments were rejected." }, { error: "Invalid synthetic." }] },
+    `North Chat reported an error (HTTP 200). Tool arguments were rejected. Invalid [redacted]. ${unsent}`,
   ],
   ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, `North Chat did not complete (TIMEOUT). ${unsent}`],
   ["lost response", new Error("connection lost"), `North's answer didn't arrive. ${unsent}`],
