@@ -144,6 +144,7 @@
     "@effect/sql-sqlite-node": "catalog:",
     "@ff-labs/fff-bun": "0.10.5",
     "@ff-labs/fff-node": "0.10.5",
+    "@hyzyla/pdfium": "3.0.1",
     "@lydell/node-pty": "catalog:",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/core": "2.4.0",
@@ -158,6 +159,7 @@
     "@parcel/watcher": "2.5.1",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@standard-schema/spec": "catalog:",
+    "@tesseract.js-data/eng": "1.0.0",
     "bun-pty": "0.4.11",
     "diff": "catalog:",
     "drizzle-orm": "catalog:",
@@ -173,6 +175,7 @@
     "jsonc-parser": "3.3.1",
     "mime-types": "3.0.2",
     "pdfjs-serverless": "2.1.2",
+    "tesseract.js-core": "6.1.2",
     "undici": "8.12.3",
     "which": "6.0.1",
     "zod": "catalog:"
