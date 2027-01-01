@@ -1,6 +1,6 @@
 OpenDiligence {version} Beta · [Source commit](https://github.com/Windrvnner-OSS/opendiligence/commit/{sha})
 
-This beta includes the same application code as RC2, with updated installation, provider setup and source-build instructions.
+This beta builds on RC2 with a fix to the update checker and revised instructions for installation, provider setup and building from source. For the same version number, the checker now treats a beta as newer than its release candidates.
 
 ### What’s new since 0.1.3
 

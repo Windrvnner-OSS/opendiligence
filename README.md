@@ -12,7 +12,7 @@ Download the **OpenDiligence 0.1.4 Beta** installer for your platform from [Rele
 
 The Windows installer and Mac app lack commercial signatures. Leave security protections in place if installation is blocked. The installers include LibreOffice.
 
-**Upgrading from 0.1.4 RC1 or RC2?** Download the beta directly from Releases. The update checker in those builds ranks RC2 above the beta. If you already use RC2, the beta has the same app features and fixes.
+**Upgrading from 0.1.4 RC1 or RC2?** Download the beta directly from Releases. The update checker in those builds ranks RC2 above the beta. The beta corrects that ordering for future releases.
 
 For future updates, **Settings → About → Check for updates** opens GitHub when it finds a newer version for your platform. You install updates manually.
 
