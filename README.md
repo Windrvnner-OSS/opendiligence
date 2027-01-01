@@ -4,29 +4,44 @@ OpenDiligence is a desktop app for **investment banking and credit due diligence
 
 ## Install
 
-[Download OpenDiligence v0.1.2 Beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.2-beta) for macOS (Apple silicon), Windows x64 or Linux x64. The release notes include installation instructions, signing details and checksums. This beta can update a confirmed Excel Q&A log. Try it on a copy first.
+Download the **OpenDiligence 0.1.4 Beta** installer for your platform from [Releases](https://github.com/Windrvnner-OSS/opendiligence/releases). Each release includes installation instructions and SHA-256 checksums.
 
-On the [Releases page](https://github.com/Windrvnner-OSS/opendiligence/releases), choose an **OpenDiligence** beta. LibreOffice is a build dependency. If you [build from source](#build-from-source), the script downloads it automatically.
+- **macOS on Apple silicon** — Extract the ZIP and move OpenDiligence.app to Applications.
+- **Windows x64** — Run the setup EXE and launch OpenDiligence from Start.
+- **Linux x64** — On Ubuntu 24.04, install the `.deb` using the command in the release notes. Launch from the app menu with an unlocked Secret Service keyring.
+
+The Windows installer and Mac app lack commercial signatures. Leave security protections in place if installation is blocked. The installers include LibreOffice.
+
+**Upgrading from 0.1.4 RC1 or RC2?** Download the beta directly from Releases. The update checker in those builds ranks RC2 above the beta. The beta corrects that ordering for future releases.
+
+For future updates, **Settings → About → Check for updates** opens GitHub when it finds a newer version for your platform. You install updates manually.
+
+## Connect a provider
+
+In **Connect**, choose your provider, check the endpoint and sign in. Pick a model that supports tools. OpenDiligence locks the provider and endpoint across all deals and never falls back to another provider. You can switch models on that connection. Changing the provider or endpoint requires reinstalling OpenDiligence.
+
+For a rotated key, use **Settings → Providers → Replace API key** where available.
+
+For **Cohere North**, enter your HTTPS instance URL. If the API is separate, enter the full sign-in URL and the exact **North API base URL**, without `/v1/chat`. Use the integrated browser, paste a North API token or use email and password if your deployment supports basic authentication.
 
 ## Security and deal access
 
-**One AI provider per installation.** During setup, you choose a provider and endpoint. OpenDiligence locks that connection across all deals to prevent accidental disclosure to another provider. If the connection fails, the app never falls back to another provider.
+**Project and chat access.** Each project has its own chats and file permissions. A selected folder includes new files. You can also attach a document to just one chat. Removing file access stops the built-in file tools from reopening it. Text already in a chat stays there.
 
-You can switch models on that connection and replace an API key in Settings. Changing the provider or endpoint requires reinstalling OpenDiligence.
-
-**Configurable file access for each deal.** You choose which files and folders the AI can read in each project. You can change that selection at any time in Project Settings.
-
-**Deal isolation.** Each project has its own chat history and file permissions. A chat in Deal A cannot read Deal B’s conversations or access files shared only with Deal B.
-
-**Data privacy and retention.** OpenDiligence sends your prompts and relevant document content to your selected AI provider. The provider’s privacy and data retention policies, together with any terms specific to your account or deployment, govern how that data is processed, stored and retained. The app keeps the text it reads from a deal’s documents on your computer to make searches faster, and deletes it when you remove the deal.
+**Data privacy and retention.** OpenDiligence sends prompts and relevant document content to your provider. Its policies and your account or deployment terms govern processing and retention. Removing a project clears its local search cache or warns you if deletion fails. Reopening the folder restores chats and file access settings. With North, supported files can also be uploaded in full to **My Files** and reused by the same account across projects. Removing the project leaves those uploads in North. See the [security guide](./SECURITY.md) for web access, integrations and workbook macros.
 
 **User responsibility.** You assume full responsibility for ensuring that you are authorized to share data with your selected provider and that your use of OpenDiligence complies with all applicable laws, regulations, firm policies, contractual obligations and client confidentiality requirements.
 
 ## Review a deal
 
-1. Connect to your provider and choose a model that supports tools.
-2. Open a project for the deal. In **Project Settings → Agent file access**, select the files or folders to include.
-3. Use **Plan** to outline a review or **Analyze** to investigate a question. You can add sources to the same chat as new documents arrive.
+1. Open the deal folder as a project. In **Project Settings → Agent file access**, select the files or folders to include.
+2. Use **Plan** to outline a review or **Analyze** to investigate a question. Search PDFs, Word documents (`.docx`), PowerPoint slides (`.pptx`) and Excel workbooks. Open citations beside the chat to check the evidence.
+3. Ask what changed after adding files. You can also ask the assistant to schedule a review and manage it on the **Automations** page.
+
+### Work with Excel
+
+- **Test assumptions.** In **Analyze**, ask how changing an input affects a selected or attached Excel model. LibreOffice Calc recalculates a private copy. Check the baseline against Excel and review any warnings before relying on the results.
+- **Track questions.** In **Project Settings → Q&A log**, choose a copy of an existing `.xlsx` workbook and confirm the sheet and columns, or create a log in a selected folder. Ask **Analyze** to draft questions or match replies from a returned copy. Review and approve each batch before saving. OpenDiligence archives the previous workbook beside the log before overwriting it.
 
 ### Investment banking
 
@@ -38,9 +53,9 @@ You can switch models on that connection and replace an API key in Settings. Cha
 
 ## Try a sample deal
 
-[Set up the Aurora Eggs data room](https://github.com/Windrvnner-OSS/opendiligence/blob/dev/docs/evaluations/aurora/REPRODUCE.md) using public sample files from Artificial Analysis. Start with 146 files, introduce one new document and see which conclusions change.
+The [Aurora Eggs guide](./docs/evaluations/aurora/REPRODUCE.md) uses public sample files from Artificial Analysis. Start with 146 files, introduce one new document and see which conclusions change. The guide links to an earlier beta. The 19 December 2026 comparison used a pre-beta build.
 
-[Read the results from three runs](https://github.com/Windrvnner-OSS/opendiligence/blob/dev/docs/evaluations/aurora/README.md) · [Download the two-page report](https://github.com/Windrvnner-OSS/opendiligence/raw/dev/docs/evaluations/aurora/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
+[Read the results from three runs](./docs/evaluations/aurora/README.md) · [View the two-page report](./docs/evaluations/aurora/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
 
 ## Build from source
 
@@ -52,6 +67,8 @@ cd opendiligence
 rustup toolchain install 1.99.1
 bun install --frozen-lockfile
 ```
+
+Local builds default to package version `0.0.0` when `OD_PACKAGE_VERSION` is unset. To build a specific release, follow the source instructions in its [release notes](./CHANGELOG.md) for the matching tag and version.
 
 From the repository root, run the commands for your platform. They set `OD_ENGINES` to a fresh path outside the checkout. The script builds the engines only if this folder doesn’t exist.
 
@@ -89,7 +106,7 @@ export OD_ENGINES="$(mktemp -d /tmp/od.XXXXXXXX)/engines"
 bash script/owner-test/linux.sh run python3 script/owner-test/build.py
 ```
 
-Look in `dist` for the Mac ZIP, Windows installer or Debian package and `SHA256SUMS`. See the [native build workflow](./.github/workflows/owner-test.yml) for compiler settings and automated checks.
+Look in `dist` for the Mac ZIP, Windows installer or Debian package, plus `SHA256SUMS` and `result.json`. See the [native build workflow](./.github/workflows/owner-test.yml) for compiler settings and automated checks.
 
 ---
 

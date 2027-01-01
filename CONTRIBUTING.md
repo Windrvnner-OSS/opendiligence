@@ -13,17 +13,18 @@ For a larger change, open an issue first, so that we can agree on the approach b
 You need Git and the Bun version in the `packageManager` field of [`package.json`](./package.json). The desktop app also needs Rust. From the repository root:
 
 ```bash
-bun install
+bun install --frozen-lockfile
 ```
 
 The code that makes OpenDiligence different from OpenCode is mostly here:
 
 - `packages/core/src/diligence`: file access, document reading, search, the Q&A log and the rules for provider requests
+- `packages/core/calc` and `packages/core/workbook` handle LibreOffice recalculation and Excel Q&A edits.
 - `packages/cli/src/backend.ts`: the app's background service
 - `packages/desktop`: the desktop app (Rust). Read its [`AGENTS.md`](./packages/desktop/AGENTS.md) first and run its commands from that folder.
 - `script/owner-test`: building, testing and publishing the installers
 
-To build an installer from `dev`, follow [Build from source](./README.md#build-from-source). OpenCode's own development commands, such as `bun dev`, start OpenCode, not OpenDiligence.
+For the native toolchain and installer commands, follow [Build from source](./README.md#build-from-source). Maintainers can find the release workflow in [Publishing desktop installers](./docs/publishing.md). OpenCode's own development commands, such as `bun dev`, start OpenCode, not OpenDiligence.
 
 ## Check your change
 
