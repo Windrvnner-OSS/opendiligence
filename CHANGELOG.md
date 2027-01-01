@@ -4,6 +4,12 @@ Release notes for OpenDiligence, newest first. Each version links to its full no
 
 OpenDiligence is built on OpenCode 2.5.1. For the changes up to that version, see [OpenCode's changelog](https://github.com/anomalyco/opencode/blob/v2.5.1/CHANGELOG.md).
 
+## [0.1.4 Beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.4-beta)
+
+- Includes the same application changes as RC2, with updated installation, provider setup and source-build instructions.
+- Since 0.1.3, adds manual update checks and cost estimates for models with missing prices. Improves North sign-in, file handling, tool compatibility and error reporting.
+- If you use RC1 or RC2, download the beta directly from the release page.
+
 ## [0.1.4 RC2](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.4-rc.2) — 2026-12-31
 
 - Improved compatibility between local and hosted tools.

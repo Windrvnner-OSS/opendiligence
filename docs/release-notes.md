@@ -1,29 +1,31 @@
-OpenDiligence {version} · [Source `e24fa301c36`](https://github.com/Windrvnner-OSS/opendiligence/commit/{sha})
+OpenDiligence {version} Beta · [Source commit](https://github.com/Windrvnner-OSS/opendiligence/commit/{sha})
 
-This release candidate addresses provider compatibility and error reporting issues identified during RC1 testing.
+This beta includes the same application code as RC2, with updated installation, provider setup and source-build instructions.
 
-### Changes since RC1
+### What’s new since 0.1.3
 
-- **Tool compatibility** — Improved tool definitions and execution when using local and hosted tools together.
-- **Error reporting** — Preserve provider error messages and tool rejection explanations to make troubleshooting easier.
+- **Model costs** — When a manually added or discovered model has no price, OpenDiligence can estimate its cost from a matching model in the bundled catalog. Existing prices, including zero, and subscription pricing stay unchanged.
+- **Updates** — Use **Settings → About → Check for updates** to find new releases for your platform. You choose when to download and install them.
+- **Cohere North** — Improved browser sign-in, session renewal, document handling and compatibility between local and hosted tools. You can enter separate sign-in and API addresses.
+- **Troubleshooting** — North chat shows more detail when a request or tool call fails. You can inspect and edit local tool definitions in Settings.
 
 ### Downloads
 
-| Platform | Package | Installation |
-|---|---|---|
-| macOS Apple silicon | [App ZIP](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-macos-arm64.zip) | Extract the ZIP and move OpenDiligence.app to Applications. <!-- [checks][macos-arm64] --> |
-| Windows x64 | [Setup EXE](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-windows-x64-setup.exe) | Run setup for your account and launch OpenDiligence from Start. <!-- [checks][windows-x64] --> |
-| Linux x64 | [Debian package](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-linux-x64.deb) | On Ubuntu 24.04, run `sudo apt install ./OpenDiligence-{version}-linux-x64.deb` in the download folder. Launch from the app menu with an unlocked Secret Service keyring. <!-- [checks][linux-x64] --> |
+{availability}Quit OpenDiligence and back up your work before installing. **If you use 0.1.4 RC1 or RC2, download the beta directly below.** The update checker in those builds won’t offer it.
 
-{availability}Quit the previous version and back up your work before installing.
+| Platform | Package | Installation | Verification |
+|---|---|---|---|
+| macOS Apple silicon | [App ZIP](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-macos-arm64.zip) | Extract the ZIP and move OpenDiligence.app to Applications. | [Checks][macos-arm64] |
+| Windows x64 | [Setup EXE](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-windows-x64-setup.exe) | Run setup for your account and launch OpenDiligence from Start. | [Checks][windows-x64] |
+| Linux x64 | [Debian package](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-linux-x64.deb) | On Ubuntu 24.04, run `sudo apt install ./OpenDiligence-{version}-linux-x64.deb` in the download folder. Launch from the app menu with an unlocked Secret Service keyring. | [Checks][linux-x64] |
 
-[SHA256 checksums](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/SHA256SUMS) · [Automated installation checks](https://github.com/Windrvnner-OSS/opendiligence/actions/runs/53030574958)
+[SHA-256 checksums](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/SHA256SUMS)
 
 ### Known limitations
 
-- Not all functionality has been tested in a live environment.
-- Existing spreadsheet calculation compatibility limitations remain.
-- Windows and macOS installers are not commercially signed.
+- Some features have yet to be tested in a live environment.
+- LibreOffice Calc can return different results from Excel. Check important calculations against the original workbook.
+- The Windows installer and Mac app lack commercial signatures.
 
 Your browser or operating system may block installation. Leave security protections in place and report any warning that prevents launch.
 
@@ -116,7 +118,7 @@ See the [tagged build workflow](https://github.com/Windrvnner-OSS/opendiligence/
 
 </details>
 
-[Full changelog](https://github.com/Windrvnner-OSS/opendiligence/compare/v0.1.4-rc.1...{tag}) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
+[Full changelog](https://github.com/Windrvnner-OSS/opendiligence/compare/v0.1.3-beta-hotfix.1...{tag}) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
 
 Please omit API keys, deal data and private logs from issue reports.
 

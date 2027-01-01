@@ -4,7 +4,7 @@ OpenDiligence is a desktop app for **investment banking and credit due diligence
 
 ## Install
 
-Choose an **OpenDiligence** build on the [Releases page](https://github.com/Windrvnner-OSS/opendiligence/releases). Both [0.1.4 RC2](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.4-rc.2) (release candidate) and [0.1.3 Beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.3-beta) (hotfix) are prereleases. Each has installation instructions and SHA-256 checksums.
+Download the **OpenDiligence 0.1.4 Beta** installer for your platform from [Releases](https://github.com/Windrvnner-OSS/opendiligence/releases). Each release includes installation instructions and SHA-256 checksums.
 
 - **macOS on Apple silicon** — Extract the ZIP and move OpenDiligence.app to Applications.
 - **Windows x64** — Run the setup EXE and launch OpenDiligence from Start.
@@ -12,7 +12,9 @@ Choose an **OpenDiligence** build on the [Releases page](https://github.com/Wind
 
 The Windows installer and Mac app lack commercial signatures. Leave security protections in place if installation is blocked. The installers include LibreOffice.
 
-On RC2, **Settings → About → Check for updates** opens GitHub if it finds a newer build for your platform. You install updates manually.
+**Upgrading from 0.1.4 RC1 or RC2?** Download the beta directly from Releases. The update checker in those builds ranks RC2 above the beta. If you already use RC2, the beta has the same app features and fixes.
+
+For future updates, **Settings → About → Check for updates** opens GitHub when it finds a newer version for your platform. You install updates manually.
 
 ## Connect a provider
 
@@ -20,7 +22,7 @@ In **Connect**, choose your provider, check the endpoint and sign in. Pick a mod
 
 For a rotated key, use **Settings → Providers → Replace API key** where available.
 
-For **Cohere North** on RC2, enter your HTTPS instance URL. If the API is separate, enter the full sign-in URL and the exact **North API base URL**, without `/v1/chat`. Use the integrated browser, paste a North API token or use email and password if your deployment supports basic authentication.
+For **Cohere North**, enter your HTTPS instance URL. If the API is separate, enter the full sign-in URL and the exact **North API base URL**, without `/v1/chat`. Use the integrated browser, paste a North API token or use email and password if your deployment supports basic authentication.
 
 ## Security and deal access
 
