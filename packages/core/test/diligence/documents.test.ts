@@ -3279,6 +3279,14 @@ it.live("local OCR reports missing pages and pages without recognizable text", (
   }),
 )
 
+it.live("truncated local OCR points to the next PDF page", () =>
+  Effect.gen(function* () {
+    const result = yield* readPdf(yield* revenueScan, { ocr: true, limit: 1 })
+    expect(result.text?.content).toBe("Page 1: Annual Report")
+    expect(result.continuation).toBe('ocr=true and pages="2"')
+  }),
+)
+
 it.live("adds what a reader sees on scans and pictures to the document's text, once", () =>
   Effect.gen(function* () {
     // Page 2 is a scan. Page 3 has text and a picture.

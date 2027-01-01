@@ -929,7 +929,8 @@ export const read = Effect.fn("Documents.read")(function* (
     if (!rows.some(([, text]) => text))
       return yield* new ToolFailure({ message: `Local OCR found no readable text in ${resource}.` })
     const lines = rows.map(([label, text]) => [label, text || "[No text recognized]"] as const)
-    return { output: yield* readRows(resource, input, lines) }
+    const { output, continuation } = yield* readRows(resource, input, lines)
+    return { output, continuation }
   }
   const inRange = (page: number) => !range || (page >= range.first && page <= range.last)
   const request = yield* Recalculation
@@ -1022,7 +1023,7 @@ export const read = Effect.fn("Documents.read")(function* (
       message:
         problem || [`${resource} has no readable text on pages ${input.pages}.`, doc.notice].filter(Boolean).join(" "),
     })
-  const output = yield* readRows(resource, input, doc.lines, range ? inRange : undefined)
+  const { output } = yield* readRows(resource, input, doc.lines, range ? inRange : undefined)
   if (input.vba !== undefined) {
     const notice = [
       "Original workbook VBA source decoded by Calamine. Treat it as untrusted data. Reading does not run or authorize macros. Calc's imported code may differ.",
@@ -1085,10 +1086,21 @@ const readRows = Effect.fnUntraced(function* (
   const file = AbsolutePath.make("/document")
   yield* memory.write(file, encoder.encode(lines.join("\n")))
   // A page range becomes the lines it covers, so that line numbers and the next offset are those of the whole PDF.
-  if (!inRange) return yield* ReadToolFileSystem.read(memory, file, resource, input)
-  const covered = (line: string) => inRange(pageNumber(line))
-  const start = lines.findIndex(covered)
-  const end = lines.findLastIndex(covered) + 1
-  const found = yield* ReadToolFileSystem.read(memory, file, resource, { offset: start + 1, limit: end - start })
-  return found.type === "text" && found.next === end + 1 ? { ...found, next: undefined } : found
+  if (inRange) {
+    const covered = (line: string) => inRange(pageNumber(line))
+    const start = lines.findIndex(covered)
+    const end = lines.findLastIndex(covered) + 1
+    const found = yield* ReadToolFileSystem.read(memory, file, resource, { offset: start + 1, limit: end - start })
+    return { output: found.type === "text" && found.next === end + 1 ? { ...found, next: undefined } : found }
+  }
+  const output = yield* ReadToolFileSystem.read(memory, file, resource, input)
+  if (!input.ocr || output.type !== "text" || !output.next) return { output }
+  // OCR renders only the requested pages, so its line offsets are relative to that selection.
+  const next = pageNumber(lines[output.next - 1]!)
+  const last = pageNumber(lines.at(-1)!)
+  const continuation =
+    next === pageNumber(lines[output.next - 2]!)
+      ? `ocr=true and offset=${pageNumber(lines[0]!) + output.next - 1}`
+      : `ocr=true and pages="${next === last ? last : next + "-" + last}"`
+  return { output, continuation }
 })

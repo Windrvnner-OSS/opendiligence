@@ -366,11 +366,14 @@ export const Plugin = {
               return { output: result.content, path: result.path }
             }).pipe(
               Effect.flatMap((result) => {
+                if ("ocr" in input && input.ocr && result.output.type === "media")
+                  return Effect.fail(new ToolFailure({ message: "Local OCR is unavailable for this file." }))
                 const page = result.output.type === "text" ? result.output : undefined
                 // A script gets exact file text, so a line too large for a page fails its read instead.
                 if (page?.oversized && context.codemode)
                   return Effect.fail(new ToolFailure({ message: tooLarge(page.oversized, page.next) }))
-                const content = toModelContent(result.path, input.offset, result.output)
+                const continuation = "continuation" in result ? result.continuation : undefined
+                const content = toModelContent(result.path, input.offset, result.output, continuation)
                 const metadata = "metadata" in result ? result.metadata : undefined
                 const notice = "notice" in result ? result.notice : undefined
                 const warning = "warning" in result ? result.warning : undefined
@@ -612,6 +615,7 @@ export const toModelContent = (
   path: string,
   offset: number | undefined,
   output: ReadToolFileSystem.TextPage | ReadToolFileSystem.DirectoryContent | ReadToolFileSystem.Media,
+  continuation?: string,
 ) => {
   if (output.type === "media")
     return [{ type: "text", text: `${mediaKind(output.mime)} read successfully` }, toFile(path, output)] as const
@@ -653,6 +657,7 @@ export const toModelContent = (
       (pastEnd ? ` (offset ${offset} is past the end; the file has ${total} ${total === 1 ? "line" : "lines"})` : ""),
   ]
   lines.forEach((line, index) => content.push(`${start + index}: ${line}`))
-  if (output.next !== undefined) content.push(`[Output truncated. Continue reading with offset: ${output.next}]`)
+  if (output.next !== undefined)
+    content.push(`[Output truncated. Continue reading with ${continuation ?? `offset: ${output.next}`}]`)
   return content.join("\n")
 }
