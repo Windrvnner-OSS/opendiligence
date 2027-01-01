@@ -3241,28 +3241,41 @@ const readerOf = (
     }
   })
 
-it.live("reads an image-only page locally on request and keeps the OCR text searchable", () =>
+// Page 1 has native text. Page 2 contains only a grayscale image of “Revenue 84250”.
+const revenueScan = Effect.promise(() => Bun.file(new URL("../fixture/revenue-scan.pdf", import.meta.url)).bytes())
+
+it.live("local OCR reads only the requested pages and leaves search and ordinary reads unchanged", () =>
   Effect.gen(function* () {
-    // Page 1 has native text. Page 2 contains only a grayscale image of “Revenue 84250”.
-    const bytes = yield* Effect.promise(() => Bun.file(new URL("../fixture/revenue-scan.pdf", import.meta.url)).bytes())
-    const app = yield* readerOf(bytes)
-    expect(Documents.lines((yield* app.search).values)).toEqual(["Annual Report"])
-    const result = yield* app.read({ ocr: true, pages: "2" })
-    expect(result.text).toBe("Page 2: [OCR] Revenue 84250")
+    const app = yield* readerOf(yield* revenueScan)
+    const result = yield* app.read({ ocr: true, pages: "2-3" })
+    expect(result.text).toBe("Page 2: Revenue 84250")
     expect(result.attachment).toBeUndefined()
     expect(app.asked).toEqual([])
-    expect(Documents.lines((yield* app.search).values)).toEqual(["Annual Report", "[OCR] Revenue 84250"])
-    expect((yield* app.read({})).text).toBe("Page 1: Annual Report\nPage 2: [OCR] Revenue 84250")
+    expect(Documents.lines((yield* app.search).values)).toEqual(["Annual Report"])
+    expect((yield* app.read({})).text).toBe(`Page 1: Annual Report\nPage 2: ${PageReader.mark} Seen 2`)
   }),
 )
 
-it.live("can request local OCR after a visual reader returned only an illegible marker", () =>
+it.live("local OCR reads every page even after a visual reader found a page illegible", () =>
   Effect.gen(function* () {
-    const bytes = yield* Effect.promise(() => Bun.file(new URL("../fixture/revenue-scan.pdf", import.meta.url)).bytes())
-    const app = yield* readerOf(bytes, () => Effect.succeed([[2, "[illegible]"]] as const))
-    expect((yield* app.read({})).text).toContain("[illegible]")
-    expect((yield* app.read({ ocr: true })).text).toContain("[OCR] Revenue 84250")
+    const app = yield* readerOf(yield* revenueScan, () => Effect.succeed([[2, "[illegible]"]] as const))
+    const original = yield* app.read({})
+    expect(original.text).toContain("[illegible]")
+    expect((yield* app.read({ ocr: true })).text).toBe("Page 1: Annual Report\nPage 2: Revenue 84250")
+    expect((yield* app.read({})).text).toBe(original.text)
     expect(app.asked).toHaveLength(1)
+  }),
+)
+
+it.live("local OCR reports missing pages and pages without recognizable text", () =>
+  Effect.gen(function* () {
+    const pdf = pdfOf(2, (page) => (page === 1 ? "Annual Report" : undefined))
+    const failure = (pages: string) => readPdf(pdf, { ocr: true, pages }).pipe(Effect.flip)
+    expect((yield* failure("3")).message).toContain("The last page is 2")
+    expect((yield* failure("2")).message).toContain("OCR found no readable text")
+    const mixed = yield* readPdf(pdf, { ocr: true })
+    expect(mixed.text?.content).toBe("Page 1: Annual Report\nPage 2: [No text recognized]")
+    expect(mixed.attached).toBeUndefined()
   }),
 )
 

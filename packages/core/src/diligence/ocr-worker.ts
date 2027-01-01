@@ -8,7 +8,7 @@ import { parentPort, workerData } from "node:worker_threads"
 // @ts-ignore Tesseract's Emscripten module ships without declarations.
 import tesseract from "tesseract.js-core/tesseract-core-simd-lstm.wasm.js"
 
-const request: { bytes: Uint8Array; pages: number[] } = workerData
+const request: { bytes: Uint8Array; range?: { first: number; last: number } } = workerData
 const library = await PDFiumLibrary.init({ wasmBinary: await Bun.file(renderer).bytes() })
 const doc = await library.loadDocument(request.bytes)
 const engine = await tesseract()
@@ -16,8 +16,10 @@ engine.FS.writeFile("eng.traineddata", Bun.gunzipSync(await Bun.file(english).by
 const api = new engine.TessBaseAPI()
 if (api.Init(null, "eng", 1) !== 0) throw new Error("Could not load the English OCR model.")
 
-const rows: [number, string][] = []
-for (const number of request.pages) {
+const pages = doc.getPageCount()
+const rows: [string, string][] = []
+const last = Math.min(request.range?.last ?? pages, pages)
+for (let number = request.range?.first ?? 1; number <= last; number++) {
   const page = doc.getPage(number - 1)
   const size = page.getOriginalSize()
   // Render one grayscale page at a time. Keep large sheets within the PDF reader's raster budget.
@@ -29,6 +31,6 @@ for (const number of request.pages) {
   api.SetImage(pixels, image.width, image.height, 1, image.width)
   const text = api.GetUTF8Text().trim()
   engine._free(pixels)
-  if (text) rows.push([number, text])
+  rows.push([`Page ${number}`, text.replace(/[\r\n\0]+/g, " ")])
 }
-parentPort!.postMessage(rows)
+parentPort!.postMessage({ pages, rows })

@@ -42,7 +42,7 @@ const DocumentInput = Schema.Struct({
   ...LocationInput.fields,
   ocr: Schema.optionalKey(Schema.Boolean).annotate({
     description:
-      "For scanned PDFs, set true to recognize English text locally. Use pages to select a range. Returns searchable text without sending page images.",
+      "Recognize English text locally on the requested PDF pages, or all pages if omitted. Returns text without uploading the PDF.",
   }),
   pages: Schema.optionalKey(Schema.String).annotate({
     description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',

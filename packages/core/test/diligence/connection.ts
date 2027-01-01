@@ -1767,6 +1767,15 @@ it.live("sidecar connection: " + scenario, () =>
             content: expect.stringMatching(/1: Page 1: \[Read from the page's image by AI] Signed by Ada$/),
           })
         expect(uploads.slice(beforeScan)).toEqual(["%PDF-", "file-" + files.length, "DELETE"])
+        const beforeOCR = uploads.length
+        const revenue = Bun.file(new URL("../fixture/revenue-scan.pdf", import.meta.url))
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), revenue))
+        const local = yield* ask(scan.id, "Read with OCR")
+        expect(local.last.at(-1)?.content).toContain("Page 2: Revenue 84250")
+        expect(local.made).toHaveLength(2)
+        expect(local.made[1]).not.toHaveProperty("file_ids")
+        expect(uploads).toHaveLength(beforeOCR)
+
         const full = pdfOf(13)
         yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), full))
         const beforeFull = files.length
@@ -3573,7 +3582,7 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
       },
       "TOOL_CALL",
     )
-  if (["Read again", "Reuse call", "Read arrival", "Read scan", "Read complete PDF"].includes(text))
+  if (["Read again", "Reuse call", "Read arrival", "Read scan", "Read complete PDF", "Read with OCR"].includes(text))
     return reply(
       {
         tool_calls: [
@@ -3585,8 +3594,9 @@ async function chat(req: Request, init?: BunFetchRequestInit) {
               name: "read",
               arguments: JSON.stringify({
                 ...(text === "Read scan" && { pages: "1" }),
+                ...(text === "Read with OCR" && { ocr: true }),
                 path:
-                  text === "Read scan" || text === "Read complete PDF"
+                  text === "Read scan" || text === "Read complete PDF" || text === "Read with OCR"
                     ? "scan.pdf"
                     : text === "Read arrival"
                       ? "Fees/new.txt"

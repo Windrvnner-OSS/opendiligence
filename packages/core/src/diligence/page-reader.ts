@@ -21,12 +21,16 @@ export const limit = 10
 export const mark = "[Read from the page's image by AI]"
 
 /** OCR runs off the service thread, even for a single page. Only text comes back. */
-export async function recognize(bytes: Uint8Array, pages: readonly number[], signal: AbortSignal) {
+export async function recognize(
+  bytes: Uint8Array,
+  range: { first: number; last: number } | undefined,
+  signal: AbortSignal,
+) {
   const { Worker } = await import("node:worker_threads")
   signal.throwIfAborted()
-  const worker = new Worker(new URL("./ocr-worker.js", import.meta.url), { workerData: { bytes, pages } })
+  const worker = new Worker(new URL("./ocr-worker.js", import.meta.url), { workerData: { bytes, range } })
   try {
-    return await new Promise<[number, string][]>((resolve, reject) => {
+    return await new Promise<{ pages: number; rows: [string, string][] }>((resolve, reject) => {
       worker.once("message", resolve)
       worker.once("error", reject)
       worker.once("exit", () => reject(new Error("OCR stopped before returning text.")))
