@@ -151,7 +151,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   const executablePath = await compileExecutable(item)
   console.log(`building ${name}`)
   const result = await Bun.build({
-    entrypoints: ["./src/backend.ts", "./src/windows-access-worker.ts"],
+    entrypoints: ["./src/backend.ts", "./src/windows-access-worker.ts", "./src/ocr-worker.ts"],
     tsconfig: "./tsconfig.json",
     plugins: [
       parcelWatcherPlugin,

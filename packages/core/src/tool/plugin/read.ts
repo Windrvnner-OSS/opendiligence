@@ -40,6 +40,10 @@ const LocationInput = Schema.Struct({
 export const Input = LocationInput
 const DocumentInput = Schema.Struct({
   ...LocationInput.fields,
+  ocr: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Recognize English text locally on the requested PDF pages, or all pages if omitted. Returns text without uploading the PDF.",
+  }),
   pages: Schema.optionalKey(Schema.String).annotate({
     description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',
   }),
@@ -102,7 +106,7 @@ export const Plugin = {
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: scoped
-            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
+            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. For scans with little or no readable text, retry with ocr=true. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
             : description(false),
           input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
@@ -110,6 +114,8 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
+              if ("ocr" in input && input.ocr && path.extname(input.path).toLowerCase() !== ".pdf")
+                return yield* new ToolFailure({ message: "OCR is for scanned PDFs only." })
               if ("vba" in input && !Documents.workbook(input.path))
                 return yield* new ToolFailure({ message: "The vba option is for Excel workbooks only." })
               const scope = scoped && (yield* scoped(context.sessionID))
@@ -188,6 +194,7 @@ export const Plugin = {
                   model.providerID === "cohere-north" &&
                   NorthFiles.supports(resource) &&
                   !ReadToolFileSystem.isExcerpt(input) &&
+                  !("ocr" in input && input.ocr) &&
                   !("pages" in input) &&
                   !("vba" in input) &&
                   !(yield* Documents.WholeText)
@@ -359,11 +366,14 @@ export const Plugin = {
               return { output: result.content, path: result.path }
             }).pipe(
               Effect.flatMap((result) => {
+                if ("ocr" in input && input.ocr && result.output.type === "media")
+                  return Effect.fail(new ToolFailure({ message: "Local OCR is unavailable for this file." }))
                 const page = result.output.type === "text" ? result.output : undefined
                 // A script gets exact file text, so a line too large for a page fails its read instead.
                 if (page?.oversized && context.codemode)
                   return Effect.fail(new ToolFailure({ message: tooLarge(page.oversized, page.next) }))
-                const content = toModelContent(result.path, input.offset, result.output)
+                const continuation = "continuation" in result ? result.continuation : undefined
+                const content = toModelContent(result.path, input.offset, result.output, continuation)
                 const metadata = "metadata" in result ? result.metadata : undefined
                 const notice = "notice" in result ? result.notice : undefined
                 const warning = "warning" in result ? result.warning : undefined
@@ -605,6 +615,7 @@ export const toModelContent = (
   path: string,
   offset: number | undefined,
   output: ReadToolFileSystem.TextPage | ReadToolFileSystem.DirectoryContent | ReadToolFileSystem.Media,
+  continuation?: string,
 ) => {
   if (output.type === "media")
     return [{ type: "text", text: `${mediaKind(output.mime)} read successfully` }, toFile(path, output)] as const
@@ -646,6 +657,7 @@ export const toModelContent = (
       (pastEnd ? ` (offset ${offset} is past the end; the file has ${total} ${total === 1 ? "line" : "lines"})` : ""),
   ]
   lines.forEach((line, index) => content.push(`${start + index}: ${line}`))
-  if (output.next !== undefined) content.push(`[Output truncated. Continue reading with offset: ${output.next}]`)
+  if (output.next !== undefined)
+    content.push(`[Output truncated. Continue reading with ${continuation ?? `offset: ${output.next}`}]`)
   return content.join("\n")
 }
