@@ -20,6 +20,23 @@ export const limit = 10
 /** Stands before what a reader saw in the text of a page. */
 export const mark = "[Read from the page's image by AI]"
 
+/** OCR runs off the service thread, even for a single page. Only text comes back. */
+export async function recognize(bytes: Uint8Array, pages: readonly number[], signal: AbortSignal) {
+  const { Worker } = await import("node:worker_threads")
+  signal.throwIfAborted()
+  const worker = new Worker(new URL("./ocr-worker.js", import.meta.url), { workerData: { bytes, pages } })
+  try {
+    return await new Promise<[number, string][]>((resolve, reject) => {
+      worker.once("message", resolve)
+      worker.once("error", reject)
+      worker.once("exit", () => reject(new Error("OCR stopped before returning text.")))
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+    })
+  } finally {
+    await worker.terminate()
+  }
+}
+
 /** Asks North, which reads a PDF only in a request of its own. */
 export const make =
   (generate: Pick<Generate.Interface, "text">, model: Model.Ref): Interface =>

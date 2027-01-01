@@ -21,7 +21,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 24
+const VERSION = 25
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -252,6 +252,11 @@ const withPdf = <A>(
     return yield* Effect.tryPromise((signal) => use(media, signal))
   }).pipe((effect) => (attachable(size) ? effect : largePdfs.withPermit(effect)))
 
+const noText = "No readable text on "
+const scanText = "Scanned, with almost no readable text: "
+const inspect = "Inspect the original PDF for content outside the extracted text"
+const tooLarge = "The PDF exceeds the 20 MiB attachment limit. Only extracted text was available."
+
 async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
   const { task, OPS } = await Pdf.open(media.bytes)
   const images = new Set([
@@ -336,8 +341,8 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
     const warnings = [
       limit,
       failed.length && `Extraction failed on ${pageRanges(failed)}`,
-      missing.length && `No readable text on ${pageRanges(missing)}`,
-      scanned.length && `Scanned, with almost no readable text: ${pageRanges(scanned)}`,
+      missing.length && noText + pageRanges(missing),
+      scanned.length && scanText + pageRanges(scanned),
       unverified.length && `Unverified visual content on ${pageRanges(unverified)}`,
       imagesOnly.length && `Images on ${pageRanges(imagesOnly)} are outside extracted text`,
       drawings.length && `Vector drawings on ${pageRanges(drawings)} are outside extracted text`,
@@ -350,7 +355,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
         imagesOnly.length ||
         drawings.length ||
         annotationsOnly.length) &&
-        "Inspect the original PDF for content outside the extracted text",
+        inspect,
     ].filter((warning): warning is string => typeof warning === "string")
     const visual = attachable(media.bytes.length)
       ? [
@@ -366,9 +371,8 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
           ]),
         ]
       : []
-    if (!attachable(media.bytes.length) && warnings.length)
-      warnings.push("The PDF exceeds the 20 MiB attachment limit. Only extracted text was available.")
-    return { rows, warnings, visual, dated: false, pages: doc.numPages }
+    if (!attachable(media.bytes.length) && warnings.length) warnings.push(tooLarge)
+    return { rows, warnings, visual, scans: [...missing, ...scanned], dated: false, pages: doc.numPages }
   } finally {
     await task.destroy()
   }
@@ -477,7 +481,7 @@ const vbaSource = Effect.fnUntraced(function* (
     if (source.at(-1) === "") source.pop()
     source.forEach((line, i) => lines.push([`VBA ${name} L${i + 1}`, line]))
   }
-  return { lines, warnings, notice: warnings.join(" ") || undefined, visual: [], pages: undefined }
+  return { lines, warnings, notice: warnings.join(" ") || undefined, visual: [], scans: [], pages: undefined }
 })
 
 const recalculated = Effect.fnUntraced(function* (
@@ -808,11 +812,11 @@ export const text = Effect.fn("Documents.text")(function* (
         text,
         removals,
       })
-    const { labels, values, warnings, visual, pages } = text
+    const { labels, values, warnings, visual, pages, scans } = text
     if (!values.length && !visual.length && !pages)
       return yield* new ToolFailure({ message: ["No readable text.", ...warnings].join(" ") })
     const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
-    return { labels, values, warnings, notice, visual, pages }
+    return { labels, values, warnings, notice, visual, pages, scans: scans ?? [] }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
 
@@ -828,6 +832,7 @@ function pairs(doc: Omit<SavedText.Text, "dated"> & { readonly notice?: string }
     notice: doc.notice,
     warnings: doc.warnings,
     visual: doc.visual,
+    scans: doc.scans ?? [],
     pages: doc.pages,
   }
 }
@@ -836,33 +841,53 @@ const looks = KeyedMutex.makeUnsafe<string>()
 
 // Saves what a reader sees on pages with their text, so that each page is looked at once and searches find it.
 const look = Effect.fnUntraced(function* (
-  reader: PageReader.Interface,
+  reader: PageReader.Interface | "ocr",
   pages: readonly number[],
   known: readonly number[],
   saved: Saved,
   ...input: [AppProcess.Interface, Environment.Files, AbsolutePath, string]
 ) {
-  const [, files, file] = input
+  const [, files, file, resource] = input
   const removals = saved.removals ?? saved.store.removals(saved.deal)
-  const stamp = stamps(yield* files.stat(file), 0).always
-  const original = yield* originalPdf(files, file)
-  const seen = yield* Effect.tryPromise({
-    try: () => Pdf.selectPages(original.bytes, pages),
-    catch: () => ({ message: "These pages could not be taken out of the PDF." }),
-  }).pipe(
-    Effect.flatMap((pdf) => reader(pdf, pages, known)),
-    Effect.mapError((error) => new ToolFailure({ message: error.message })),
-  )
+  const info = yield* files.stat(file)
+  const stamp = stamps(info, 0).always
+  const seen =
+    reader === "ocr"
+      ? yield* withPdf(files, file, info.size, (pdf, signal) => PageReader.recognize(pdf.bytes, pages, signal)).pipe(
+          Effect.mapError(() => new ToolFailure({ message: "Local OCR could not read these pages." })),
+        )
+      : yield* originalPdf(files, file).pipe(
+          Effect.flatMap((original) =>
+            Effect.tryPromise({
+              try: () => Pdf.selectPages(original.bytes, pages),
+              catch: () => ({ message: "These pages could not be taken out of the PDF." }),
+            }),
+          ),
+          Effect.flatMap((pdf) => reader(pdf, pages, known)),
+          Effect.mapError((error) => new ToolFailure({ message: error.message })),
+        )
   // Another read can have added pages in the meantime, or be adding some now.
   return yield* Effect.gen(function* () {
     const doc = yield* text(...input, saved)
     const texts = new Map(pairs(doc).lines.map(([label, value]) => [pageNumber(label), value]))
+    const mark = reader === "ocr" ? "[OCR]" : PageReader.mark
+    const pending = reader === "ocr" ? doc.scans : doc.visual
     seen
-      .filter(([page]) => doc.visual.includes(page))
-      .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
+      .filter(([page]) => pending.includes(page))
+      .forEach(([page, value]) => texts.set(page, [texts.get(page), mark, value].filter(Boolean).join(" ")))
     const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
-    const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
-    const merged = { ...blocks(rows), pages: doc.pages, warnings: visual.length ? doc.warnings : [] }
+    const done = new Set(seen.map(([page]) => page))
+    const visual = doc.visual.filter((page) => !done.has(page))
+    // A visual description may just say "[illegible]". Only local recognition settles an OCR request.
+    const scans = reader === "ocr" ? doc.scans.filter((page) => !done.has(page)) : doc.scans
+    let warnings = visual.length ? doc.warnings : []
+    if (reader === "ocr") {
+      // OCR covers text only. Keep warnings about drawings, annotations and extraction failures.
+      warnings = doc.warnings.filter((w) => !w.startsWith(noText) && !w.startsWith(scanText))
+      if (scans.length) warnings = [scanText + pageRanges([...scans].sort((a, b) => a - b)), ...warnings]
+      else if (warnings.every((w) => w === inspect || w === tooLarge)) warnings = []
+    }
+    const merged = { ...blocks(rows), pages: doc.pages, warnings, scans }
     yield* saved.store.set({
       deal: saved.deal,
       file,
@@ -870,7 +895,8 @@ const look = Effect.fnUntraced(function* (
       text: { ...merged, visual, dated: false },
       removals,
     })
-    return pairs({ ...merged, notice: visual.length ? doc.notice : undefined, visual })
+    const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
+    return pairs({ ...merged, notice, visual })
   }).pipe(looks.withLock(file))
 })
 
@@ -883,6 +909,7 @@ function reason(error: unknown) {
 export interface PageInput extends ReadToolFileSystem.PageInput {
   /** Pages of a PDF by their real numbers, as `12` or `12-40`. */
   readonly pages?: string
+  readonly ocr?: boolean
   /** Original workbook VBA, by module name or "*" for all modules. */
   readonly vba?: string
 }
@@ -915,7 +942,7 @@ export const read = Effect.fn("Documents.read")(function* (
 ) {
   const ext = path.extname(absolute).toLowerCase()
   // A complete North read sends the original with the next chat request. Reserve page analysis for explicit ranges.
-  const reader = (yield* WholeText) || pageReader === "north" ? undefined : pageReader
+  const reader = input.ocr ? "ocr" : (yield* WholeText) || pageReader === "north" ? undefined : pageReader
   const range = yield* pageRange(input, ext)
   const inRange = (page: number) => !range || (page >= range.first && page <= range.last)
   const request = yield* Recalculation
@@ -933,8 +960,12 @@ export const read = Effect.fn("Documents.read")(function* (
       message: `${resource} has no pages ${input.pages}. The last page is ${extracted.pages}.`,
     })
   const excerpt = ReadToolFileSystem.isExcerpt(input)
-  const visual = excerpt || pageReader === "north" ? [] : extracted.visual.filter(inRange)
-  const most = reader ? PageReader.limit : attachedPages
+  const visual = input.ocr
+    ? extracted.scans.filter(inRange)
+    : excerpt || pageReader === "north"
+      ? []
+      : extracted.visual.filter(inRange)
+  const most = input.ocr ? visual.length : reader ? PageReader.limit : attachedPages
   const shown = visual.slice(0, most).toSorted((a, b) => a - b)
   const left = visual.slice(most).toSorted((a, b) => a - b)
   const known = shown.filter((page) => extracted.lines.some(([label]) => pageNumber(label) === page))
@@ -945,7 +976,7 @@ export const read = Effect.fn("Documents.read")(function* (
           Effect.catch((error) => Effect.succeed({ ...extracted, failure: reason(error) })),
         )
       : extracted
-  const missing = reader ? shown.filter((page) => doc.visual.includes(page)) : []
+  const missing = reader ? shown.filter((page) => (input.ocr ? doc.scans : doc.visual).includes(page)) : []
   const problem =
     missing.length &&
     `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."} Tell the user.`

@@ -3241,6 +3241,31 @@ const readerOf = (
     }
   })
 
+it.live("reads an image-only page locally on request and keeps the OCR text searchable", () =>
+  Effect.gen(function* () {
+    // Page 1 has native text. Page 2 contains only a grayscale image of “Revenue 84250”.
+    const bytes = yield* Effect.promise(() => Bun.file(new URL("../fixture/revenue-scan.pdf", import.meta.url)).bytes())
+    const app = yield* readerOf(bytes)
+    expect(Documents.lines((yield* app.search).values)).toEqual(["Annual Report"])
+    const result = yield* app.read({ ocr: true, pages: "2" })
+    expect(result.text).toBe("Page 2: [OCR] Revenue 84250")
+    expect(result.attachment).toBeUndefined()
+    expect(app.asked).toEqual([])
+    expect(Documents.lines((yield* app.search).values)).toEqual(["Annual Report", "[OCR] Revenue 84250"])
+    expect((yield* app.read({})).text).toBe("Page 1: Annual Report\nPage 2: [OCR] Revenue 84250")
+  }),
+)
+
+it.live("can request local OCR after a visual reader returned only an illegible marker", () =>
+  Effect.gen(function* () {
+    const bytes = yield* Effect.promise(() => Bun.file(new URL("../fixture/revenue-scan.pdf", import.meta.url)).bytes())
+    const app = yield* readerOf(bytes, () => Effect.succeed([[2, "[illegible]"]] as const))
+    expect((yield* app.read({})).text).toContain("[illegible]")
+    expect((yield* app.read({ ocr: true })).text).toContain("[OCR] Revenue 84250")
+    expect(app.asked).toHaveLength(1)
+  }),
+)
+
 it.live("adds what a reader sees on scans and pictures to the document's text, once", () =>
   Effect.gen(function* () {
     // Page 2 is a scan. Page 3 has text and a picture.

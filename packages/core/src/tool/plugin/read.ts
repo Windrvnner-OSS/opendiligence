@@ -40,6 +40,10 @@ const LocationInput = Schema.Struct({
 export const Input = LocationInput
 const DocumentInput = Schema.Struct({
   ...LocationInput.fields,
+  ocr: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "For scanned PDFs, set true to recognize English text locally. Use pages to select a range. Returns searchable text without sending page images.",
+  }),
   pages: Schema.optionalKey(Schema.String).annotate({
     description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',
   }),
@@ -102,7 +106,7 @@ export const Plugin = {
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: scoped
-            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
+            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. For scans with little or no readable text, retry with ocr=true. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
             : description(false),
           input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
@@ -110,6 +114,8 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
+              if ("ocr" in input && input.ocr && path.extname(input.path).toLowerCase() !== ".pdf")
+                return yield* new ToolFailure({ message: "OCR is for scanned PDFs only." })
               if ("vba" in input && !Documents.workbook(input.path))
                 return yield* new ToolFailure({ message: "The vba option is for Excel workbooks only." })
               const scope = scoped && (yield* scoped(context.sessionID))
@@ -188,6 +194,7 @@ export const Plugin = {
                   model.providerID === "cohere-north" &&
                   NorthFiles.supports(resource) &&
                   !ReadToolFileSystem.isExcerpt(input) &&
+                  !("ocr" in input && input.ocr) &&
                   !("pages" in input) &&
                   !("vba" in input) &&
                   !(yield* Documents.WholeText)
