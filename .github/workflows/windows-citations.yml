@@ -48,4 +48,3 @@ jobs:
           } finally {
             Remove-SmbShare -Name $share -Force
           }
-

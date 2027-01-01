@@ -15,8 +15,8 @@ def function(src, signature):
 def resolver(tmp):
     # Compile the actual path-handling functions, without the desktop UI.
     # Inputs are simple relative file links. No generated artifacts or plugin URLs.
-    path = (kit / "path.rs").read_text()
-    links = (files / "links.rs").read_text()
+    path = (kit / "path.rs").read_text(encoding="utf8")
+    links = (files / "links.rs").read_text(encoding="utf8")
     classify = function(links, "pub fn classify(")
     artifact = 'if browser_policy::preview::artifact_link(href, "").is_some()'
     assert artifact in classify
@@ -26,12 +26,12 @@ def resolver(tmp):
         path[path.index("pub const SEPARATORS"):path.index("/// " + chr(96) + "encodeFilePath")],
         path[path.index("pub fn windows("):],
         "}",
-        "mod machine_path {", (kit / "machine_path.rs").read_text(), "}",
-        "mod parse {", (files / "links/parse.rs").read_text(), "}",
+        "mod machine_path {", (kit / "machine_path.rs").read_text(encoding="utf8"), "}",
+        "mod parse {", (files / "links/parse.rs").read_text(encoding="utf8"), "}",
         "use path::is_absolute; use parse::*;",
         "mod data {",
-        function((desktop / "crates/opencode-search/src/file_rank.rs").read_text(), "pub fn normalize_path("),
-        function((files / "data.rs").read_text(), "pub fn relative_path("), "}",
+        function((desktop / "crates/opencode-search/src/file_rank.rs").read_text(encoding="utf8"), "pub fn normalize_path("),
+        function((files / "data.rs").read_text(encoding="utf8"), "pub fn relative_path("), "}",
         "#[derive(Debug)]", function(links, "pub enum Link {"),
         classify.replace(artifact, "if false"),
         """
@@ -51,9 +51,15 @@ fn main() {
 
 probe = """
         const names604 = ["Sample File.pdf", "Slides.pptx"]
-        const root604 = location.directory
-        yield* projects.update({ projectID: atlas.id, selection: { files: names604, folders: [] } })
-        const chat604 = yield* sessions.create({ location, model, title: "Citation" })
+        const deals604 = yield* SameDeal.make
+        const opened604 = yield* deals604.open(AbsolutePath.make(process.env.OD_ROOT!))
+        const root604 = opened604.directory
+        const active604 = yield* projects.resolve(root604)
+        const openedLocation604 = { directory: root604, project: active604 }
+        console.log("OBS project.open",JSON.stringify({request:process.env.OD_ROOT, returned:opened604.directory, bound:location.directory,status:opened604.status}))
+        if (root604.toLowerCase() !== location.directory.toLowerCase()) throw new Error("Unexpected project root")
+        yield* projects.update({ projectID: active604.id, selection: { files: names604, folders: [] } })
+        const chat604 = yield* sessions.create({ location: openedLocation604, model, title: "Citation" })
         const check604 = yield* Citation.make
         const db604 = yield* Database.Service
         const scope604 = yield* Diligence.scopeFor(db604.db, chat604.id)
@@ -73,6 +79,10 @@ probe = """
               return {full,real,bytes,allowed}
             } catch(e) { return {full, error:String(e)} }
           })
+          // A plain presentation link also uses this path for the separate Files viewer.
+          const viewer604 = path.resolve(root604,path604)
+          const exists604 = yield* Effect.promise(()=>fs604.stat(viewer604).then(s=>s.isFile(),()=>false))
+          console.log("OBS target", JSON.stringify({name, viewer604, exists604}))
           const direct = yield* check604(chat604.id, {file:name})
           const resolved = yield* check604(chat604.id, {file:path604})
           const page = pdf ? {
@@ -110,15 +120,16 @@ with tempfile.TemporaryDirectory() as temp:
     root.mkdir(exist_ok=True)
     for source,target in [("pdf/plain.pdf","Sample File.pdf"),("office/deck.pptx","Slides.pptx"),("pdf/plain.pdf","Other.pdf")]:
         shutil.copyfile(core/"test/fixtures"/source,root/target)
-    src = (core/"test/diligence/connection.ts").read_text()
+    src = (core/"test/diligence/connection.ts").read_text(encoding="utf8")
     anchor = '        const empty = yield* sessions.create({ location, model, title: "Empty" })'
     assert src.count(anchor)==1
     src = src.replace(anchor,probe+anchor).replace('path.join(path.dirname(file), "Atlas")','dir604')
-    src = src.replace("      KV.node,", "      FileAccess.node, Permission.node, AppProcess.node, KV.node,")
+    src = src.replace("      KV.node,", "      Global.node, FileAccess.node, Permission.node, AppProcess.node, KV.node,")
     fixture = core/"test/diligence/observe604.ts"
     assert not fixture.exists()
     try:
         fixture.write_text('''
+import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Citation } from "@opencode/core/diligence/citation"
 import { FileAccess } from "@opencode/core/file-access"
 import { Permission } from "@opencode/core/permission"
@@ -129,9 +140,8 @@ const dir604 = process.env.OD_CANONICAL ? await FSUtil.resolveAsync(process.env.
 ''' + src,encoding="utf8")
         cases = [("local", root)]
         if len(sys.argv)>2:
-            cases.extend([("unc",sys.argv[2]), ("drive",sys.argv[3]), ("drive-real",sys.argv[3])])
+            cases.extend([("unc",sys.argv[2]), ("drive-real",sys.argv[3])])
         results = [run(tmp,exe,mode,d,fixture) for mode,d in cases]
         if any(results): sys.exit(1)
     finally:
         fixture.unlink()
-
