@@ -1,0 +1,137 @@
+"""One-off #604 diagnostic. Run from repo root. Never merge this branch."""
+import json, os, shutil, subprocess, sys, tempfile, uuid
+from pathlib import Path
+
+repo = Path.cwd()
+core = repo / "packages/core"
+desktop = repo / "packages/desktop"
+files = desktop / "features/files/src"
+kit = desktop / "crates/opencode-kit/src"
+
+def function(src, signature):
+    start = src.index(signature)
+    return src[start:src.index("\n}", start)+2]
+
+def resolver(tmp):
+    # Compile the actual path-handling functions, without the desktop UI.
+    # Inputs are simple relative file links. No generated artifacts or plugin URLs.
+    path = (kit / "path.rs").read_text()
+    links = (files / "links.rs").read_text()
+    classify = function(links, "pub fn classify(")
+    artifact = 'if browser_policy::preview::artifact_link(href, "").is_some()'
+    assert artifact in classify
+    src = "\n".join([
+        "extern crate self as opencode_kit;",
+        "mod path {",
+        path[path.index("pub const SEPARATORS"):path.index("/// " + chr(96) + "encodeFilePath")],
+        path[path.index("pub fn windows("):],
+        "}",
+        "mod machine_path {", (kit / "machine_path.rs").read_text(), "}",
+        "mod parse {", (files / "links/parse.rs").read_text(), "}",
+        "use path::is_absolute; use parse::*;",
+        "mod data {",
+        function((desktop / "crates/opencode-search/src/file_rank.rs").read_text(), "pub fn normalize_path("),
+        function((files / "data.rs").read_text(), "pub fn relative_path("), "}",
+        "#[derive(Debug)]", function(links, "pub enum Link {"),
+        classify.replace(artifact, "if false"),
+        """
+fn main() {
+    let a: Vec<_> = std::env::args().collect();
+    match classify(&a[2], "", &a[1], "") {
+        Link::Inside{path,..} => println!("inside|{path}"),
+        Link::Outside{path,..} => println!("outside|{path}"),
+        x => panic!("{x:?}"),
+    }
+}"""])
+    rs = tmp / "resolver.rs"
+    rs.write_text(src, encoding="utf8")
+    exe = tmp / "resolver.exe"
+    subprocess.run(["rustc","--edition=2024","-Awarnings",rs,"-o",exe],cwd=tmp,check=True)
+    return exe
+
+probe = """
+        const names604 = ["Sample File.pdf", "Slides.pptx"]
+        const root604 = location.directory
+        yield* projects.update({ projectID: atlas.id, selection: { files: names604, folders: [] } })
+        const chat604 = yield* sessions.create({ location, model, title: "Citation" })
+        const check604 = yield* Citation.make
+        const db604 = yield* Database.Service
+        const scope604 = yield* Diligence.scopeFor(db604.db, chat604.id)
+        console.log("OBS roots", JSON.stringify({opened: process.env.OD_ROOT, session: root604, project: atlas.canonical, selected: scope604?.files}))
+        for(const name of names604) {
+          const pdf = name.endsWith(".pdf")
+          const href = encodeURIComponent(name)+(pdf?"#page=1":"")
+          const resolver604 = Bun.spawnSync([process.env.OD_RESOLVER!,root604,href])
+          if(resolver604.exitCode) throw new Error(resolver604.stderr.toString())
+          const [kind, path604] = resolver604.stdout.toString().trim().split("|")
+          const access604 = yield* Effect.promise(async()=>{
+            const full = path.resolve(root604,name)
+            try {
+              const real = await fs604.realpath(full)
+              const bytes = (await fs604.readFile(full)).length
+              const allowed = await Diligence.resolveRead(scope604!, name, "file").catch(e => e.message)
+              return {full,real,bytes,allowed}
+            } catch(e) { return {full, error:String(e)} }
+          })
+          const direct = yield* check604(chat604.id, {file:name})
+          const resolved = yield* check604(chat604.id, {file:path604})
+          const page = pdf ? {
+            directPage: (yield* check604(chat604.id,{file:name,location:"Page 1"})).status,
+            resolvedPage: (yield* check604(chat604.id,{file:path604,location:"Page 1"})).status,
+          } : {}
+          console.log("OBS file",JSON.stringify({href,kind,target:path604,...access604,direct:direct.status,resolved:resolved.status,...page}))
+        }
+        console.log("OBS unselected", (yield* check604(chat604.id, {file:"Other.pdf"})).status)
+        return
+"""
+
+def run(tmp, exe, mode, directory, fixture):
+    home = tmp / mode
+    home.mkdir()
+    installation = home / "installation.json"
+    installation.write_text(json.dumps(dict(id=str(uuid.uuid4()),state="setup")))
+    env = dict(os.environ, HOME=str(home), TMPDIR=str(home), TEMP=str(home), TMP=str(home),
+               OPENDILIGENCE_INSTALLATION=str(installation), OPENCODE_CLIENT="desktop",
+               OPENCODE_FLAGS="network_drives", SCENARIO="north-sessions", OD_ROOT=str(directory),
+               OD_RESOLVER=str(exe), OD_CANONICAL="1" if mode.endswith("real") else "")
+    p = subprocess.run(["bun","test","--preload",str(core/"test/diligence/preload.ts"),
+                        "--timeout","45000",str(fixture)],cwd=core,env=env,capture_output=True,timeout=80)
+    print(mode, p.returncode)
+    for line in (p.stdout+p.stderr).decode(errors="replace").splitlines():
+        if line.startswith("OBS ") or p.returncode: print(line[:800])
+    return p.returncode or b"OBS unselected" not in p.stdout
+
+with tempfile.TemporaryDirectory() as temp:
+    tmp = Path(temp)
+    exe = resolver(tmp)
+    for example in ["C:/Deals/Atlas", "//server/share/Atlas", "Z:/Atlas"]:
+        subprocess.run([exe,example,"Sample%20File.pdf#page=1"],check=True)
+    root = Path(sys.argv[1]) if len(sys.argv)>1 else tmp / "deal"
+    root.mkdir(exist_ok=True)
+    for source,target in [("pdf/plain.pdf","Sample File.pdf"),("office/deck.pptx","Slides.pptx"),("pdf/plain.pdf","Other.pdf")]:
+        shutil.copyfile(core/"test/fixtures"/source,root/target)
+    src = (core/"test/diligence/connection.ts").read_text()
+    anchor = '        const empty = yield* sessions.create({ location, model, title: "Empty" })'
+    assert src.count(anchor)==1
+    src = src.replace(anchor,probe+anchor).replace('path.join(path.dirname(file), "Atlas")','dir604')
+    src = src.replace("      KV.node,", "      FileAccess.node, Permission.node, AppProcess.node, KV.node,")
+    fixture = core/"test/diligence/observe604.ts"
+    assert not fixture.exists()
+    try:
+        fixture.write_text('''
+import { Citation } from "@opencode/core/diligence/citation"
+import { FileAccess } from "@opencode/core/file-access"
+import { Permission } from "@opencode/core/permission"
+import { AppProcess } from "@opencode/util/process"
+import fs604 from "node:fs/promises"
+import { FSUtil } from "@opencode/util/fs-util"
+const dir604 = process.env.OD_CANONICAL ? await FSUtil.resolveAsync(process.env.OD_ROOT!) : process.env.OD_ROOT!
+''' + src,encoding="utf8")
+        cases = [("local", root)]
+        if len(sys.argv)>2:
+            cases.extend([("unc",sys.argv[2]), ("drive",sys.argv[3]), ("drive-real",sys.argv[3])])
+        results = [run(tmp,exe,mode,d,fixture) for mode,d in cases]
+        if any(results): sys.exit(1)
+    finally:
+        fixture.unlink()
+

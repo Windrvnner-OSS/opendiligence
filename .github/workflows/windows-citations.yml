@@ -1,0 +1,51 @@
+# Temporary #604 investigation only. Never merge.
+name: Windows citation diagnostic
+on:
+  push:
+    branches: [windows-citations]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Prepare checkout
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: 'false'
+          install-flags: '--ignore-scripts'
+      - name: Compare the same files locally, on loopback SMB and on a mapped drive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP "SampleShare"
+          $deal = Join-Path $dir "Atlas"
+          New-Item -ItemType Directory -Path $deal -Force | Out-Null
+          $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          $share = "Sample" + $env:GITHUB_RUN_ID
+          $unc = "\\$env:COMPUTERNAME\$share"
+          $drive = (90..80 | ForEach-Object { [string][char]$_ } | Where-Object { !(Get-PSDrive -Name $_ -ErrorAction SilentlyContinue) } | Select-Object -First 1) + ":"
+          if ($drive.Length -ne 2) { throw "No unused drive" }
+          New-SmbShare -Name $share -Path $dir -FullAccess $account | Out-Null
+          try {
+            net.exe use $drive $unc /persistent:no
+            if ($LASTEXITCODE) { throw "Mapping failed" }
+            try {
+              bun --version
+              rustc --version
+              python -Bu observe604.py $deal "$unc\Atlas" "$drive\Atlas"
+              if ($LASTEXITCODE) { throw "Diagnostic did not finish" }
+            } finally {
+              net.exe use $drive /delete /y
+            }
+          } finally {
+            Remove-SmbShare -Name $share -Force
+          }
+
