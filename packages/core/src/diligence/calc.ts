@@ -278,47 +278,50 @@ export const make = Effect.gen(function* () {
         message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
       })
     return yield* Effect.gen(function* () {
-      clearTimeout(timer)
-      const running = active && (yield* active.worker.running.pipe(Effect.orElseSucceed(() => false)))
-      const key = JSON.stringify([live.id, live.source, live.revision, digest])
-      if (active && (live.reset || active.key !== key || !running)) yield* discard()
-      const fresh = !active
-      if (!active) {
-        const scope = yield* Scope.fork(parent)
-        const worker = yield* launch(proc, ext, true).pipe(
-          Scope.provide(scope),
-          Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)),
-        )
-        active = {
-          id: live.id,
-          project: live.project,
-          revision: live.revision,
-          key,
-          scope,
-          worker,
-          source: live.source,
-          stamp: stable,
-          digest,
+      if (stable && (yield* stamp) !== stable)
+        return yield* new ToolFailure({
+          message: "The source workbook changed while waiting for Calc. Retry the read.",
+        })
+      return yield* Effect.gen(function* () {
+        clearTimeout(timer)
+        const running = active && (yield* active.worker.running.pipe(Effect.orElseSucceed(() => false)))
+        const key = JSON.stringify([live.id, live.source, live.revision, digest])
+        if (active && (live.reset || active.key !== key || !running)) yield* discard()
+        const fresh = !active
+        if (!active) {
+          const scope = yield* Scope.fork(parent)
+          const worker = yield* launch(proc, ext, true).pipe(
+            Scope.provide(scope),
+            Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)),
+          )
+          active = {
+            id: live.id,
+            project: live.project,
+            revision: live.revision,
+            key,
+            scope,
+            worker,
+            source: live.source,
+            stamp: stable,
+            digest,
+          }
         }
-      }
-      const answer = yield* active.worker.send(
-        request,
-        fresh ? [...live.replay, ...request.changes] : request.changes,
-        fresh ? bytes : undefined,
-      )
-      active.stamp = stable
-      const current = active
-      timer = setTimeout(
-        () =>
-          Effect.runFork(Effect.suspend(() => (active === current ? discard() : Effect.void)).pipe(lock.withPermit)),
-        120000,
-      )
-      timer.unref()
-      return { ...answer, digest, ...(stable && { stamp: stable }) }
-    }).pipe(
-      Effect.onError(() => discard(live.id, live.source)),
-      lock.withPermit,
-    )
+        const answer = yield* active.worker.send(
+          request,
+          fresh ? [...live.replay, ...request.changes] : request.changes,
+          fresh ? bytes : undefined,
+        )
+        active.stamp = stable
+        const current = active
+        timer = setTimeout(
+          () =>
+            Effect.runFork(Effect.suspend(() => (active === current ? discard() : Effect.void)).pipe(lock.withPermit)),
+          120000,
+        )
+        timer.unref()
+        return { ...answer, digest, ...(stable && { stamp: stable }) }
+      }).pipe(Effect.onError(() => discard(live.id, live.source)))
+    }).pipe(lock.withPermit)
   })
   const revoke = (project: string, revision: string) =>
     Effect.suspend(() => (active?.project === project && active.revision !== revision ? discard() : Effect.void)).pipe(
