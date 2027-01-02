@@ -15,7 +15,7 @@ fn word(ns: ResolveResult<'_>) -> bool {
     matches!(ns, ResolveResult::Bound(uri) if uri.as_ref() == WORD)
 }
 
-impl Text {
+impl Text<'_> {
     // BetterOffice anchors this diagnostic to a table, not a specific continuation cell.
     pub(super) fn hidden_merge(&mut self, anchor: Option<&Anchor>) {
         if let Some(Anchor::Table { story, table_index }) = anchor {

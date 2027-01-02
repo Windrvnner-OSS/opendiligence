@@ -21,7 +21,8 @@ const reader = (bun: string) => `#!${bun}
 const rows = (await Bun.stdin.json()).flatMap((sheet) =>
   Object.entries(sheet.cells).map(([cell, value]) => [sheet.name + "!" + cell, String(value)]),
 )
-process.stdout.write(JSON.stringify([rows, [], false]))
+for (const [label, value] of rows) process.stdout.write(JSON.stringify(["row", label, value]) + "\\n")
+process.stdout.write(JSON.stringify(["end", [], false]) + "\\n")
 `
 
 // Windows runs only a real executable as the workbook component, not a script.

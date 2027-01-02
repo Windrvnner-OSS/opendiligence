@@ -45,13 +45,27 @@ const DocumentInput = Schema.Struct({
       "Recognize English text locally on the requested PDF pages, or all pages if omitted. Returns text without uploading the PDF.",
   }),
   pages: Schema.optionalKey(Schema.String).annotate({
-    description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',
+    description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Offset and limit page within that range.',
+  }),
+  location: Schema.optionalKey(Schema.String).annotate({
+    description:
+      'Office source label to start at, such as "Paragraph 200", "Slide 40", "Sheet1", or "Sheet1!A100". Use limit to control the number of lines.',
   }),
   vba: Schema.optionalKey(Schema.String).annotate({
     description:
       'Read embedded Excel VBA source instead of cells. Use "*" for all modules or an exact module name. Supports offset and limit. Never runs or approves code.',
   }),
 })
+// North receives the original only for an unrestricted document read.
+export const northOriginalAllowed = (
+  input: ReadToolFileSystem.PageInput & { ocr?: boolean; pages?: string; vba?: string; location?: string },
+) =>
+  !ReadToolFileSystem.isExcerpt(input) &&
+  !input.ocr &&
+  input.pages === undefined &&
+  input.vba === undefined &&
+  input.location === undefined
+
 type Missing = { input: string; requested: FileAccess.Target; context: FileAccess.Invocation }
 
 const description = (codemode: boolean) =>
@@ -106,7 +120,7 @@ export const Plugin = {
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: scoped
-            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. For scans with little or no readable text, retry with ocr=true. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
+            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Use location to start at an Office paragraph, slide, sheet, or cell. For PDFs, offset and limit read text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. For scans with little or no readable text, retry with ocr=true. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
             : description(false),
           input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
@@ -193,13 +207,21 @@ export const Plugin = {
                   model &&
                   model.providerID === "cohere-north" &&
                   NorthFiles.supports(resource) &&
-                  !ReadToolFileSystem.isExcerpt(input) &&
-                  !("ocr" in input && input.ocr) &&
-                  !("pages" in input) &&
-                  !("vba" in input) &&
+                  northOriginalAllowed(input) &&
                   !(yield* Documents.WholeText)
                     ? resource
                     : undefined
+                if (
+                  "location" in input &&
+                  input.location !== undefined &&
+                  (!info ||
+                    info.type !== "file" ||
+                    !Documents.supports(resource) ||
+                    [".pdf", ".doc", ".ppt"].includes(path.extname(resource).toLowerCase()))
+                )
+                  return yield* new ToolFailure({
+                    message: "The location option is for supported Office documents only.",
+                  })
                 if (proc && info?.type === "file" && Documents.supports(resource)) {
                   const doc = yield* Documents.read(
                     proc,

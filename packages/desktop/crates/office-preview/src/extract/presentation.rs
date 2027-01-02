@@ -7,13 +7,17 @@ use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 
 use super::{HIDDEN_MERGED, MERGED_ABOVE, MERGED_LEFT, Text, chart};
 
-impl Text {
+impl Text<'_> {
     pub(super) fn presentation(&mut self, bytes: &[u8]) -> Result<()> {
         let options = PptxExportOptions {
             include_hidden_slides: Some(false),
             include_hidden_shapes: Some(false),
             include_notes: Some(true),
             include_comments: Some(true),
+            // BetterOffice does not expose scoped slide exports yet. Its largest supported
+            // snapshot covers more slides while still reporting truncation beyond that limit.
+            max_blocks: self.stream.as_ref().map(|_| 1_000_000),
+            max_bytes: self.stream.as_ref().map(|_| 67_108_864),
             ..Default::default()
         };
         let content = export_pptx_structured(bytes, &options)?;

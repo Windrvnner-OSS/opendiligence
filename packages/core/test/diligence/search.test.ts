@@ -177,6 +177,14 @@ test("a match in a workbook comes with its row", () => {
           .join(""),
       ),
     )
+  const compact = Buffer.from(labels.join("\n") + "\n")
+  let labelOffset = 0
+  let valueOffset = 0
+  for (let i = 0; i < cells.length; i++) {
+    expect(DealSearch.rowCompact(compact, values, labelOffset, valueOffset)).toBe(row(i + 1))
+    labelOffset = compact.indexOf(10, labelOffset) + 1
+    valueOffset = values.indexOf(10, valueOffset) + 1
+  }
   expect(row(2)).toBe(" | [Hidden column] B5: 120 | C5: 130")
   expect(row(4)).toBe(" | A5: Adjusted EBITDA | [Hidden column] B5: 120")
   expect(row(1)).toBe("")

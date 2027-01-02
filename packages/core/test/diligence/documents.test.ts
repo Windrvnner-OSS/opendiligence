@@ -12,6 +12,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Pdf } from "@opencode/core/pdf"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
+import { northOriginalAllowed, toModelContent } from "@opencode/core/tool/plugin/read"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Hash } from "@opencode/util/hash"
 import { AppProcess } from "@opencode/util/process"
@@ -296,6 +297,24 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
     const prefix = "Page 1: "
     expect(lines.every((line) => line.startsWith(prefix))).toBe(true)
     expect(lines.map((line) => line.slice(prefix.length)).join("")).toBe(expected)
+
+    const firstRange = yield* Documents.read(proc, files, file, "long.pdf", { pages: "1" })
+    if (firstRange.output.type !== "text" || !firstRange.output.next) throw new Error("Missing range continuation")
+    expect(firstRange.continuation).toBe(`pages="1" and offset=${firstRange.output.next}`)
+    expect(toModelContent("long.pdf", undefined, firstRange.output, firstRange.continuation)).toContain(
+      `[Output truncated. Continue reading with pages="1" and offset=${firstRange.output.next}]`,
+    )
+    const nextRange = yield* Documents.read(proc, files, file, "long.pdf", {
+      pages: "1",
+      offset: firstRange.output.next,
+    })
+    if (nextRange.output.type !== "text") throw new Error("Expected continued PDF range")
+    expect(
+      [firstRange.output.content, nextRange.output.content]
+        .flatMap((content) => content.split("\n"))
+        .map((line) => line.slice(prefix.length))
+        .join(""),
+    ).toBe(expected)
   }),
 )
 
@@ -515,7 +534,15 @@ const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42", war
         stderrTruncated: false,
       }
     })
-  return { proc: { ...proc, run }, release: Deferred.succeed(release, undefined), state }
+  const runStream: AppProcess.Interface["runStream"] = () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        state.runs++
+        yield* Deferred.await(release)
+        return Stream.make(JSON.stringify(["row", "Model!A1", value]), JSON.stringify(["end", warnings, dated]))
+      }),
+    )
+  return { proc: { ...proc, run, runStream }, release: Deferred.succeed(release, undefined), state }
 })
 
 it.live("Word previews verify framework directory links without counting their contents twice", () =>
@@ -743,15 +770,16 @@ it.live("distinguishes omitted scans from nonexistent pages above the PDF attach
             expect(result.warning?.summary).toBe("Some content not read")
           }
           const scan = yield* read("2-3").pipe(Effect.flip)
-          expect(scan.message).toContain(mixed ? "pages 2–3" : "pages 1–3")
+          expect(scan.message).toContain("pages 2–3")
           expect(scan.message).toContain("20 MiB")
           expect((yield* read("4").pipe(Effect.flip)).message).toContain("no pages 4")
           return state.reads
         }),
       )
-    expect(yield* check(true)).toBe(1)
-    expect(yield* check(false)).toBe(1)
-    expect(yield* check(false)).toBe(0)
+    // Targeted reads do not save a partial document as a full search snapshot.
+    expect(yield* check(true)).toBe(3)
+    expect(yield* check(false)).toBe(2)
+    expect(yield* check(false)).toBe(2)
   }),
 )
 
@@ -2395,26 +2423,36 @@ office("reads a workbook with more defined names than one export lists", () =>
   }),
 )
 
-office("stops at the 16 MiB output limit with a note instead of failing", () =>
+office("extracts all cells beyond the old 16 MiB output limit", () =>
   Effect.gen(function* () {
     // 600 cells of 32,000 characters: more text than Core reads from the engine.
     const text = "x".repeat(32_000)
-    const doc = yield* extractWorkbook("notes.xlsx", [
+    const bytes = workbook([
       [
         "Notes",
         Array.from(
           { length: 600 },
-          (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${text}</t></is></c></row>`,
+          (_, i) =>
+            `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${text}${i === 599 ? " LATE_MARKER" : ""}</t></is></c></row>`,
         ).join(""),
       ],
     ])
-    const kept = doc.lines.length
-    expect(kept).toBeGreaterThan(400)
-    expect(kept).toBeLessThan(600)
-    expect(doc.lines.at(-1)).toEqual([`Notes!A${kept}`, text])
-    expect(doc.notice).toContain(
-      `Export stopped at the 16 MiB text limit before Notes!A${kept + 1}; nothing from there on is covered.`,
-    )
+    const data = (yield* tmpdirScoped()).path
+    const proc = yield* AppProcess.Service
+    const open = () =>
+      launch(data, ({ files, state, store }) =>
+        Effect.gen(function* () {
+          const file = AbsolutePath.make("/notes.xlsx")
+          yield* files.write(file, bytes)
+          const doc = yield* Documents.extract(proc, files, file, "notes.xlsx", { store, deal: "atlas" })
+          expect(doc.lines.length).toBe(600)
+          expect(doc.lines.at(-1)).toEqual(["Notes!A600", text + " LATE_MARKER"])
+          expect(doc.notice ?? "").not.toContain("16 MiB text limit")
+          return state.reads
+        }),
+      )
+    expect(yield* open()).toBe(1)
+    expect(yield* open()).toBe(0)
   }),
 )
 
@@ -3459,6 +3497,313 @@ it.live("reads a PDF by its real page numbers", () =>
       )
     expect(yield* failure({ pages: "200-210" })).toContain("no pages 200-210")
     expect(yield* failure({ pages: "9-3" })).toContain('such as "12" or "12-40"')
-    expect(yield* failure({ pages: "7", offset: 3 })).toContain("Use either")
+    expect((yield* readPdf(pdf, { pages: "99-102", offset: 2, limit: 1 })).text?.content).toBe("Page 101: Clause 101")
   }),
+)
+
+it.live("searches and reads PDF text after page 2000", () =>
+  Effect.gen(function* () {
+    const pdf = pdfOf(2001, (page) => (page === 1 ? undefined : `Clause ${page}`))
+    const extracted = yield* extractFile("long.pdf", pdf)
+    expect(shown(extracted, "Page 2001")).toBe("Clause 2001")
+    expect(extracted.warnings.join(" ")).not.toContain("Extraction limit")
+    const later = yield* readPdf(pdf, { pages: "2001" })
+    expect(later.text?.content).toBe("Page 2001: Clause 2001")
+    expect(later.text?.next).toBeUndefined()
+    expect(later.notice).toBeUndefined()
+  }),
+)
+
+it.live("range excerpts do not send pages to a visual reader", () =>
+  Effect.gen(function* () {
+    const app = yield* readerOf(
+      pdfOf(
+        2,
+        (page) => (page === 1 ? undefined : "Clause 2"),
+        (page) => page === 2,
+      ),
+    )
+    yield* app.search
+    const result = yield* app.read({ pages: "2", offset: 1, limit: 1 })
+    expect(result.text).toBe("Page 2: Clause 2")
+    expect(result.attachment).toBeUndefined()
+    expect(app.asked).toEqual([])
+    expect(result.notice).not.toContain("page 1")
+  }),
+)
+
+it.live("cached PDF range reads do not reread the source", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ files, state, store }) =>
+      Effect.gen(function* () {
+        const proc = yield* AppProcess.Service
+        const file = AbsolutePath.make("/cached.pdf")
+        yield* files.write(
+          file,
+          pdfOf(2, (page) => (page === 1 ? undefined : "Clause 2")),
+        )
+        const saved = { store, deal: "atlas" }
+        yield* Documents.text(proc, files, file, "cached.pdf", saved)
+        yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
+        yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
+        expect(state.reads).toBe(1)
+      }),
+    )
+  }),
+)
+
+it.live("does not cache an incomplete Office stream", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/incomplete.xlsx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      let attempts = 0
+      const runStream: AppProcess.Interface["runStream"] = () => {
+        attempts++
+        if (attempts === 1) return Stream.make(JSON.stringify(["row", "Sheet!A1", "prefix"]))
+        if (attempts === 2)
+          return Stream.concat(
+            Stream.make(JSON.stringify(["row", "Sheet!A1", "prefix"]), JSON.stringify(["end", [], false])),
+            Stream.fail(new AppProcess.AppProcessError({ command: "engine", exitCode: 1 })),
+          )
+        return Stream.make(JSON.stringify(["row", "Sheet!A1", "complete"]), JSON.stringify(["end", [], false]))
+      }
+      const engine = { ...proc, runStream }
+      const failure = yield* Documents.extract(engine, files, file, "incomplete.xlsx").pipe(Effect.flip)
+      expect(failure.message).toContain("incomplete or invalid stream")
+      yield* Documents.extract(engine, files, file, "incomplete.xlsx").pipe(Effect.flip)
+      expect((yield* Documents.extract(engine, files, file, "incomplete.xlsx")).lines).toEqual([
+        ["Sheet!A1", "complete"],
+      ])
+      expect(attempts).toBe(3)
+    }),
+  ),
+)
+
+it.live("starts an Office read at its source location", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/location.xlsx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      const runStream: AppProcess.Interface["runStream"] = () =>
+        Stream.make(
+          JSON.stringify(["row", "Missing FY!A1", "wrong missing sheet"]),
+          JSON.stringify(["row", "Sheet!A100!B2", "wrong sheet"]),
+          JSON.stringify(["row", "Sheet!2026!A1", "other"]),
+          JSON.stringify(["row", "Sheet!A1", "first"]),
+          JSON.stringify(["row", "[Hidden row] Sheet!A100", "target"]),
+          JSON.stringify(["end", [], false]),
+        )
+      const doc = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "Sheet!A100",
+        limit: 1,
+      })
+      expect(doc.output.type).toBe("text")
+      if (doc.output.type === "text") expect(doc.output.content).toContain("target")
+      const sheet = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "Sheet",
+        limit: 1,
+      })
+      if (sheet.output.type !== "text") throw new Error("Expected text")
+      expect(sheet.output.content).toContain("first")
+      const hidden = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "[Hidden row] Sheet!A100",
+      })
+      if (hidden.output.type !== "text") throw new Error("Expected text")
+      expect(hidden.output.content).toContain("target")
+      expect(hidden.output.content).not.toContain("wrong sheet")
+      const missingSheet = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "Missing",
+        limit: 1,
+      }).pipe(Effect.flip)
+      expect(missingSheet.message).toContain("No extracted location")
+      const deck = AbsolutePath.make("/location.pptx")
+      const deckFiles = Environment.makeFiles(Environment.makeMemoryDriver())
+      yield* deckFiles.write(deck, new TextEncoder().encode("fixture"))
+      const slides: AppProcess.Interface["runStream"] = () =>
+        Stream.make(
+          JSON.stringify(["row", "Slide 40 (table 1, row 1)", "table marker"]),
+          JSON.stringify(["row", "Slide 40", "later shape"]),
+          JSON.stringify(["row", "Slide 40 notes", "notes marker"]),
+          JSON.stringify(["end", [], false]),
+        )
+      const slide = yield* Documents.read({ ...proc, runStream: slides }, deckFiles, deck, "location.pptx", {
+        location: "Slide 40",
+        limit: 1,
+      })
+      if (slide.output.type !== "text") throw new Error("Expected text")
+      expect(slide.output.content).toContain("table marker")
+      expect(slide.output.content).not.toContain("later shape")
+    }),
+  ),
+)
+
+it.live("pages compact Office text and returns an honest tail beyond EOF", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/pages.docx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      const runStream: AppProcess.Interface["runStream"] = () =>
+        Stream.fromIterable([
+          ...Array.from({ length: 150 }, (_, i) => JSON.stringify(["row", `Paragraph ${i + 1}`, `value ${i + 1}`])),
+          JSON.stringify(["end", [], false]),
+        ])
+      const engine = { ...proc, runStream }
+      const page = yield* Documents.read(engine, files, file, "pages.docx", { offset: 100, limit: 2 })
+      if (page.output.type !== "text") throw new Error("Expected text")
+      expect(page.output.offset).toBe(100)
+      expect(page.output.next).toBe(102)
+      expect(page.output.content).toContain("Paragraph 101: value 101")
+      const whole = yield* Documents.read(engine, files, file, "pages.docx", {}).pipe(
+        Effect.provideService(Documents.WholeText, true),
+      )
+      if (whole.output.type !== "text") throw new Error("Expected text")
+      expect(whole.output.lineCount).toBe(150)
+      expect(whole.output.content).toEndWith("Paragraph 150: value 150")
+      const negative = yield* Documents.read(engine, files, file, "pages.docx", { offset: -2, limit: 2 })
+      if (negative.output.type !== "text") throw new Error("Expected text")
+      expect(negative.output.offset).toBe(149)
+      expect(negative.output.content).toContain("Paragraph 150: value 150")
+      const tail = yield* Documents.read(engine, files, file, "pages.docx", { offset: 999, limit: 2 })
+      if (tail.output.type !== "text") throw new Error("Expected text")
+      expect(tail.output.offset).toBe(149)
+      expect(tail.output.next).toBeUndefined()
+      expect(tail.output.content).toContain("Paragraph 150: value 150")
+      const missing = yield* Documents.read(engine, files, file, "pages.docx", { location: "Paragraph 999" }).pipe(
+        Effect.flip,
+      )
+      expect(missing.message).toContain("No extracted location")
+    }),
+  ),
+)
+
+it.live("continues an oversized Office row at its source label", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/long-row.docx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      const runStream: AppProcess.Interface["runStream"] = () =>
+        Stream.make(
+          JSON.stringify(["row", "Paragraph 1", "é".repeat(60_000) + "ENDMARK"]),
+          JSON.stringify(["row", "Paragraph 2", "next"]),
+          JSON.stringify(["end", [], false]),
+        )
+      const engine = { ...proc, runStream }
+      const first = yield* Documents.read(engine, files, file, "long-row.docx", {})
+      if (first.output.type !== "text") throw new Error("Expected text")
+      expect(first.output.next).toBe(2)
+      const later = yield* Documents.read(engine, files, file, "long-row.docx", { offset: 3 })
+      if (later.output.type !== "text") throw new Error("Expected text")
+      expect(later.output.content).toContain("Paragraph 1: ")
+      expect(later.output.content).toContain("ENDMARK")
+      expect(later.output.content).toContain("Paragraph 2: next")
+    }),
+  ),
+)
+
+it.live("keeps the complete streamed Office text across a restart", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const data = (yield* tmpdirScoped()).path
+      const proc = yield* AppProcess.Service
+      let runs = 0
+      const value = "x".repeat(32_000)
+      const runStream: AppProcess.Interface["runStream"] = () => {
+        runs++
+        return Stream.fromIterable([
+          ...Array.from({ length: 600 }, (_, i) =>
+            JSON.stringify(["row", `Notes!A${i + 1}`, i === 599 ? "LATE_MARKER" : value]),
+          ),
+          JSON.stringify(["end", [], false]),
+        ])
+      }
+      const open = () =>
+        launch(data, ({ files, store }) =>
+          Effect.gen(function* () {
+            const file = AbsolutePath.make("/large.xlsx")
+            yield* files.write(file, new TextEncoder().encode("fixture"))
+            const doc = yield* Documents.read(
+              { ...proc, runStream },
+              files,
+              file,
+              "large.xlsx",
+              { location: "Notes!A600" },
+              { store, deal: "atlas" },
+            )
+            if (doc.output.type !== "text") throw new Error("Expected text")
+            expect(doc.output.content).toContain("LATE_MARKER")
+            expect(doc.notice ?? "").not.toContain("16 MiB")
+          }),
+        )
+      yield* open()
+      yield* open()
+      expect(runs).toBe(1)
+    }),
+  ),
+)
+
+it.live("North original is excluded for an Office location read", () =>
+  Effect.sync(() => {
+    expect(northOriginalAllowed({})).toBe(true)
+    expect(northOriginalAllowed({ location: "Slide 40" })).toBe(false)
+    expect(northOriginalAllowed({ location: "Notes!A600", limit: 1 })).toBe(false)
+  }),
+)
+
+office(
+  "continues after a wide workbook row and preserves comments",
+  () =>
+    Effect.gen(function* () {
+      const column = (n: number) => {
+        let name = ""
+        while (n) {
+          n--
+          name = String.fromCharCode(65 + (n % 26)) + name
+          n = Math.floor(n / 26)
+        }
+        return name
+      }
+      const cells = Array.from(
+        { length: 16_000 },
+        (_, i) => `<c r="${column(i + 1)}1" t="inlineStr"><is><t>CELL${i + 1}_${"x".repeat(1400)}</t></is></c>`,
+      ).join("")
+      const comments = [1, 12_000, 16_000]
+        .map((n) => `<comment ref="${column(n)}1" authorId="0"><text><t>COMMENT${n}</t></text></comment>`)
+        .join("")
+      const doc = yield* extractFile(
+        "wide.xlsx",
+        workbook(
+          [
+            [
+              "Wide",
+              `<row r="1">${cells}</row><row r="2"><c r="A2" t="inlineStr"><is><t>SECOND_ROW_MARKER</t></is></c></row>`,
+            ],
+          ],
+          "",
+          "",
+          [],
+          [
+            ["xl/worksheets/_rels/sheet1.xml.rels", links([["comments", "../comments1.xml"]])],
+            [
+              "xl/comments1.xml",
+              `<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>fixture</author></authors><commentList>${comments}</commentList></comments>`,
+            ],
+          ],
+        ),
+      )
+      expect(doc.lines.length).toBe(16_001)
+      expect(doc.lines.at(-1)).toEqual(["Wide!A2", "SECOND_ROW_MARKER"])
+      for (const n of [1, 12_000, 16_000]) expect(doc.lines[n - 1]![1]).toContain(`COMMENT${n}`)
+      expect(doc.notice ?? "").not.toContain("incomplete")
+    }),
+  120_000,
 )
