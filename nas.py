@@ -67,6 +67,8 @@ with tempfile.TemporaryDirectory() as home:
     src=src.replace('const room = await tmpdir()', 'let reads=0; const room = await tmpdir()')
     src=src.replace('if (file.endsWith(".pdf")) documentReads.push', 'if (file.endsWith(".pdf")) reads++; if (file.endsWith(".pdf")) documentReads.push')
     src=src.replace('a search saves the text of text files only on a slow drive, and finds the same in it','NAS comparison')
+    src='import { Ripgrep } from "@opencode/core/ripgrep"\nimport { Entry } from "@opencode/schema/filesystem"\nimport { RelativePath } from "@opencode/core/schema"\n'+src
+    src=src.replace('      Agent.node,','      Ripgrep.node,\n      Agent.node,')
     fixture=core/'test/diligence/nas.test.ts'
     assert not fixture.exists()
     fixture.write_text(src+Path(__file__).with_suffix('.ts').read_text(encoding='utf8'),encoding='utf8')
