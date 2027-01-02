@@ -571,12 +571,13 @@ const recalculated = Effect.fnUntraced(function* (
   absolute: AbsolutePath,
   request: NonNullable<typeof Recalculation.Service>,
 ) {
-  const { size } = yield* files.stat(absolute)
-  if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
-  return yield* Effect.gen(function* () {
-    const bytes = yield* contents(files, absolute, size)
-    return yield* Calc.run(proc, path.extname(absolute).toLowerCase(), bytes, request)
-  }).pipe(engines.withPermit)
+  const stamp = files.stat(absolute).pipe(Effect.map((value) => value.stamp))
+  const load = Effect.gen(function* () {
+    const { size } = yield* files.stat(absolute)
+    if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+    return yield* contents(files, absolute, size)
+  })
+  return yield* Calc.run(proc, path.extname(absolute).toLowerCase(), load, request, stamp).pipe(engines.withPermit)
 })
 
 // Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
