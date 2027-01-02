@@ -2348,7 +2348,7 @@ office("reads a workbook with more defined names than one export lists", () =>
   }),
 )
 
-office("stops at the 16 MiB output limit with a note instead of failing", () =>
+office("extracts all cells beyond the old 16 MiB output limit", () =>
   Effect.gen(function* () {
     // 600 cells of 32,000 characters: more text than Core reads from the engine.
     const text = "x".repeat(32_000)
@@ -2357,17 +2357,14 @@ office("stops at the 16 MiB output limit with a note instead of failing", () =>
         "Notes",
         Array.from(
           { length: 600 },
-          (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${text}</t></is></c></row>`,
+          (_, i) =>
+            `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${text}${i === 599 ? " LATE_MARKER" : ""}</t></is></c></row>`,
         ).join(""),
       ],
     ])
-    const kept = doc.lines.length
-    expect(kept).toBeGreaterThan(400)
-    expect(kept).toBeLessThan(600)
-    expect(doc.lines.at(-1)).toEqual([`Notes!A${kept}`, text])
-    expect(doc.notice).toContain(
-      `Export stopped at the 16 MiB text limit before Notes!A${kept + 1}; nothing from there on is covered.`,
-    )
+    expect(doc.lines.length).toBe(600)
+    expect(doc.lines.at(-1)).toEqual(["Notes!A600", text + " LATE_MARKER"])
+    expect(doc.notice ?? "").not.toContain("16 MiB text limit")
   }),
 )
 
@@ -3455,6 +3452,7 @@ it.live("starts an Office read at its source location", () =>
       yield* files.write(file, new TextEncoder().encode("fixture"))
       const runStream: AppProcess.Interface["runStream"] = () =>
         Stream.make(
+          JSON.stringify(["row", "Sheet!2026!A1", "other"]),
           JSON.stringify(["row", "Sheet!A1", "first"]),
           JSON.stringify(["row", "[Hidden row] Sheet!A100", "target"]),
           JSON.stringify(["end", [], false]),
@@ -3471,6 +3469,24 @@ it.live("starts an Office read at its source location", () =>
       })
       if (sheet.output.type !== "text") throw new Error("Expected text")
       expect(sheet.output.content).toContain("first")
+      const hidden = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "[Hidden row] Sheet!A100",
+      })
+      if (hidden.output.type !== "text") throw new Error("Expected text")
+      expect(hidden.output.content).toContain("target")
+      const deck = AbsolutePath.make("/location.pptx")
+      const deckFiles = Environment.makeFiles(Environment.makeMemoryDriver())
+      yield* deckFiles.write(deck, new TextEncoder().encode("fixture"))
+      const slides: AppProcess.Interface["runStream"] = () =>
+        Stream.make(
+          JSON.stringify(["row", "Slide 40 (table 1, row 1)", "table marker"]),
+          JSON.stringify(["end", [], false]),
+        )
+      const slide = yield* Documents.read({ ...proc, runStream: slides }, deckFiles, deck, "location.pptx", {
+        location: "Slide 40",
+      })
+      if (slide.output.type !== "text") throw new Error("Expected text")
+      expect(slide.output.content).toContain("table marker")
     }),
   ),
 )
@@ -3499,6 +3515,10 @@ it.live("pages compact Office text and returns an honest tail beyond EOF", () =>
       if (whole.output.type !== "text") throw new Error("Expected text")
       expect(whole.output.lineCount).toBe(150)
       expect(whole.output.content).toEndWith("Paragraph 150: value 150")
+      const negative = yield* Documents.read(engine, files, file, "pages.docx", { offset: -2, limit: 2 })
+      if (negative.output.type !== "text") throw new Error("Expected text")
+      expect(negative.output.offset).toBe(149)
+      expect(negative.output.content).toContain("Paragraph 150: value 150")
       const tail = yield* Documents.read(engine, files, file, "pages.docx", { offset: 999, limit: 2 })
       if (tail.output.type !== "text") throw new Error("Expected text")
       expect(tail.output.offset).toBe(149)

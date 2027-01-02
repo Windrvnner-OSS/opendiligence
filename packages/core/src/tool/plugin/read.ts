@@ -201,9 +201,21 @@ export const Plugin = {
                   !("ocr" in input && input.ocr) &&
                   !("pages" in input) &&
                   !("vba" in input) &&
+                  !("location" in input) &&
                   !(yield* Documents.WholeText)
                     ? resource
                     : undefined
+                if (
+                  "location" in input &&
+                  input.location !== undefined &&
+                  (!info ||
+                    info.type !== "file" ||
+                    !Documents.supports(resource) ||
+                    [".pdf", ".doc", ".ppt"].includes(path.extname(resource).toLowerCase()))
+                )
+                  return yield* new ToolFailure({
+                    message: "The location option is for supported Office documents only.",
+                  })
                 if (proc && info?.type === "file" && Documents.supports(resource)) {
                   const doc = yield* Documents.read(
                     proc,

@@ -177,6 +177,37 @@ export const row = (labels: readonly string[], values: Buffer, line: number, off
   ].join("")
 }
 
+/** Read only nearby labels and values for a matching cell, bounded for extremely wide rows. */
+export const rowCompact = (labels: Buffer, values: Buffer, labelOffset: number, valueOffset: number) => {
+  const labelEnd = labels.indexOf(10, labelOffset)
+  const key = place(labels.toString("utf8", labelOffset, labelEnd))
+  if (!key) return ""
+  let first = labelOffset,
+    start = valueOffset,
+    count = 1
+  while (first > 0 && count < 1000 && valueOffset - start < 100_000) {
+    const prior = labels.lastIndexOf(10, first - 2) + 1
+    if (place(labels.toString("utf8", prior, first - 1)) !== key) break
+    first = prior
+    start = values.lastIndexOf(10, start - 2) + 1
+    count++
+  }
+  let endLabel = labelEnd,
+    end = values.indexOf(10, valueOffset),
+    lastCount = 0
+  while (endLabel + 1 < labels.length && count < 1000 && end - start < 100_000) {
+    const next = labels.indexOf(10, endLabel + 1)
+    if (next < 0 || place(labels.toString("utf8", endLabel + 1, next)) !== key) break
+    endLabel = next
+    end = values.indexOf(10, end + 1)
+    count++
+    lastCount++
+  }
+  if (end < start || end - start > 100_000) return " | ..."
+  const names = labels.toString("utf8", first, endLabel).split("\n")
+  return row(names, values.subarray(start, end + 1), count - lastCount, valueOffset - start)
+}
+
 /** What a search left out of a file, or a file it left out. */
 export type Note =
   | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }

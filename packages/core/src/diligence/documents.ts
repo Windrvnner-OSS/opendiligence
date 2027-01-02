@@ -457,7 +457,6 @@ const streamedOffice = Effect.fnUntraced(function* (
     const values: Buffer[] = []
     let labelChunk = ""
     let valueChunk = ""
-    let total = 0
     let end: { warnings: string[]; dated: boolean } | undefined
     const flush = () => {
       if (labelChunk) labels.push(Buffer.from(labelChunk))
@@ -490,9 +489,6 @@ const streamedOffice = Effect.fnUntraced(function* (
             return yield* invalid()
           const label = record[1].replace(/[\r\n\0]+/g, " ") + "\n"
           const value = record[2].replace(/[\r\n\0]+/g, " ") + "\n"
-          total += Buffer.byteLength(label) + Buffer.byteLength(value)
-          if (total > 256 * 1024 * 1024)
-            return yield* new ToolFailure({ message: "Office extracted text exceeds the 256 MiB limit." })
           labelChunk += label
           valueChunk += value
           if (labelChunk.length + valueChunk.length >= 65536) flush()
@@ -1221,6 +1217,47 @@ const readCompact = Effect.fnUntraced(function* (
   let pageBytes = 0
   let number = 0
   let requested = input.location === undefined ? input.offset || 1 : 0
+  if (requested < 0) {
+    let total = 0,
+      la = 0,
+      va = 0
+    while (la < doc.labels.length && va < doc.values.length) {
+      const le = doc.labels.indexOf(10, la),
+        ve = doc.values.indexOf(10, va)
+      if (le < 0 || ve < 0) break
+      const prefix = doc.labels.toString("utf8", la, le) + ": "
+      const value = doc.values.toString("utf8", va, ve)
+      const row = prefix + value
+      if (Buffer.byteLength(row) <= maximum) total++
+      else {
+        const prefixBytes = Buffer.byteLength(prefix)
+        const repeat = prefixBytes <= maximum - 4
+        const text = repeat ? value : row
+        const buffer = scratch.subarray(0, repeat ? maximum - prefixBytes : maximum)
+        let offset = 0
+        while (offset < text.length) {
+          offset += encoder.encodeInto(text.slice(offset), buffer).read
+          total++
+        }
+      }
+      la = le + 1
+      va = ve + 1
+    }
+    requested = Math.max(1, total + 1 + requested)
+  }
+  const target = input.location?.replace(visibilityMarkers, "")
+  const exactSheet =
+    target !== undefined &&
+    (() => {
+      for (let at = 0; at < doc.labels.length; ) {
+        const end = doc.labels.indexOf(10, at)
+        if (end < 0) break
+        const label = doc.labels.toString("utf8", at, end).replace(visibilityMarkers, "")
+        if (label.startsWith(`${target}!`) && /^[A-Z]+[1-9]\d*$/.test(label.slice(target!.length + 1))) return true
+        at = end + 1
+      }
+      return false
+    })()
   let found = input.location === undefined
   let more = false
   let la = 0
@@ -1235,7 +1272,9 @@ const readCompact = Effect.fnUntraced(function* (
     if (
       !found &&
       input.location !== undefined &&
-      (source === input.location || source.startsWith(`${input.location}!`))
+      (exactSheet
+        ? source.startsWith(`${target}!`) && /^[A-Z]+[1-9]\d*$/.test(source.slice(target!.length + 1))
+        : source === target || source.startsWith(`${target} (`))
     ) {
       found = true
       requested = number + 1
