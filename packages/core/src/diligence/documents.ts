@@ -930,21 +930,33 @@ export const read = Effect.fn("Documents.read")(function* (
   const targeted = range && ext === ".pdf" && input.vba === undefined && !(yield* WholeText)
   const extracted = targeted
     ? yield* Effect.gen(function* () {
-        const { size } = yield* files.stat(absolute)
-        const read = withPdf(files, absolute, size, (media, signal) => pdf(media, signal, range))
-        const result = yield* (attachable(size) ? engines.withPermit(read) : read).pipe(
+        const info = yield* files.stat(absolute)
+        const stamp = stamps(info, Math.floor(yield* localSerial))
+        const prior = saved && (yield* saved.store.get(absolute, [stamp.always, stamp.today]))
+        if (prior) {
+          const cached = pairs(prior)
+          const visual = prior.visual.filter(inRange)
+          const warnings = prior.warnings.flatMap((warning) => {
+            const match = /^(.*?)(pages? )([0-9–]+(?:, [0-9–]+)*)(.*)$/.exec(warning)
+            if (!match) return []
+            const pages = match[3]!.split(", ").flatMap((part) => {
+              const [first, last = first] = part.split("–").map(Number)
+              const start = Math.max(first!, range.first)
+              const end = Math.min(last!, range.last)
+              return Array.from({ length: Math.max(0, end - start + 1) }, (_, index) => start + index)
+            })
+            return pages.length ? [`${match[1]}${pageRanges(pages)}${match[4]}`] : []
+          })
+          if (warnings.length) warnings.push(...prior.warnings.filter((warning) => warning.startsWith("Inspect the original PDF") || warning.startsWith("The PDF exceeds")))
+          return { ...cached, lines: cached.lines.filter(([label]) => inRange(pageNumber(label))), visual, warnings,
+            notice: warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined }
+        }
+        const read = withPdf(files, absolute, info.size, (media, signal) => pdf(media, signal, range))
+        const result = yield* (attachable(info.size) ? engines.withPermit(read) : read).pipe(
           Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })),
         )
-        const stamp = stamps(yield* files.stat(absolute), Math.floor(yield* localSerial))
-        const prior = saved && (yield* saved.store.get(absolute, [stamp.always, stamp.today]))
-        const selected = pairs({ ...blocks(result.rows), warnings: result.warnings, visual: result.visual, pages: result.pages,
+        return pairs({ ...blocks(result.rows), warnings: result.warnings, visual: result.visual, pages: result.pages,
           notice: result.warnings.length ? `Partial review of ${resource}: ${result.warnings.join(", ")}` : undefined })
-        if (!prior) return selected
-        const cached = pairs(prior)
-        const visual = selected.visual.filter((page) => prior.visual.includes(page))
-        const reviewed = selected.visual.length > 0 && !visual.length
-        return { ...selected, lines: cached.lines.filter(([label]) => inRange(pageNumber(label))), visual,
-          warnings: reviewed ? [] : selected.warnings, notice: reviewed ? undefined : selected.notice }
       })
     : input.vba === undefined
       ? yield* extract(proc, files, absolute, resource, saved)

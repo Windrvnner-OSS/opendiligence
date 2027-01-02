@@ -3443,3 +3443,19 @@ it.live("range excerpts do not send pages to a visual reader", () =>
     expect(result.notice).not.toContain("page 1")
   }),
 )
+
+it.live("cached PDF range reads do not reread the source", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ files, state, store }) => Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const file = AbsolutePath.make("/cached.pdf")
+      yield* files.write(file, pdfOf(2, (page) => page === 1 ? undefined : "Clause 2"))
+      const saved = { store, deal: "atlas" }
+      yield* Documents.text(proc, files, file, "cached.pdf", saved)
+      yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
+      yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
+      expect(state.reads).toBe(1)
+    }))
+  }),
+)
