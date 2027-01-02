@@ -4,6 +4,7 @@ import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { DealSearch } from "@opencode/core/diligence/search"
+import { Diligence } from "@opencode/core/diligence/scope"
 import { Environment } from "@opencode/core/environment/index"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Location } from "@opencode/core/location"
@@ -307,3 +308,62 @@ test("a tool with two warnings shows one, with small notes only in its details",
   })
   expect(DealSearch.joined(old, small)).toEqual({ ...old, details: ["old.csv", "Images on page 3"] })
 })
+
+it.live("prepared selection matches the broad native glob and falls back for fresh or other patterns", () =>
+  Effect.gen(function* () {
+    const fs = yield* Effect.promise(() => import("node:fs/promises"))
+    const { Inventory } = yield* Effect.promise(() => import("@opencode/core/diligence/inventory"))
+    const { ToolSearch } = yield* Effect.promise(() => import("@opencode/core/tool/search"))
+    const tmp = yield* tmpdirScoped()
+    const environment = yield* Environment.Service
+    const ripgrep = yield* Ripgrep.Service
+    yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "Deal", "ignored"), { recursive: true }))
+    yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "Deal", "Archive"), { recursive: true }))
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "Deal", ".ignore"), "ignored/\n*.secret\n"))
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "Deal", "ignored", "a.pdf"), "a"))
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "Deal", "b.secret"), "b"))
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "Deal", "Archive", "old.pdf"), "old"))
+    const scope: Diligence.Scope = {
+      projectId: "prepared-search-test",
+      root: tmp.path,
+      revision: "1",
+      folders: ["Deal"],
+      files: [],
+      logs: [],
+    }
+    const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+    Inventory.record(scope, { listing, stamps: new Map(), refreshedAt: 1 })
+    const canRead = (file: string) => Effect.succeed(!file.endsWith("b.secret"))
+    const select = (pattern: string, hidden: boolean, fresh = false) =>
+      ToolSearch.selected(scope, canRead, ripgrep, environment, ".", pattern, hidden, fresh)
+    for (const hidden of [true, false]) {
+      const prepared = yield* select("**/*", hidden)
+      const live = yield* select("**/*", hidden, true)
+      expect(prepared.entries.map((entry) => entry.path).sort()).toEqual(live.entries.map((entry) => entry.path).sort())
+      expect([...prepared.general]).toEqual([...live.general])
+      expect(prepared.archives).toEqual(live.archives)
+    }
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "Deal", "new.pdf"), "new"))
+    expect((yield* select("**/*", true)).entries.map((entry) => String(entry.path))).not.toContain("Deal/new.pdf")
+    expect((yield* select("**/*", true, true)).entries.map((entry) => String(entry.path))).toContain("Deal/new.pdf")
+    expect((yield* select("*.pdf", true)).entries.map((entry) => String(entry.path))).toEqual(["Deal/new.pdf"])
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "Deal", "later.pdf"), "later"))
+    expect((yield* select("*.pdf", true)).entries.map((entry) => String(entry.path))).toEqual(["Deal/new.pdf"])
+    expect((yield* select("*.pdf", true, true)).entries.map((entry) => String(entry.path)).sort()).toEqual([
+      "Deal/later.pdf",
+      "Deal/new.pdf",
+    ])
+    expect(
+      (yield* ToolSearch.selected(
+        { ...scope, revision: "revoked" },
+        () => Effect.succeed(false),
+        ripgrep,
+        environment,
+        ".",
+        "*.pdf",
+        true,
+      )).entries,
+    ).toEqual([])
+    Inventory.remove(scope)
+  }),
+)

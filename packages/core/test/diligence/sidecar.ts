@@ -22,6 +22,7 @@ import { ReadAhead } from "@opencode/core/diligence/read-ahead"
 import { Installation } from "@opencode/core/diligence/installation"
 import { NorthFiles } from "@opencode/core/diligence/north-files"
 import { Diligence } from "@opencode/core/diligence/scope"
+import { Inventory } from "@opencode/core/diligence/inventory"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
@@ -2951,5 +2952,55 @@ it.live("a chat reads the rest of a long web page it opened, and no other saved 
     yield* refused(other.id, result)
     yield* refused(lead.id, path.dirname(file))
     yield* refused(lead.id, yield* record("grep", { content: [{ type: "text", text: longPage }] }))
+  }),
+)
+
+it.live("prepared search reuses document text and honors fresh requests and revocation", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const db = (yield* Database.Service).db
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const folder = path.join(location.directory, "Prepared")
+    const file = path.join(folder, "plain.pdf")
+    yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+    yield* Effect.promise(() => fs.copyFile(path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"), file))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Prepared"], files: [] } })
+    const session = yield* sessions.create({ location })
+    const selected = yield* context.select(session.id)
+    const search = (input: object) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: session.id,
+        call: { type: "tool-call", name: "grep", id: "grep", input },
+      })
+    const warm = yield* search({ pattern: "PINEAPPLE", fresh: true })
+    expect(warm.content?.[0]?.type === "text" && warm.content[0].text).toContain("PINEAPPLE")
+    const scope = yield* Diligence.current(db, project.id, location.project.directory)
+    const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+    const info = yield* Effect.promise(() => fs.stat(file, { bigint: true }))
+    Inventory.record(scope, {
+      listing,
+      stamps: new Map([["Prepared/plain.pdf", Environment.stampOf(info)]]),
+      refreshedAt: 1,
+    })
+    yield* search({ pattern: "PINEAPPLE", include: "*.pdf" })
+    const before = documentReads.length
+    yield* Effect.promise(() => fs.rm(file))
+    const cached = yield* search({ pattern: "PINEAPPLE" })
+    expect(cached.content?.[0]?.type === "text" && cached.content[0].text).toContain("PINEAPPLE")
+    expect(documentReads.length).toBe(before)
+    const filtered = yield* search({ pattern: "PINEAPPLE", include: "*.pdf" })
+    expect(filtered.content?.[0]?.type === "text" && filtered.content[0].text).toContain("PINEAPPLE")
+    expect(documentReads.length).toBe(before)
+    const fresh = yield* search({ pattern: "PINEAPPLE", fresh: true })
+    expect(fresh.content?.[0]?.type === "text" && fresh.content[0].text).not.toContain("Page 1: PINEAPPLE")
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    const revoked = yield* search({ pattern: "PINEAPPLE" })
+    expect(revoked.content?.[0]?.type === "text" && revoked.content[0].text).not.toContain("Page 1: PINEAPPLE")
+    Inventory.remove(scope)
   }),
 )

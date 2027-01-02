@@ -18,13 +18,16 @@ import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { ToolOutput } from "../../tool-output.js"
-import { RelativePath } from "../../schema.js"
+import { AbsolutePath, RelativePath } from "../../schema.js"
 import { ToolSearch } from "../search.js"
 
 export const name = "grep"
 
 export const Input = Schema.Struct({
-  fresh: Schema.optionalKey(Schema.Boolean).annotate({ description: "Search the live filesystem for the latest files and contents instead of the prepared inventory." }),
+  fresh: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Set true when the user asks for the latest or live files or contents; otherwise the prepared inventory may be used.",
+  }),
   pattern: FileSystem.GrepInput.fields.pattern
     .check(Schema.isMinLength(1, { message: "Pattern must not be empty" }))
     .annotate({
@@ -119,6 +122,7 @@ export const Plugin = {
       notes: DealSearch.Note[],
       general: Set<string>,
       files: RelativePath[],
+      stamps?: ReadonlyMap<string, string>,
     ) {
       if (!proc || !scoped || !saved) return []
       const onUnreadable = (files: readonly (string | undefined)[]) =>
@@ -336,15 +340,30 @@ export const Plugin = {
           documents,
           Effect.fnUntraced(function* (file) {
             const from = { store: saved, deal: scope.projectId, removals: saved.removals(scope.projectId) }
-            const source = yield* check(file)
-            if (!source) return yield* advance(1)
-            const doc = yield* Effect.gen(function* () {
-              if (Documents.supports(file))
-                return yield* Documents.text(proc, source.environment.files, source.absolute, file, from)
-              const text = yield* Documents.copy(source.environment.files, source.absolute, from)
-              return text && { ...text, labels: undefined }
-            }).pipe(Effect.result)
-            const current = yield* unchanged(file)
+            const version = stamps?.get(file)
+            const canRead = ToolSearch.readable(
+              access,
+              permission,
+              yield* scoped(context.sessionID),
+              Permission.invocation(context),
+            )
+            const absolute = path.resolve(scope.root, file)
+            const lookup =
+              version && Documents.supports(file) && (yield* canRead(file))
+                ? yield* Documents.prepared(from, AbsolutePath.make(absolute), file, version).pipe(Effect.result)
+                : undefined
+            const prepared = lookup && (lookup._tag === "Failure" || lookup.success !== undefined) ? lookup : undefined
+            const source = prepared ? undefined : yield* check(file)
+            if (!prepared && !source) return yield* advance(1)
+            const doc =
+              prepared ??
+              (yield* Effect.gen(function* () {
+                if (Documents.supports(file))
+                  return yield* Documents.text(proc, source!.environment.files, source!.absolute, file, from)
+                const text = yield* Documents.copy(source!.environment.files, source!.absolute, from)
+                return text && { ...text, labels: undefined }
+              }).pipe(Effect.result))
+            const current = prepared ? yield* canRead(file) : yield* unchanged(file)
             yield* advance(1)
             if (!current) return
             if (doc._tag === "Failure") {
@@ -439,6 +458,7 @@ export const Plugin = {
                   notes,
                   general,
                   selection.entries.map((item) => item.path).sort(),
+                  "stamps" in selection ? selection.stamps : undefined,
                 )
                 const visible = yield* Effect.filter(notes, (note) => canRead(note.file))
                 if (visible.length !== notes.length) general.add(ToolSearch.unpermitted)

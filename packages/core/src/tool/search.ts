@@ -76,6 +76,12 @@ export const readable = (
     return yield* permission.allows({ action: "read", resources: [source.resource], ...requester })
   })
 
+// The snapshot owns these native candidates. A refresh or selection change replaces it and drops this cache.
+const candidates = new WeakMap<
+  Inventory.Snapshot,
+  Map<string, { listing: Inventory.Listing; entries: readonly FileSystem.Entry[] }>
+>()
+
 /** Use native directory filters. The accompanying walk only supplies omissions that rg silently skips. */
 export const selected = Effect.fn("ToolSearch.selected")(function* (
   scope: Diligence.Scope,
@@ -88,19 +94,29 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
   fresh = false,
 ) {
   // This positive glob overrides ignore rules for every file and directory in rg. Other patterns retain native matching.
-  const snapshot = !fresh && input === "." && pattern === "**/*" ? Inventory.get(scope) : undefined
-  if (snapshot && !snapshot.listing.missing.length && !snapshot.listing.unread.length) {
-    const listing = snapshot.listing
+  const snapshot = !fresh && input === "." ? Inventory.get(scope) : undefined
+  const key = JSON.stringify([pattern, hidden])
+  const cached = snapshot && candidates.get(snapshot)?.get(key)
+  const broad = pattern === "**/*" && snapshot && !snapshot.listing.missing.length && !snapshot.listing.unread.length
+  if (snapshot && (cached || broad)) {
+    const listing = cached?.listing ?? snapshot.listing
     const general = new Set<string>()
     const allowed = Effect.fnUntraced(function* (file: string) {
       if (yield* canRead(file)) return true
       general.add(unpermitted)
       return false
     })
-    const files = listing.files.filter((file) => !ignored(file) && (hidden || !file.split("/").some((part) => part.startsWith("."))))
-    const entries = (yield* Effect.filter(files, allowed)).map((file) =>
-      FileSystem.Entry.make({ path: RelativePath.make(file), type: "file" }),
-    )
+    const files =
+      cached?.entries ??
+      listing.files
+        .filter(
+          (file) =>
+            !ignored(file) &&
+            !file.split("/").slice(0, -1).includes(".git") &&
+            (hidden || !file.split("/").some((part) => part.startsWith("."))),
+        )
+        .map((file) => FileSystem.Entry.make({ path: RelativePath.make(file), type: "file" }))
+    const entries = yield* Effect.filter(files, (item) => allowed(item.path))
     const links = yield* Effect.filter(listing.links, allowed)
     const folders = yield* Effect.filter(listing.archives, allowed)
     for (const note of linked(links)) general.add(note)
@@ -129,6 +145,12 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
         }
       }),
   })
+  if (snapshot && Inventory.get(scope) === snapshot && !listing.missing.length && !unread.size && !general.size) {
+    const saved = candidates.get(snapshot) ?? new Map()
+    if (saved.size >= 32) saved.delete(saved.keys().next().value!)
+    saved.set(key, { listing, entries: matches })
+    candidates.set(snapshot, saved)
+  }
   const allowed = Effect.fnUntraced(function* (file: string) {
     if (yield* canRead(file)) return true
     general.add(unpermitted)
@@ -141,5 +163,12 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
   const folders = yield* Effect.filter(listing.archives, allowed)
   for (const note of linked(links)) general.add(note)
   const archives = listing.historical ? [historicalSource] : leftOut(folders)
-  return { entries, missing, closed, general, archives }
+  return {
+    entries,
+    missing,
+    closed,
+    general,
+    archives,
+    stamps: snapshot && Inventory.get(scope) === snapshot ? snapshot.stamps : undefined,
+  }
 })

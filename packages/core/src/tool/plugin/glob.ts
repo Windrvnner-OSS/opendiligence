@@ -19,7 +19,10 @@ import { Permission } from "../../permission.js"
 export const name = "glob"
 
 export const Input = Schema.Struct({
-  fresh: Schema.optionalKey(Schema.Boolean).annotate({ description: "Search the live filesystem for the latest files and contents instead of the prepared inventory." }),
+  fresh: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Set true when the user asks for the latest or live files or contents; otherwise the prepared inventory may be used.",
+  }),
   pattern: FileSystem.GlobInput.fields.pattern.annotate({ description: "Glob pattern to match files against" }),
   path: Schema.optionalKey(RelativePath).annotate({
     description: "Directory to search. Defaults to the current working directory.",
