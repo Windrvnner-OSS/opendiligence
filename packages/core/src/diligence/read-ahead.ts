@@ -130,7 +130,7 @@ export const Plugin = {
       yield* update({ projectID: deal, phase: "listing", total: 0, processed: 0, searchable: 0 })
       yield* clean
       const scope = yield* Diligence.current(db, deal, location.project.directory)
-      const previous = Inventory.get(scope)
+      const previous = Inventory.previous(scope)
       Inventory.remove(scope)
       const startedAt = yield* Clock.currentTimeMillis
       const listing = yield* look((signal) => Diligence.list(scope, signal))

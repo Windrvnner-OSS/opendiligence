@@ -13,7 +13,7 @@ export type Snapshot = {
 }
 
 // One snapshot per open local deal, shared by its conversations in this backend process.
-const entries = new Map<string, { selection: string; snapshot: Snapshot }>()
+const entries = new Map<string, { selection: string; revision: string; snapshot: Snapshot }>()
 const key = (scope: Pick<Diligence.Scope, "projectId" | "root">) => JSON.stringify([scope.projectId, scope.root])
 const selection = (scope: Diligence.Scope) =>
   JSON.stringify([scope.revision, scope.folders.toSorted(), scope.files.toSorted()])
@@ -23,12 +23,18 @@ export function get(scope: Diligence.Scope) {
   return entry?.selection === selection(scope) ? entry.snapshot : undefined
 }
 
+/** Read-ahead may reuse versions after additions; a removal always changes the revision. */
+export function previous(scope: Diligence.Scope) {
+  const entry = entries.get(key(scope))
+  return entry?.revision === scope.revision ? entry.snapshot : undefined
+}
+
 export function record(scope: Diligence.Scope, snapshot: Snapshot) {
   const id = key(scope)
   const identity = selection(scope)
   const current = entries.get(id)
   if (current?.selection === identity && current.snapshot.refreshedAt > snapshot.refreshedAt) return
-  entries.set(id, { selection: identity, snapshot })
+  entries.set(id, { selection: identity, revision: scope.revision, snapshot })
 }
 
 export function remove(scope: Pick<Diligence.Scope, "projectId" | "root">) {
