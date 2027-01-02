@@ -7,10 +7,6 @@ permissions:
   contents: read
 jobs:
   observe:
-    strategy:
-      fail-fast: false
-      matrix:
-        files: [200, 10000]
     runs-on: windows-2025
     timeout-minutes: 32
     steps:
@@ -37,11 +33,10 @@ jobs:
             await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
           '
 
-      - name: Compare ${{ matrix.files }} files on loopback SMB
+      - name: Compare first and repeat searches on 10,000 files
         shell: pwsh
         env:
           DELAY: '5'
-          FILES: ${{ matrix.files }}
         run: |
           $ErrorActionPreference = "Stop"
           $env:TEMP = $env:RUNNER_TEMP
@@ -57,7 +52,7 @@ jobs:
           $unc = "\\$env:COMPUTERNAME\$share"
           New-SmbShare -Name $share -Path $dir -FullAccess $account | Out-Null
           try {
-            python -Bu nas.py $deal $env:FILES "$unc\Atlas"
+            python -Bu nas.py $deal 10000 "$unc\Atlas"
             if ($LASTEXITCODE) { throw "Experiment failed" }
           } finally {
             Remove-SmbShare -Name $share -Force
