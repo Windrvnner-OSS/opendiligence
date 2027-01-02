@@ -127,6 +127,9 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
     } else {
         let base = base.trim_matches('/');
         let rel = if base.is_empty() { path } else { [base, "/", path.as_str()].concat() };
+        if !file_url && let Some(path) = parse::unc_relative(dir, &rel) {
+            return Link::Inside { path, lines, heading };
+        }
         if dir.is_empty() { rel } else { [dir, "/", rel.as_str()].concat() }
     };
     let abs = is_absolute(&joined);
