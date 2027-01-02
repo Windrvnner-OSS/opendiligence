@@ -85,7 +85,7 @@ export const update = Effect.fn("Scope.update")(function* (
   const key = selectionKey(project.id, project.canonical)
   const old = storedSelection(yield* kv.get(key))
   const saved = selected(project, old)
-  if (!input) return { project: saved }
+  if (!input) return { project: saved, removed: false }
   const same =
     isDeepStrictEqual(input.folders.toSorted(), old?.folders.toSorted() ?? []) &&
     isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
@@ -97,7 +97,7 @@ export const update = Effect.fn("Scope.update")(function* (
     .map((log) => revised(existing, log))
   if (!requested && existing.length > 1 && logs.length !== existing.length) return yield* Effect.fail(chooseLog)
   const web = input.experimental?.web ?? old?.web ?? false
-  if (same && isDeepStrictEqual(logs, old?.logs ?? []) && web === (old?.web ?? false)) return { project: saved }
+  if (same && isDeepStrictEqual(logs, old?.logs ?? []) && web === (old?.web ?? false)) return { project: saved, removed: false }
   // A change to only the logs or web access does not change read access.
   const removed = [
     ...(old?.folders ?? []).filter((name) => !input.folders.includes(name)),
@@ -148,7 +148,7 @@ export const update = Effect.fn("Scope.update")(function* (
       return [saved]
     }),
   )
-  return { project: selected(project, value), retired: retired.flat() }
+  return { project: selected(project, value), retired: retired.flat(), removed: removed.length > 0 }
 })
 
 export type SavedLog = Selection["logs"][number]

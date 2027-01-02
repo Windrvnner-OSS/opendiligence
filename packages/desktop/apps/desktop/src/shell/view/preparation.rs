@@ -13,7 +13,7 @@ pub(crate) enum Progress {
 }
 
 #[derive(Default)]
-pub(crate) struct Preparations(HashMap<String, (u64, Option<Progress>)>);
+pub(crate) struct Preparations(HashMap<String, (u64, Option<(Progress, Option<i64>)>)>);
 
 impl Preparations {
     pub(crate) fn event(&mut self, data: &Value) {
@@ -29,10 +29,10 @@ impl Preparations {
             _ => return,
         };
         if self.0.get(id).is_some_and(|(last, _)| *last >= sequence) { return; }
-        self.0.insert(id.to_owned(), (sequence, next));
+        self.0.insert(id.to_owned(), (sequence, next.map(|progress| (progress, data["lastSuccessfulAt"].as_i64()))));
     }
 
-    pub(crate) fn get(&self, id: &str) -> Option<Progress> {
+    pub(crate) fn get(&self, id: &str) -> Option<(Progress, Option<i64>)> {
         self.0.get(id).and_then(|(_, progress)| progress.clone())
     }
 }
@@ -50,7 +50,7 @@ fn number(n: u64) -> String {
 /// Decorates only the project icon in the chat and draft location controls.
 pub(crate) fn badge(s: &App, p: &Pal, project: Option<&Project>, icon: El) -> El {
     let Some(project) = project else { return icon };
-    let Some(progress) = s.store.preparation(&project.id) else { return icon };
+    let Some((progress, last_success)) = s.store.preparation(&project.id) else { return icon };
     let (fraction, help) = match &progress {
         Progress::Listing => (Some(0.0), "Preparing documents for search".to_owned()),
         Progress::Preparing { total, processed } => {
@@ -64,6 +64,12 @@ pub(crate) fn badge(s: &App, p: &Pal, project: Option<&Project>, icon: El) -> El
             (None, help)
         }
     };
+    let help = match last_success {
+        Some(at) => format!("{help}\nLast refreshed: {}", opencode_i18n::date::format(
+            opencode_i18n::date::Style::DateTime, opencode_ui::style::moment(rune::LocalTime::at(at)),
+        )),
+        None => help,
+    };
     let mut target = el().absolute(-6.0, -6.0).size(28.0, 28.0).center().child(icon).help(help);
     if let Some(fraction) = fraction {
         let mut shape = Shape::new();
@@ -76,4 +82,17 @@ pub(crate) fn badge(s: &App, p: &Pal, project: Option<&Project>, icon: El) -> El
         target = target.child(canvas(shape).absolute(2.0, 2.0).size(24.0, 24.0).a11y_hidden());
     }
     el().size(16.0, 16.0).child(target)
+}
+
+/// Request a pass on the current server; progress is delivered through the preparation event.
+pub(crate) fn refresh(s: &mut App, project: &str) {
+    let project = project.to_owned();
+    s.job(move |server| {
+        let result = server.refresh_project_files(&project);
+        Box::new(move |s: &mut App, _tx: &mut rune::Tx| match result {
+            Ok(true) => {},
+            Ok(false) => crate::status_toast::fail(s, "Could not refresh files", "The deal is not open for preparation."),
+            Err(error) => crate::status_toast::fail(s, "Could not refresh files", error.to_string()),
+        }) as crate::jobs::Apply
+    });
 }

@@ -17,6 +17,8 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Documents } from "@opencode/core/diligence/documents"
+import { Inventory } from "@opencode/core/diligence/inventory"
+import { ReadAhead } from "@opencode/core/diligence/read-ahead"
 import { Installation } from "@opencode/core/diligence/installation"
 import { NorthFiles } from "@opencode/core/diligence/north-files"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -32,7 +34,7 @@ import { Form } from "@opencode/core/form"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
-import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Layer, Queue, Schedule, Stream } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { transformEnvironmentFiles } from "../fixture/environment"
@@ -44,6 +46,7 @@ import { Location } from "@opencode/core/location"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
+import { Event } from "@opencode/schema/project"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Session } from "@opencode/core/session"
@@ -91,6 +94,8 @@ const withoutFiles = [
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
 const release = Deferred.makeUnsafe<void>()
+const heldPreparation = Deferred.makeUnsafe<void>()
+const releasePreparation = Deferred.makeUnsafe<void>()
 // The files that have saved text. Other suites leave their text database in the same folder.
 const savedFiles = (data: string) => {
   const db = new SQLite(path.join(data, `opendiligence-text-${Installation.current()!.id}.db`), { readonly: true })
@@ -151,6 +156,11 @@ const it = testEffect(
               Effect.tap(() =>
                 path.basename(file) === "held.txt"
                   ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                  : Effect.void,
+              ),
+              Effect.tap(() =>
+                path.basename(file) === "held-refresh.pdf"
+                  ? Deferred.succeed(heldPreparation, undefined).pipe(Effect.andThen(Deferred.await(releasePreparation)))
                   : Effect.void,
               ),
               Effect.tap(({ bytes }) =>
@@ -1601,6 +1611,104 @@ it.live("searching and listing say which selected files they could not reach", (
   }),
 )
 
+it.live("manual refresh prepares changed documents and selection removal clears saved text", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const location = yield* Location.Service
+    const db = (yield* Database.Service).db
+    const bus = yield* Bus.Service
+    const store = yield* SavedText.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const folder = path.join(location.directory, "RefreshFixture")
+    const file = path.join(folder, "one.pdf")
+    yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+    const bytes = yield* Effect.promise(() => fs.readFile(new URL("../fixtures/pdf/plain.pdf", import.meta.url)))
+    yield* Effect.promise(() => fs.writeFile(file, bytes))
+    const events = yield* Queue.unbounded<{ phase: string; sequence: number; lastSuccessfulAt?: number }>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id),
+      Stream.runForEach(({ data }) => Queue.offer(events, data)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    const wait = (phase: string, after: number) => Effect.gen(function* () {
+      while (true) {
+        const event = yield* Queue.take(events)
+        if (event.phase === phase && event.sequence > after) return event
+      }
+    }).pipe(Effect.timeout("15 seconds"))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["RefreshFixture"], files: [] } })
+    const first = yield* wait("finished", 0)
+    expect(first.lastSuccessfulAt).toBeDefined()
+    const scope = yield* Diligence.current(db, project.id, location.directory)
+    const old = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
+    expect(old).toBeDefined()
+    yield* Effect.promise(() => fs.appendFile(file, "\n"))
+    expect(ReadAhead.refresh(project.id)).toBe(true)
+    const second = yield* wait("finished", first.sequence)
+    expect(second.lastSuccessfulAt).toBeDefined()
+    expect(second.lastSuccessfulAt!).toBeGreaterThanOrEqual(first.lastSuccessfulAt!)
+    const next = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
+    expect(next).toBeDefined()
+    expect(next).not.toBe(old)
+    const rootFile = path.join(location.directory, "root-refresh.pdf")
+    yield* Effect.promise(() => fs.writeFile(rootFile, bytes))
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["root-refresh.pdf"] } })
+    const selected = yield* wait("finished", second.sequence)
+    expect(selected.lastSuccessfulAt).toBeDefined()
+    yield* Effect.promise(() => fs.rename(rootFile, rootFile + ".moved"))
+    expect(ReadAhead.refresh(project.id)).toBe(true)
+    const incomplete = yield* wait("finished", selected.sequence)
+    expect(incomplete.lastSuccessfulAt).toBe(selected.lastSuccessfulAt)
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    const removal = yield* wait("listing", incomplete.sequence)
+    expect(removal.lastSuccessfulAt).toBe(selected.lastSuccessfulAt)
+    yield* wait("closed", removal.sequence)
+    const removed = yield* Diligence.current(db, project.id, location.directory)
+    expect(Inventory.get(removed)?.listing.files ?? []).toEqual([])
+    expect(yield* Documents.cached({ store, deal: project.id }, AbsolutePath.make(file), next!)).toBeUndefined()
+  }),
+)
+
+it.live("closing a deal stops an in-flight preparation from saving its text", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const location = yield* Location.Service
+    const store = yield* SavedText.Service
+    const bus = yield* Bus.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const folder = path.join(location.directory, "HeldRefresh")
+    const file = path.join(folder, "held-refresh.pdf")
+    yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+    yield* Effect.promise(() => fs.copyFile(new URL("../fixtures/pdf/plain.pdf", import.meta.url), file))
+    const version = Environment.stampOf(yield* Effect.promise(() => fs.stat(file, { bigint: true })))
+    const closed = yield* Deferred.make<void>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id && data.phase === "closed"),
+      Stream.runForEach(() => Deferred.succeed(closed, undefined)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* projects.update({ projectID: project.id, selection: { folders: ["HeldRefresh"], files: [] } })
+    yield* Deferred.await(heldPreparation).pipe(Effect.timeout("15 seconds"))
+    yield* ReadAhead.deactivate(project.id)
+    yield* store.remove(project.id)
+    yield* Deferred.succeed(releasePreparation, undefined)
+    yield* Deferred.await(closed).pipe(Effect.timeout("15 seconds"))
+    expect(ReadAhead.refresh(project.id)).toBe(false)
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    const settled = yield* Deferred.make<void>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id && data.phase === "closed"),
+      Stream.runForEach(() => Deferred.succeed(settled, undefined)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    ReadAhead.reopen(project.id)
+    yield* Deferred.await(settled).pipe(Effect.timeout("15 seconds"))
+    expect(yield* Documents.cached({ store, deal: project.id }, AbsolutePath.make(file), version)).toBeUndefined()
+  }),
+)
+
 it.live("a search saves the text of text files only on a slow drive, and finds the same in it", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -1944,20 +2052,25 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     // A drive that is away: its folder is missing, or an empty one is in its place.
     const away = root + "-away"
     yield* Effect.promise(() => fs.rename(root, away))
-    const reads = saved.removals(project.id)
+    const bus = yield* Bus.Service
+    const events = yield* Queue.unbounded<{ phase: string }>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id),
+      Stream.runForEach(({ data }) => Queue.offer(events, data)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    const looked = Effect.gen(function* () {
+      while ((yield* Queue.take(events)).phase !== "listing") {}
+      while (true) {
+        const phase = (yield* Queue.take(events)).phase
+        if (phase === "finished" || phase === "closed") return
+      }
+    }).pipe(Effect.timeout("10 seconds"))
     yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
-    // One look by the save, one by the read that follows it.
-    const looked = (count: number) =>
-      Effect.sync(() => saved.removals(project.id)).pipe(
-        Effect.repeat({ until: (now) => now >= reads + count, schedule: Schedule.spaced("10 millis") }),
-        Effect.timeout("10 seconds"),
-        Effect.andThen(saved.has("none", ["none"])),
-      )
-    yield* looked(2)
+    yield* looked
     yield* Effect.promise(() => fs.mkdir(root))
     yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
-    yield* looked(4)
-    yield* Effect.sleep("100 millis")
+    yield* looked
     expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
     yield* Effect.promise(async () => {
       await fs.rmdir(root)

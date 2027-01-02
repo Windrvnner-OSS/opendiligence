@@ -151,6 +151,7 @@ const Preparation = ephemeral({
     total: NonNegativeInt,
     processed: NonNegativeInt,
     searchable: NonNegativeInt,
+    lastSuccessfulAt: optional(NonNegativeInt),
   },
 })
 export const Event = { Updated, Preparation, Definitions: inventory(Updated, Preparation) }

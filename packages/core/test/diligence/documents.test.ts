@@ -685,6 +685,36 @@ const openPdf = (data: string, name: string, deal: string, bytes = longPdf()) =>
     }),
   )
 
+it.live("reuses saved searchability only for the observed document version", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ files, state, store }) =>
+      Effect.gen(function* () {
+        const proc = yield* AppProcess.Service
+        const file = AbsolutePath.make("/version.pdf")
+        yield* files.write(file, longPdf())
+        let version = ""
+        const saved = {
+          store,
+          deal: "atlas",
+          observe: (stamp: string) => {
+            version = stamp
+          },
+        }
+        expect(yield* Documents.save(proc, files, file, "version.pdf", saved)).toBe(true)
+        const reads = state.reads
+        expect(version).not.toBe("")
+        expect(yield* Documents.cached(saved, file, version)).toBe(true)
+        expect(yield* Documents.cached(saved, file, version + "changed")).toBeUndefined()
+        const direct = yield* Documents.prepared(saved, file, "version.pdf", version)
+        expect(direct?.values.toString()).toContain("FINAL MARKER")
+        expect(yield* Documents.prepared(saved, file, "version.pdf", version + "changed")).toBeUndefined()
+        expect(state.reads).toBe(reads)
+      }),
+    )
+  }),
+)
+
 it.live("distinguishes omitted scans from nonexistent pages above the PDF attachment limit", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -952,6 +982,22 @@ const keepsMarker = (data: string) =>
     ).some((bytes) => Buffer.from(bytes).includes(marker.subarray(50_000, 50_100))),
   )
 const savedFile = (data: string) => path.join(data, [...new Bun.Glob("**/*.db").scanSync(data)][0]!)
+
+it.live("maintenance only invalidates concurrent saves when it removes saved text", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ store }) => Effect.gen(function* () {
+      yield* saveMarker(store)
+      const before = store.removals("atlas")
+      yield* store.removeFiles("atlas", () => Effect.succeed([]), true)
+      expect(store.removals("atlas")).toBe(before)
+      yield* store.removeFiles("atlas", (files) => Effect.succeed(files), true)
+      expect(store.removals("atlas")).toBe(before + 1)
+      yield* store.set({ deal: "atlas", file: "/atlas.pdf", stamp: "1", text: { labels: Buffer.from(""), values: marker, warnings: [], visual: [], dated: false }, removals: before })
+      expect(yield* store.has("/atlas.pdf", ["1"])).toBe(false)
+    }))
+  }),
+)
 
 it.live("deletes the text of removed files and nothing else, also between other text", () =>
   Effect.gen(function* () {

@@ -469,6 +469,9 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
             .separator().item(Item::new("settings", t!("dialog.project.edit.title")).icon(&ic::SETTINGS_GEAR).enabled(project.is_some()));
     }
 
+    if !projectless && project.is_some() && matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local()) {
+        menu = menu.item(Item::new("refresh-files", "Refresh files"));
+    }
     let project_id = project.as_ref().map(|p| p.id.clone());
     let root = project.as_ref().map(|p| p.directory.clone());
     popup::open_drawn(s, menu, TRIGGER, tx, move |s, picked, tx| match picked {
@@ -493,6 +496,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
                 s.open_in_app(&app, "", false);
             }
         }
+        Some("refresh-files") => { if let Some(id) = project_id.as_deref() { super::preparation::refresh(s, id); } },
         Some("settings") => match root.as_deref() {
             Some(dir) => s.edit_project(dir, tx),
             None => {

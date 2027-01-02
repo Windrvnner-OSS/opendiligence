@@ -1,7 +1,11 @@
+import { ReadAhead } from "@opencode/core/diligence/read-ahead"
+import { Bus } from "@opencode/core/bus"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Project } from "@opencode/core/project"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
@@ -19,6 +23,8 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
   Effect.gen(function* () {
     const deals = yield* SameDeal.make
     const texts = yield* SavedText.Service
+    const bus = yield* Bus.Service
+    const locations = yield* LocationServiceMap.Service
     return handlers
       .handle("project.list", (ctx) => Project.Service.use((project) => project.list(ctx.query)))
       .handle("project.update", (ctx) =>
@@ -41,12 +47,36 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
               // The deal opens all the same.
               Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)),
             )
+          if (opened.status !== "ask" && opened.status !== "waiting") {
+            const project = yield* Project.Service.use((service) => service.resolve(opened.directory, { persist: false }))
+            ReadAhead.reopen(project.id)
+          }
           return opened
+        }),
+      )
+      .handle("project.refreshFiles", ({ params }) =>
+        Effect.gen(function* () {
+          if (ReadAhead.refresh(params.projectID)) return { accepted: true }
+          const projects = yield* Project.Service.use((service) => service.list())
+          const project = projects.find((item) => item.id === params.projectID)
+          if (!project || !Diligence.desktop) return { accepted: false }
+          const acquired = yield* Location.Service.pipe(
+            Effect.provide(locations.get(Location.Ref.make({ directory: project.canonical }))),
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          )
+          return { accepted: acquired && ReadAhead.request(params.projectID) }
         }),
       )
       .handle("project.removeText", ({ params }) =>
         // The defect response says why, such as that storage is in use.
-        Diligence.desktop ? texts.remove(params.projectID).pipe(Effect.orDie) : Effect.void,
+        Diligence.desktop
+          ? ReadAhead.deactivate(params.projectID).pipe(
+              Effect.provideService(Bus.Service, bus),
+              Effect.andThen(texts.remove(params.projectID)),
+              Effect.orDie,
+            )
+          : Effect.void,
       )
   }),
 )

@@ -3076,6 +3076,7 @@ declare module "opencode:plugin" {
     total: number
     processed: number
     searchable: number
+    lastSuccessfulAt?: number
   }>
 
   export type ProjectPrevious = {
@@ -5478,6 +5479,11 @@ declare module "opencode:plugin" {
             same: boolean
           } | null
         }) => Promise<ProjectOpened>
+        refreshFiles: (input: {
+          projectID: string
+        }) => Promise<{
+          accepted: boolean
+        }>
         removeText: (input: {
           projectID: string
         }) => Promise<void>

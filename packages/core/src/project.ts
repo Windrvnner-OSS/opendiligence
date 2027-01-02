@@ -392,6 +392,7 @@ const layer = Layer.effect(
       return { sheets: sheets.map(Workbook.describe) }
     })
 
+    const pendingTextCleanup = new Set<string>()
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
       // A banker choosing another root opens that project, without moving the old sessions or selection.
       if (Diligence.desktop && input.canonical) {
@@ -474,13 +475,13 @@ const layer = Layer.effect(
           Effect.mapError((message) => new WorkbookError({ message })),
         )
       })
-      const { project, retired } = yield* input.selection
+      const { project, retired, removed } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))
         : persist
       const { selection } = project
       const notices: string[] = []
       // Before the event, which makes ReadAhead read and save the files that are still selected.
-      if (Diligence.desktop && input.selection && selection)
+      if (Diligence.desktop && input.selection && (removed || pendingTextCleanup.has(project.id)) && selection)
         yield* texts
           .removeFiles(project.id, (files) =>
             Effect.succeed(
@@ -488,7 +489,9 @@ const layer = Layer.effect(
             ),
           )
           .pipe(
+            Effect.tap(() => Effect.sync(() => pendingTextCleanup.delete(project.id))),
             Effect.catchCause((cause) => {
+              pendingTextCleanup.add(project.id)
               // ReadAhead deletes it when the deal is first opened after a restart.
               notices.push(
                 "Your changes were saved, but text saved from removed files could not be deleted from this computer. OpenDiligence tries again when you open the project after restarting the app.",

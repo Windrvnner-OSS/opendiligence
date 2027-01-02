@@ -643,6 +643,12 @@ impl Server {
         Ok((location, projects, opened))
     }
 
+    /// Requests another preparation pass for an open deal.
+    pub fn refresh_project_files(&self, project: &str) -> Result<bool, WireError> {
+        self.write("POST", &format!("/api/experimental/project/{}/refresh-files", encode_component(project)), None)
+            .map(|answer| answer["accepted"].as_bool().unwrap_or(false))
+    }
+
     /// Deletes the text the server keeps of a deal's documents for searches. Its files, chats and
     /// settings stay.
     pub fn remove_project_text(&self, project: &str) -> Result<(), WireError> {
