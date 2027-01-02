@@ -2383,13 +2383,16 @@ it.live("financial models use full-precision cells and label estimates and incom
         Array.from({ length: 1000 }, (_, i) => changes[i]?.value ?? (i + 1) * 1.5),
       )
       expect((yield* model({ outputs: ["Revenue!B21"] })).outputs[0].value).toBe(120)
+      yield* model({ changes: [{ cell: "Revenue!B21", value: 121 }] })
+      expect((yield* model({ continuation: first.next }).pipe(Effect.flip)).message).toContain("page is unavailable")
+      const refreshed = yield* model({ outputs })
       const scenarios = Array.from({ length: 51 }, (_, i) => [{ cell: "Forecast!A1", value: i + 10 }])
       const batch = yield* model({ source, outputs: ["Forecast!A4"], scenarios })
       expect(batch.scenarios.map((item: { results: unknown }) => item.results)).toEqual(
         scenarios.map(([edit]) => ({ "Forecast!A4": edit!.value * 2 })),
       )
       yield* Effect.promise(() => Bun.write(path.join(location.directory, large), bytes))
-      expect((yield* model({ continuation: first.next }).pipe(Effect.flip)).message).toContain(
+      expect((yield* model({ continuation: refreshed.next }).pipe(Effect.flip)).message).toContain(
         "source workbook has changed",
       )
       yield* model({ action: "close" })

@@ -2409,34 +2409,53 @@ const debtModel = [
   ],
 ] as const
 
-calc("Calc reuses only the authorized unchanged live workbook and checks edits and continuations", () =>
-  Effect.gen(function* () {
-    const proc = yield* AppProcess.Service
-    const manager = yield* Calc.make
-    const bytes = workbook([["Inputs", row(1, number("B1", 10))]])
-    let reads = 0
-    const load = Effect.sync(() => { reads++; return bytes })
-    const live = { manager, id: "chat", source: "model", project: "deal", revision: "1", reset: false, replay: [] }
-    const request = { scenarios: [], outputs: ["Inputs!B1"], changes: [], reuse: true, live }
-    const run = (input: Calc.Request, stamp?: string) => Calc.run(proc, ".xlsx", load, input, stamp).pipe(Effect.map(JSON.parse))
-    const first = yield* run(request, "one")
-    expect(reads).toBe(1)
-    yield* run({ ...request, expected: first.digest }, "one")
-    expect(reads).toBe(1)
-    yield* run({ ...request, reuse: false, expected: first.digest, changes: [["Inputs!B1", 11]] }, "one")
-    expect(reads).toBe(2)
-    yield* run({ ...request, expected: first.digest }, "two")
-    expect(reads).toBe(3)
-    yield* manager.close("chat")
-    yield* run({ scenarios: [], outputs: [], changes: [], expected: first.digest, verifyOnly: true, pageStamp: "two" }, "two")
-    expect(reads).toBe(3)
-    yield* run({ scenarios: [], outputs: [], changes: [], expected: first.digest, verifyOnly: true, pageStamp: "two" }, "three")
-    expect(reads).toBe(4)
-    yield* run({ ...request, expected: first.digest }, "two")
-    expect(reads).toBe(5)
-    yield* run({ ...request, expected: first.digest }, undefined)
-    expect(reads).toBe(6)
-  }),
+calc(
+  "Calc reuses only the authorized unchanged live workbook and checks edits and continuations",
+  () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const manager = yield* Calc.make
+      const bytes = workbook([["Inputs", row(1, number("B1", 10))]])
+      let reads = 0
+      let source = bytes
+      const load = Effect.sync(() => {
+        reads++
+        return source
+      })
+      const live = { manager, id: "chat", source: "model", project: "deal", revision: "1", reset: false, replay: [] }
+      const request = { scenarios: [], outputs: ["Inputs!B1"], changes: [], reuse: true, live }
+      const run = (input: Calc.Request, stamp?: string) =>
+        Calc.run(proc, ".xlsx", load, input, stamp).pipe(Effect.map(JSON.parse))
+      const first = yield* run(request, "one")
+      expect(reads).toBe(1)
+      yield* run({ ...request, expected: first.digest }, "one")
+      expect(reads).toBe(1)
+      yield* run({ ...request, reuse: false, expected: first.digest, changes: [["Inputs!B1", 11]] }, "one")
+      expect(reads).toBe(2)
+      yield* run({ ...request, expected: first.digest }, "two")
+      expect(reads).toBe(3)
+      yield* manager.close("chat")
+      yield* run(
+        { scenarios: [], outputs: [], changes: [], expected: first.digest, verifyOnly: true, pageStamp: "two" },
+        "two",
+      )
+      expect(reads).toBe(3)
+      yield* run(
+        { scenarios: [], outputs: [], changes: [], expected: first.digest, verifyOnly: true, pageStamp: "two" },
+        "three",
+      )
+      expect(reads).toBe(4)
+      yield* run({ ...request, expected: first.digest }, "two")
+      expect(reads).toBe(5)
+      yield* run({ ...request, expected: first.digest }, undefined)
+      expect(reads).toBe(6)
+      source = workbook([["Inputs", row(1, number("B1", 12))]])
+      expect((yield* run({ ...request, expected: first.digest }, "changed").pipe(Effect.flip)).message).toContain(
+        "source workbook has changed",
+      )
+      expect(reads).toBe(7)
+    }),
+  120_000, // Two Calc launches authenticate the bundled runtime.
 )
 
 calc("Calc: recalculates a circular model for each scenario from the unchanged inputs", () =>

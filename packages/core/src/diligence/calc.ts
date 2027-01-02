@@ -234,20 +234,28 @@ export const make = Effect.gen(function* () {
       live: NonNullable<Request["live"]>,
     ) {
       clearTimeout(timer)
-      const same = active && request.reuse && stamp && active.stamp === stamp &&
-        active.id === live.id && active.source === live.source && active.revision === live.revision &&
-        !live.reset && (yield* active.worker.running.pipe(Effect.orElseSucceed(() => false)))
+      const running = active && (yield* active.worker.running.pipe(Effect.orElseSucceed(() => false)))
+      const same =
+        active &&
+        running &&
+        request.reuse &&
+        stamp &&
+        active.stamp === stamp &&
+        active.id === live.id &&
+        active.source === live.source &&
+        active.revision === live.revision &&
+        !live.reset
       const bytes = same ? undefined : yield* load
-      const digest = same ? active!.digest : Hash.sha256(Buffer.from(bytes!.buffer, bytes!.byteOffset, bytes!.byteLength))
+      const digest = same
+        ? active!.digest
+        : Hash.sha256(Buffer.from(bytes!.buffer, bytes!.byteOffset, bytes!.byteLength))
       if (request.checkSource) yield* request.checkSource(digest)
       if ((request.expected || request.macro) && request.expected !== digest)
-        return yield* new ToolFailure({ message: "The source workbook has changed. Confirm the new inputs before resetting the working copy." })
+        return yield* new ToolFailure({
+          message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
+        })
       const key = JSON.stringify([live.id, live.source, live.revision, digest])
-      if (
-        active &&
-        (live.reset || active.key !== key || !(yield* active.worker.running.pipe(Effect.orElseSucceed(() => false))))
-      )
-        yield* discard()
+      if (active && (live.reset || active.key !== key || !running)) yield* discard()
       const fresh = !active
       if (!active) {
         const scope = yield* Scope.fork(parent)
@@ -293,7 +301,11 @@ export const make = Effect.gen(function* () {
 })
 
 export const run = Effect.fn("Calc.run")(function* (
-  proc: AppProcess.Interface, ext: string, load: Effect.Effect<Uint8Array, ToolFailure | FileError>, request: Request, stamp?: string,
+  proc: AppProcess.Interface,
+  ext: string,
+  load: Effect.Effect<Uint8Array, ToolFailure | FileError>,
+  request: Request,
+  stamp?: string,
 ) {
   if (request.verifyOnly && stamp && request.pageStamp === stamp && request.expected)
     return JSON.stringify({ digest: request.expected, stamp })
@@ -303,10 +315,13 @@ export const run = Effect.fn("Calc.run")(function* (
   const digest = Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
   if (request.checkSource) yield* request.checkSource(digest)
   if ((request.expected || request.macro) && request.expected !== digest)
-    return yield* new ToolFailure({ message: "The source workbook has changed. Confirm the new inputs before resetting the working copy." })
+    return yield* new ToolFailure({
+      message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
+    })
   if (request.verifyOnly) return JSON.stringify({ digest, stamp })
   const answer = yield* launch(proc, ext, false).pipe(
-    Effect.flatMap((worker) => worker.send(request, request.changes, bytes)), Effect.scoped,
+    Effect.flatMap((worker) => worker.send(request, request.changes, bytes)),
+    Effect.scoped,
   )
   return JSON.stringify({ ...answer, digest, stamp })
 })
