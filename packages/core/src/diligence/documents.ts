@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
 import { ToolFailure } from "@opencode/ai/effect"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
-import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
+import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
@@ -21,7 +21,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 24
+const VERSION = 26
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -416,8 +416,115 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   version: Version,
 ) {
   const [absolute, numbers, , , size] = version
+  if (path.extname(absolute).toLowerCase() !== ".pdf")
+    return yield* streamedOffice(proc, files, absolute, size, numbers)
   const { rows, ...details } = yield* extracted(proc, files, absolute, size, numbers)
   return { ...blocks(rows), ...details }
+})
+
+// Compact each record as it arrives; only a complete, successful stream becomes a snapshot.
+const streamedOffice = Effect.fnUntraced(function* (
+  proc: AppProcess.Interface,
+  files: Environment.Files,
+  absolute: AbsolutePath,
+  size: number,
+  numbers: Numbers,
+) {
+  const ext = path.extname(absolute).toLowerCase()
+  if (!size) return yield* new ToolFailure({ message: "The document is empty." })
+  if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+  return yield* Effect.gen(function* () {
+    const bytes = yield* contents(files, absolute, size)
+    if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
+      return yield* new ToolFailure({
+        message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+      })
+    const bin = yield* engine
+    const command = ChildProcess.make(
+      bin,
+      [numbers === "full" ? "--extract-values-stream" : "--extract-stream", ext, String(yield* localSerial)],
+      {
+        cwd: path.dirname(bin),
+        extendEnv: false,
+        stdin: Stream.make(bytes),
+      },
+    )
+    const labels: Buffer[] = []
+    const values: Buffer[] = []
+    let labelChunk = ""
+    let valueChunk = ""
+    let total = 0
+    let end: { warnings: string[]; dated: boolean } | undefined
+    const flush = () => {
+      if (labelChunk) labels.push(Buffer.from(labelChunk))
+      if (valueChunk) values.push(Buffer.from(valueChunk))
+      labelChunk = ""
+      valueChunk = ""
+    }
+    const invalid = () => new ToolFailure({ message: "Office extraction returned an incomplete or invalid stream." })
+    yield* proc.runStream(command, { okExitCodes: [0], maxErrorBytes: 0 }).pipe(
+      Stream.runForEach((line) =>
+        Effect.gen(function* () {
+          const record: unknown = yield* Effect.try({ try: () => JSON.parse(line), catch: invalid })
+          if (!Array.isArray(record) || end) return yield* invalid()
+          if (
+            record.length === 3 &&
+            record[0] === "end" &&
+            Array.isArray(record[1]) &&
+            record[1].every((x: unknown) => typeof x === "string") &&
+            typeof record[2] === "boolean"
+          ) {
+            end = { warnings: record[1], dated: record[2] }
+            return
+          }
+          if (
+            record.length !== 3 ||
+            record[0] !== "row" ||
+            typeof record[1] !== "string" ||
+            typeof record[2] !== "string"
+          )
+            return yield* invalid()
+          const label = record[1].replace(/[\r\n\0]+/g, " ") + "\n"
+          const value = record[2].replace(/[\r\n\0]+/g, " ") + "\n"
+          total += Buffer.byteLength(label) + Buffer.byteLength(value)
+          if (total > 256 * 1024 * 1024)
+            return yield* new ToolFailure({ message: "Office extracted text exceeds the 256 MiB limit." })
+          labelChunk += label
+          valueChunk += value
+          if (labelChunk.length + valueChunk.length >= 65536) flush()
+        }),
+      ),
+      Effect.timeoutOrElse({
+        duration: "80 seconds",
+        orElse: () => Effect.fail(new ToolFailure({ message: "Office extraction timed out." })),
+      }),
+      Effect.mapError((error) =>
+        error instanceof ToolFailure
+          ? error
+          : new ToolFailure({
+              message:
+                error.exitCode === 2
+                  ? "Incompatible Office engine. Update Rune and retry."
+                  : ext !== ".xls" && Buffer.from(bytes.subarray(0, 8)).toString("hex") === "d0cf11e0a1b11ae1"
+                    ? "This file may be password protected or saved in an older Office format."
+                    : "Office could not open the file. It may be damaged or unsupported.",
+            }),
+      ),
+    )
+    if (!end) return yield* invalid()
+    flush()
+    const clean = (chunks: Buffer[]) => {
+      const block = Buffer.concat(chunks)
+      return block.subarray(block.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? 3 : 0)
+    }
+    return {
+      labels: clean(labels),
+      values: clean(values),
+      warnings: end.warnings,
+      dated: end.dated,
+      visual: [] as number[],
+    }
+  }).pipe(engines.withPermit)
 })
 
 function blocks(rows: readonly Row[]) {
@@ -886,6 +993,8 @@ export interface PageInput extends ReadToolFileSystem.PageInput {
   readonly ocr?: boolean
   /** Original workbook VBA, by module name or "*" for all modules. */
   readonly vba?: string
+  /** Office source label at which to start reading. */
+  readonly location?: string
 }
 
 // The page in a label such as `Page 12`, or in a line that starts with one.
@@ -917,6 +1026,11 @@ export const read = Effect.fn("Documents.read")(function* (
   const ext = path.extname(absolute).toLowerCase()
   // A complete North read sends the original with the next chat request. Reserve page analysis for explicit ranges.
   const reader = (yield* WholeText) || pageReader === "north" ? undefined : pageReader
+  if (
+    input.location !== undefined &&
+    (ext === ".pdf" || input.pages !== undefined || input.vba !== undefined || input.offset !== undefined || input.ocr)
+  )
+    return yield* new ToolFailure({ message: "Use location for an Office document without pages, VBA, OCR or offset." })
   const range = yield* pageRange(input, ext)
   if (input.ocr) {
     const { size } = yield* files.stat(absolute)
@@ -1059,7 +1173,14 @@ const readRows = Effect.fnUntraced(function* (
   const encoder = new TextEncoder()
   let scratch: Uint8Array<ArrayBuffer> | undefined
   const lines: string[] = []
+  let location: number | undefined
   for (const [label, value] of rows) {
+    if (
+      location === undefined &&
+      input.location !== undefined &&
+      label.replace(visibilityMarkers, "") === input.location
+    )
+      location = lines.length + 1
     const prefix = `${label}: `
     const row = prefix + value
     if (Buffer.byteLength(row) <= maximum) {
@@ -1093,7 +1214,14 @@ const readRows = Effect.fnUntraced(function* (
     const found = yield* ReadToolFileSystem.read(memory, file, resource, { offset: start + 1, limit: end - start })
     return { output: found.type === "text" && found.next === end + 1 ? { ...found, next: undefined } : found }
   }
-  const output = yield* ReadToolFileSystem.read(memory, file, resource, input)
+  if (input.location !== undefined && location === undefined)
+    return yield* new ToolFailure({ message: `No extracted location ${input.location} in ${resource}.` })
+  const output = yield* ReadToolFileSystem.read(
+    memory,
+    file,
+    resource,
+    location === undefined ? input : { ...input, offset: location },
+  )
   if (!input.ocr || output.type !== "text" || !output.next) return { output }
   // OCR renders only the requested pages, so its line offsets are relative to that selection.
   const next = pageNumber(lines[output.next - 1]!)

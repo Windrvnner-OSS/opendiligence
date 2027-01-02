@@ -47,6 +47,10 @@ const DocumentInput = Schema.Struct({
   pages: Schema.optionalKey(Schema.String).annotate({
     description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',
   }),
+  location: Schema.optionalKey(Schema.String).annotate({
+    description:
+      'Office source label to start at, such as "Paragraph 200", "Slide 40", or "Sheet1!A100". Use limit to control the number of lines.',
+  }),
   vba: Schema.optionalKey(Schema.String).annotate({
     description:
       'Read embedded Excel VBA source instead of cells. Use "*" for all modules or an exact module name. Supports offset and limit. Never runs or approves code.',

@@ -515,7 +515,15 @@ const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42", war
         stderrTruncated: false,
       }
     })
-  return { proc: { ...proc, run }, release: Deferred.succeed(release, undefined), state }
+  const runStream: AppProcess.Interface["runStream"] = () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        state.runs++
+        yield* Deferred.await(release)
+        return Stream.make(JSON.stringify(["row", "Model!A1", value]), JSON.stringify(["end", warnings, dated]))
+      }),
+    )
+  return { proc: { ...proc, run, runStream }, release: Deferred.succeed(release, undefined), state }
 })
 
 it.live("Word previews verify framework directory links without counting their contents twice", () =>
@@ -3406,4 +3414,48 @@ it.live("reads a PDF by its real page numbers", () =>
     expect(yield* failure({ pages: "9-3" })).toContain('such as "12" or "12-40"')
     expect(yield* failure({ pages: "7", offset: 3 })).toContain("Use either")
   }),
+)
+
+it.live("does not cache an incomplete Office stream", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/incomplete.xlsx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      let attempts = 0
+      const runStream: AppProcess.Interface["runStream"] = () => {
+        attempts++
+        return attempts === 1
+          ? Stream.make(JSON.stringify(["row", "Sheet!A1", "prefix"]))
+          : Stream.make(JSON.stringify(["row", "Sheet!A1", "complete"]), JSON.stringify(["end", [], false]))
+      }
+      const engine = { ...proc, runStream }
+      const failure = yield* Documents.extract(engine, files, file, "incomplete.xlsx").pipe(Effect.flip)
+      expect(failure.message).toContain("incomplete or invalid stream")
+      expect((yield* Documents.extract(engine, files, file, "incomplete.xlsx")).lines).toEqual([
+        ["Sheet!A1", "complete"],
+      ])
+      expect(attempts).toBe(2)
+    }),
+  ),
+)
+
+it.live("starts an Office read at its source location", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/location.xlsx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      const runStream: AppProcess.Interface["runStream"] = () => Stream.make(
+        JSON.stringify(["row", "Sheet!A1", "first"]),
+        JSON.stringify(["row", "[Hidden row] Sheet!A100", "target"]),
+        JSON.stringify(["end", [], false]),
+      )
+      const doc = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", { location: "Sheet!A100", limit: 1 })
+      expect(doc.output.type).toBe("text")
+      if (doc.output.type === "text") expect(doc.output.content).toContain("target")
+    }),
+  ),
 )
