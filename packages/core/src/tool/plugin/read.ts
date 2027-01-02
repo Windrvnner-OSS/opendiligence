@@ -56,6 +56,16 @@ const DocumentInput = Schema.Struct({
       'Read embedded Excel VBA source instead of cells. Use "*" for all modules or an exact module name. Supports offset and limit. Never runs or approves code.',
   }),
 })
+// North receives the original only for an unrestricted document read.
+export const northOriginalAllowed = (
+  input: ReadToolFileSystem.PageInput & { ocr?: boolean; pages?: string; vba?: string; location?: string },
+) =>
+  !ReadToolFileSystem.isExcerpt(input) &&
+  !input.ocr &&
+  input.pages === undefined &&
+  input.vba === undefined &&
+  input.location === undefined
+
 type Missing = { input: string; requested: FileAccess.Target; context: FileAccess.Invocation }
 
 const description = (codemode: boolean) =>
@@ -197,11 +207,7 @@ export const Plugin = {
                   model &&
                   model.providerID === "cohere-north" &&
                   NorthFiles.supports(resource) &&
-                  !ReadToolFileSystem.isExcerpt(input) &&
-                  !("ocr" in input && input.ocr) &&
-                  !("pages" in input) &&
-                  !("vba" in input) &&
-                  !("location" in input) &&
+                  northOriginalAllowed(input) &&
                   !(yield* Documents.WholeText)
                     ? resource
                     : undefined

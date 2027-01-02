@@ -12,6 +12,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Pdf } from "@opencode/core/pdf"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
+import { northOriginalAllowed } from "@opencode/core/tool/plugin/read"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Hash } from "@opencode/util/hash"
 import { AppProcess } from "@opencode/util/process"
@@ -3556,4 +3557,53 @@ it.live("continues an oversized Office row at its source label", () =>
       expect(later.output.content).toContain("Paragraph 2: next")
     }),
   ),
+)
+
+it.live("keeps the complete streamed Office text across a restart", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const data = (yield* tmpdirScoped()).path
+      const proc = yield* AppProcess.Service
+      let runs = 0
+      const value = "x".repeat(32_000)
+      const runStream: AppProcess.Interface["runStream"] = () => {
+        runs++
+        return Stream.fromIterable([
+          ...Array.from({ length: 600 }, (_, i) =>
+            JSON.stringify(["row", `Notes!A${i + 1}`, i === 599 ? "LATE_MARKER" : value]),
+          ),
+          JSON.stringify(["end", [], false]),
+        ])
+      }
+      const open = () =>
+        launch(data, ({ files, store }) =>
+          Effect.gen(function* () {
+            const file = AbsolutePath.make("/large.xlsx")
+            yield* files.write(file, new TextEncoder().encode("fixture"))
+            const doc = yield* Documents.read(
+              { ...proc, runStream },
+              files,
+              file,
+              "large.xlsx",
+              { location: "Notes!A600" },
+              { store, deal: "atlas" },
+            )
+            if (doc.output.type !== "text") throw new Error("Expected text")
+            expect(doc.output.content).toContain("LATE_MARKER")
+            expect(doc.notice ?? "").not.toContain("16 MiB")
+          }),
+        )
+      yield* open()
+      yield* open()
+      expect(runs).toBe(1)
+    }),
+  ),
+)
+
+it.live("North original is excluded for an Office location read", () =>
+  Effect.sync(() => {
+    expect(northOriginalAllowed({})).toBe(true)
+    expect(northOriginalAllowed({ location: "Slide 40" })).toBe(false)
+    expect(northOriginalAllowed({ location: "Notes!A600", limit: 1 })).toBe(false)
+  }),
 )
