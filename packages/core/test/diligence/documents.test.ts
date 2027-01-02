@@ -301,10 +301,20 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
     const firstRange = yield* Documents.read(proc, files, file, "long.pdf", { pages: "1" })
     if (firstRange.output.type !== "text" || !firstRange.output.next) throw new Error("Missing range continuation")
     expect(firstRange.continuation).toBe(`pages="1" and offset=${firstRange.output.next}`)
-    expect(toModelContent("long.pdf", undefined, firstRange.output, firstRange.continuation)).toContain(`[Output truncated. Continue reading with pages="1" and offset=${firstRange.output.next}]`)
-    const nextRange = yield* Documents.read(proc, files, file, "long.pdf", { pages: "1", offset: firstRange.output.next })
+    expect(toModelContent("long.pdf", undefined, firstRange.output, firstRange.continuation)).toContain(
+      `[Output truncated. Continue reading with pages="1" and offset=${firstRange.output.next}]`,
+    )
+    const nextRange = yield* Documents.read(proc, files, file, "long.pdf", {
+      pages: "1",
+      offset: firstRange.output.next,
+    })
     if (nextRange.output.type !== "text") throw new Error("Expected continued PDF range")
-    expect([firstRange.output.content, nextRange.output.content].flatMap((content) => content.split("\n")).map((line) => line.slice(prefix.length)).join("")).toBe(expected)
+    expect(
+      [firstRange.output.content, nextRange.output.content]
+        .flatMap((content) => content.split("\n"))
+        .map((line) => line.slice(prefix.length))
+        .join(""),
+    ).toBe(expected)
   }),
 )
 
@@ -3436,10 +3446,15 @@ it.live("searches and reads PDF text after page 2000", () =>
   }),
 )
 
-
 it.live("range excerpts do not send pages to a visual reader", () =>
   Effect.gen(function* () {
-    const app = yield* readerOf(pdfOf(2, (page) => page === 1 ? undefined : "Clause 2", (page) => page === 2))
+    const app = yield* readerOf(
+      pdfOf(
+        2,
+        (page) => (page === 1 ? undefined : "Clause 2"),
+        (page) => page === 2,
+      ),
+    )
     yield* app.search
     const result = yield* app.read({ pages: "2", offset: 1, limit: 1 })
     expect(result.text).toBe("Page 2: Clause 2")
@@ -3452,16 +3467,21 @@ it.live("range excerpts do not send pages to a visual reader", () =>
 it.live("cached PDF range reads do not reread the source", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
-    yield* launch(data, ({ files, state, store }) => Effect.gen(function* () {
-      const proc = yield* AppProcess.Service
-      const file = AbsolutePath.make("/cached.pdf")
-      yield* files.write(file, pdfOf(2, (page) => page === 1 ? undefined : "Clause 2"))
-      const saved = { store, deal: "atlas" }
-      yield* Documents.text(proc, files, file, "cached.pdf", saved)
-      yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
-      yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
-      expect(state.reads).toBe(1)
-    }))
+    yield* launch(data, ({ files, state, store }) =>
+      Effect.gen(function* () {
+        const proc = yield* AppProcess.Service
+        const file = AbsolutePath.make("/cached.pdf")
+        yield* files.write(
+          file,
+          pdfOf(2, (page) => (page === 1 ? undefined : "Clause 2")),
+        )
+        const saved = { store, deal: "atlas" }
+        yield* Documents.text(proc, files, file, "cached.pdf", saved)
+        yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
+        yield* Documents.read(proc, files, file, "cached.pdf", { pages: "2", offset: 1 }, saved)
+        expect(state.reads).toBe(1)
+      }),
+    )
   }),
 )
 
@@ -3504,6 +3524,7 @@ it.live("starts an Office read at its source location", () =>
       yield* files.write(file, new TextEncoder().encode("fixture"))
       const runStream: AppProcess.Interface["runStream"] = () =>
         Stream.make(
+          JSON.stringify(["row", "Sheet!A100!B2", "wrong sheet"]),
           JSON.stringify(["row", "Sheet!2026!A1", "other"]),
           JSON.stringify(["row", "Sheet!A1", "first"]),
           JSON.stringify(["row", "[Hidden row] Sheet!A100", "target"]),
@@ -3526,11 +3547,13 @@ it.live("starts an Office read at its source location", () =>
       })
       if (hidden.output.type !== "text") throw new Error("Expected text")
       expect(hidden.output.content).toContain("target")
+      expect(hidden.output.content).not.toContain("wrong sheet")
       const deck = AbsolutePath.make("/location.pptx")
       const deckFiles = Environment.makeFiles(Environment.makeMemoryDriver())
       yield* deckFiles.write(deck, new TextEncoder().encode("fixture"))
       const slides: AppProcess.Interface["runStream"] = () =>
         Stream.make(
+          JSON.stringify(["row", "Slide 40 notes", "notes marker"]),
           JSON.stringify(["row", "Slide 40 (table 1, row 1)", "table marker"]),
           JSON.stringify(["end", [], false]),
         )
@@ -3538,6 +3561,7 @@ it.live("starts an Office read at its source location", () =>
         location: "Slide 40",
       })
       if (slide.output.type !== "text") throw new Error("Expected text")
+      expect(slide.output.content).toContain("notes marker")
       expect(slide.output.content).toContain("table marker")
     }),
   ),

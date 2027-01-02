@@ -252,7 +252,7 @@ export const Plugin = {
           const labels = document.labels
           const start = { line: end.line, offset: ends[index]! - document.values.length }
           end.line += Documents.lineCount(document.values)
-          return { ...document, labels, start }
+          return { ...document, labels, start, cursor: { line: 1, at: 0 } }
         })
         const shown = new Set<string>()
         add(
@@ -262,8 +262,15 @@ export const Plugin = {
             const offset = match.offset - part.start.offset
             const entry = FileSystem.Entry.make({ path: part.file, type: "file" })
             if (!part.labels) return { ...match, entry, line, offset }
-            let at = 0
-            for (let n = 1; n < line; n++) at = part.labels.indexOf(10, at) + 1
+            if (line < part.cursor.line) {
+              part.cursor.line = 1
+              part.cursor.at = 0
+            }
+            while (part.cursor.line < line) {
+              part.cursor.at = part.labels.indexOf(10, part.cursor.at) + 1
+              part.cursor.line++
+            }
+            const at = part.cursor.at
             const label = part.labels.toString("utf8", at, part.labels.indexOf(10, at))
             const text = label + note(match, width) + ": " + match.text.trimEnd()
             // Matches in the same row of a workbook show it once.
