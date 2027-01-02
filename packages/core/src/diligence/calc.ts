@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, readlink, realpath, rm } from "node:fs/prom
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
+import type { FileError } from "@opencode/core/environment/files"
 import type { FileSystem } from "@opencode/core/filesystem"
 import type { Tool } from "@opencode/schema/tool"
 import { Hash } from "@opencode/util/hash"
@@ -65,6 +66,8 @@ export type Request = {
   readonly macro?: string
   readonly checkSource?: (digest: string) => Effect.Effect<void, ToolFailure>
   readonly verifyOnly?: boolean
+  readonly reuse?: boolean
+  readonly pageStamp?: string
   readonly progress?: Tool.Context["progress"]
   readonly live?: {
     manager: Manager
@@ -188,11 +191,11 @@ interface Manager {
   ask: (
     proc: AppProcess.Interface,
     ext: string,
-    bytes: Uint8Array,
+    load: Effect.Effect<Uint8Array, ToolFailure | FileError>,
     request: Request,
-    digest: string,
+    stamp: string | undefined,
     live: NonNullable<Request["live"]>,
-  ) => Effect.Effect<Readonly<Record<string, Schema.Json>>, ToolFailure>
+  ) => Effect.Effect<Readonly<Record<string, Schema.Json>>, ToolFailure | FileError>
   close: (id: string, source?: string) => Effect.Effect<void>
 }
 export const make = Effect.gen(function* () {
@@ -207,6 +210,8 @@ export const make = Effect.gen(function* () {
         scope: Scope.Closeable
         worker: Effect.Success<ReturnType<typeof launch>>
         source: string
+        stamp?: string
+        digest: string
       }
     | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -223,13 +228,21 @@ export const make = Effect.gen(function* () {
     function* (
       proc: AppProcess.Interface,
       ext: string,
-      bytes: Uint8Array,
+      load: Effect.Effect<Uint8Array, ToolFailure | FileError>,
       request: Request,
-      digest: string,
+      stamp: string | undefined,
       live: NonNullable<Request["live"]>,
     ) {
-      const key = JSON.stringify([live.id, live.source, live.revision, digest])
       clearTimeout(timer)
+      const same = active && request.reuse && stamp && active.stamp === stamp &&
+        active.id === live.id && active.source === live.source && active.revision === live.revision &&
+        !live.reset && (yield* active.worker.running.pipe(Effect.orElseSucceed(() => false)))
+      const bytes = same ? undefined : yield* load
+      const digest = same ? active!.digest : Hash.sha256(Buffer.from(bytes!.buffer, bytes!.byteOffset, bytes!.byteLength))
+      if (request.checkSource) yield* request.checkSource(digest)
+      if ((request.expected || request.macro) && request.expected !== digest)
+        return yield* new ToolFailure({ message: "The source workbook has changed. Confirm the new inputs before resetting the working copy." })
+      const key = JSON.stringify([live.id, live.source, live.revision, digest])
       if (
         active &&
         (live.reset || active.key !== key || !(yield* active.worker.running.pipe(Effect.orElseSucceed(() => false))))
@@ -250,6 +263,8 @@ export const make = Effect.gen(function* () {
           scope,
           worker,
           source: live.source,
+          stamp,
+          digest,
         }
       }
       const answer = yield* active.worker.send(
@@ -257,6 +272,7 @@ export const make = Effect.gen(function* () {
         fresh ? [...live.replay, ...request.changes] : request.changes,
         fresh ? bytes : undefined,
       )
+      active.stamp = stamp
       const current = active
       timer = setTimeout(
         () =>
@@ -264,7 +280,7 @@ export const make = Effect.gen(function* () {
         120000,
       )
       timer.unref()
-      return answer
+      return { ...answer, digest, ...(stamp && { stamp }) }
     },
     Effect.onError(() => discard()),
     lock.withPermit,
@@ -277,25 +293,20 @@ export const make = Effect.gen(function* () {
 })
 
 export const run = Effect.fn("Calc.run")(function* (
-  proc: AppProcess.Interface,
-  ext: string,
-  bytes: Uint8Array,
-  request: Request,
+  proc: AppProcess.Interface, ext: string, load: Effect.Effect<Uint8Array, ToolFailure | FileError>, request: Request, stamp?: string,
 ) {
+  if (request.verifyOnly && stamp && request.pageStamp === stamp && request.expected)
+    return JSON.stringify({ digest: request.expected, stamp })
+  const live = request.live
+  if (live) return JSON.stringify(yield* live.manager.ask(proc, ext, load, request, stamp, live))
+  const bytes = yield* load
   const digest = Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
   if (request.checkSource) yield* request.checkSource(digest)
   if ((request.expected || request.macro) && request.expected !== digest)
-    return yield* new ToolFailure({
-      message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
-    })
-  if (request.verifyOnly) return JSON.stringify({ digest })
-  const live = request.live
-  const call = live
-    ? live.manager.ask(proc, ext, bytes, request, digest, live)
-    : launch(proc, ext, false).pipe(
-        Effect.flatMap((worker) => worker.send(request, request.changes, bytes)),
-        Effect.scoped,
-      )
-  const answer = yield* call
-  return JSON.stringify({ ...answer, digest })
+    return yield* new ToolFailure({ message: "The source workbook has changed. Confirm the new inputs before resetting the working copy." })
+  if (request.verifyOnly) return JSON.stringify({ digest, stamp })
+  const answer = yield* launch(proc, ext, false).pipe(
+    Effect.flatMap((worker) => worker.send(request, request.changes, bytes)), Effect.scoped,
+  )
+  return JSON.stringify({ ...answer, digest, stamp })
 })
