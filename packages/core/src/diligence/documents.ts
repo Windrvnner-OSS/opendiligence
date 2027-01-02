@@ -562,6 +562,7 @@ export interface Saved {
   readonly deal: string
   /** `store.removals` from before the file was checked to be selected. Without it, from when the file is read. */
   readonly removals?: number
+  readonly observe?: (stamp: string) => void
 }
 
 // The saved text of a file is current while its stamp is, and the day where the workbook uses it.
@@ -569,6 +570,13 @@ const stamps = (info: Environment.FileInfo, day: number) => {
   const always = `${VERSION}:${Environment.versionOf(info)}`
   return { always, today: `${always}:${day}` }
 }
+
+/** Check saved text against a version obtained by a fresh listing. */
+export const cached = Effect.fn("Documents.cached")(function* (saved: Saved, absolute: AbsolutePath, version: string) {
+  const always = `${VERSION}:${version}`
+  const day = Math.floor(yield* localSerial)
+  return yield* saved.store.searchable(absolute, [always, `${always}:${day}`])
+})
 
 /** Reads a document in the background so that a later search finds its text saved. */
 export const save = Effect.fn("Documents.save")(function* (
@@ -578,7 +586,9 @@ export const save = Effect.fn("Documents.save")(function* (
   resource: string,
   saved: Saved,
 ) {
-  const stamp = stamps(yield* files.stat(absolute), Math.floor(yield* localSerial))
+  const info = yield* files.stat(absolute)
+  saved.observe?.(Environment.versionOf(info))
+  const stamp = stamps(info, Math.floor(yield* localSerial))
   const found = yield* saved.store.searchable(absolute, [stamp.always, stamp.today])
   if (found !== undefined) return found
   const result = yield* text(proc, files, absolute, resource, saved)

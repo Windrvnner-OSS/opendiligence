@@ -685,6 +685,33 @@ const openPdf = (data: string, name: string, deal: string, bytes = longPdf()) =>
     }),
   )
 
+it.live("reuses saved searchability only for the observed document version", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ files, state, store }) =>
+      Effect.gen(function* () {
+        const proc = yield* AppProcess.Service
+        const file = AbsolutePath.make("/version.pdf")
+        yield* files.write(file, longPdf())
+        let version = ""
+        const saved = {
+          store,
+          deal: "atlas",
+          observe: (stamp: string) => {
+            version = stamp
+          },
+        }
+        expect(yield* Documents.save(proc, files, file, "version.pdf", saved)).toBe(true)
+        const reads = state.reads
+        expect(version).not.toBe("")
+        expect(yield* Documents.cached(saved, file, version)).toBe(true)
+        expect(yield* Documents.cached(saved, file, version + "changed")).toBeUndefined()
+        expect(state.reads).toBe(reads)
+      }),
+    )
+  }),
+)
+
 it.live("distinguishes omitted scans from nonexistent pages above the PDF attachment limit", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service

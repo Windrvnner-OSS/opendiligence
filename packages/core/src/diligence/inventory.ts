@@ -14,8 +14,9 @@ export type Snapshot = {
 
 // One snapshot per open local deal, shared by its conversations in this backend process.
 const entries = new Map<string, { selection: string; snapshot: Snapshot }>()
-const key = (scope: Diligence.Scope) => JSON.stringify([scope.projectId, scope.root])
-const selection = (scope: Diligence.Scope) => JSON.stringify([scope.revision, scope.folders.toSorted(), scope.files.toSorted()])
+const key = (scope: Pick<Diligence.Scope, "projectId" | "root">) => JSON.stringify([scope.projectId, scope.root])
+const selection = (scope: Diligence.Scope) =>
+  JSON.stringify([scope.revision, scope.folders.toSorted(), scope.files.toSorted()])
 
 export function get(scope: Diligence.Scope) {
   const entry = entries.get(key(scope))
@@ -26,6 +27,6 @@ export function record(scope: Diligence.Scope, snapshot: Snapshot) {
   entries.set(key(scope), { selection: selection(scope), snapshot })
 }
 
-export function remove(scope: Diligence.Scope) {
+export function remove(scope: Pick<Diligence.Scope, "projectId" | "root">) {
   entries.delete(key(scope))
 }

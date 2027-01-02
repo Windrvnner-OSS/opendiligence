@@ -1,6 +1,8 @@
 export * as ReadAhead from "./read-ahead.js"
 
 import fs from "node:fs/promises"
+import path from "node:path"
+import { comparablePathKey } from "@opencode/util/path"
 import { Project } from "@opencode/schema/project"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Semaphore, Stream } from "effect"
@@ -10,13 +12,17 @@ import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { Location } from "../location.js"
+import { AbsolutePath } from "../schema.js"
+import { inArchive } from "./archive.js"
 import { Documents } from "./documents.js"
+import { Inventory } from "./inventory.js"
 import { SameDeal } from "./same-deal.js"
 import { SavedText } from "./saved-text.js"
 import { Diligence } from "./scope.js"
 
 // Shared by all open deals. Leaves half of the extractions that can run at once to searches and reads.
 const turns = Semaphore.makeUnsafe(2)
+const passes = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>()
 
 // In-memory snapshots let a newly connected desktop see a pass already in progress.
 type PublishedProgress = Event.Data<typeof Project.Event.Preparation>
@@ -41,6 +47,8 @@ export const Plugin = {
     const store = yield* SavedText.Service
     const bus = yield* Bus.Service
 
+    const pass = passes.get(deal) ?? Semaphore.makeUnsafe(1)
+    passes.set(deal, pass)
     const owner = Symbol()
     const instances = progress.get(deal) ?? new Map<symbol, Progress>()
     progress.set(deal, instances)
@@ -59,7 +67,11 @@ export const Plugin = {
     const remove = Effect.fnUntraced(function* () {
       const active = [...instances.keys()].at(-1) === owner
       instances.delete(owner)
-      if (!instances.size) progress.delete(deal)
+      if (!instances.size) {
+        progress.delete(deal)
+        passes.delete(deal)
+        Inventory.remove({ projectId: deal, root: location.project.directory })
+      }
       if (active) yield* publish([...instances.values()].at(-1) ?? closed)
     })
     yield* Effect.addFinalizer(remove)
@@ -77,18 +89,52 @@ export const Plugin = {
     // Also catches what an earlier attempt or version left behind.
     const clean = Effect.gen(function* () {
       const scope = yield* Diligence.current(db, deal, location.project.directory)
-      yield* store.removeFiles(deal, (files) => look(() => gone(scope, files)))
+      yield* store.removeFiles(deal, (files) =>
+        Effect.succeed(files.filter((file) => !Diligence.includes(scope, file))),
+      )
+      yield* store.removeFiles(deal, (files) =>
+        look(() => gone(scope, files.filter((file) => inArchive(path.relative(scope.root, file))))),
+      )
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
     const read = Effect.gen(function* () {
       yield* update({ projectID: deal, phase: "listing", total: 0, processed: 0, searchable: 0 })
       yield* clean
       const scope = yield* Diligence.current(db, deal, location.project.directory)
-      const removals = store.removals(deal)
+      const previous = Inventory.get(scope)
+      Inventory.remove(scope)
+      const startedAt = Date.now()
       const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
       const files = listing.files
+      if (!listing.missing.length && !listing.unread.length) {
+        const present = new Set(files.map((file) => comparablePathKey(path.join(scope.root, file))))
+        yield* store.removeFiles(deal, (saved) =>
+          look(() =>
+            gone(
+              scope,
+              saved.filter(
+                (file) => !inArchive(path.relative(scope.root, file)) && !present.has(comparablePathKey(file)),
+              ),
+            ),
+          ),
+        )
+      }
+      const removals = store.removals(deal)
       yield* SameDeal.remember(scope, files.sort())
+      const stamps = new Map<string, string>()
       const documents = files.filter(Documents.supports)
+      const metadata = previous
+        ? yield* Effect.promise((signal) =>
+            Diligence.metadata(
+              scope,
+              signal,
+              documents.filter((file) => previous.stamps.has(file)),
+            ),
+          )
+        : []
+      const versions = new Map(
+        metadata.flatMap(({ path, stat }) => (stat?.isFile() ? [[path, Environment.stampOf(stat)] as const] : [])),
+      )
       const counts = { total: documents.length, processed: 0, searchable: 0 }
       yield* update({ projectID: deal, phase: "preparing", ...counts })
       let shown = 0
@@ -98,6 +144,18 @@ export const Plugin = {
           Effect.gen(function* () {
             const searchable = yield* Effect.gen(function* () {
               if (store.removals(deal) !== removals) return false
+              const version = versions.get(file)
+              if (version && version === previous?.stamps.get(file)) {
+                const cached = yield* Documents.cached(
+                  { store, deal, removals },
+                  AbsolutePath.make(path.join(scope.root, file)),
+                  version,
+                )
+                if (cached !== undefined) {
+                  stamps.set(file, version)
+                  return cached
+                }
+              }
               const latest = yield* Diligence.current(db, deal, scope.root)
               const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file, "file"))
               const source = yield* access.resolve({ path: absolute })
@@ -106,6 +164,7 @@ export const Plugin = {
                 store,
                 deal,
                 removals,
+                observe: (stamp) => stamps.set(file, stamp),
               }).pipe(turns.withPermit)
             }).pipe(Effect.orElseSucceed(() => false))
             counts.processed++
@@ -122,18 +181,35 @@ export const Plugin = {
         yield* update(closed)
         return
       }
+      const latest = yield* Diligence.current(db, deal, scope.root)
+      if (
+        latest.revision === scope.revision &&
+        JSON.stringify([latest.folders.toSorted(), latest.files.toSorted()]) ===
+          JSON.stringify([scope.folders.toSorted(), scope.files.toSorted()])
+      )
+        Inventory.record(scope, { listing, stamps, refreshedAt: startedAt })
       yield* update(counts.total ? { projectID: deal, phase: "finished", ...counts } : closed)
     }).pipe(
       Effect.onError(() => update(closed)),
       Effect.ignoreCause({ log: "Warn", message: "Could not read the deal's documents ahead" }),
     )
 
+    let observed = ""
     yield* bus.subscribe(Project.Event.Updated).pipe(
       Stream.filter(({ data }) => data.id === deal && !!data.selection),
       Stream.map(() => undefined),
       Stream.merge(Stream.make(undefined)),
+      Stream.mapEffect(() => Diligence.current(db, deal, location.project.directory)),
+      Stream.filter((scope) => {
+        const next = JSON.stringify([scope.revision, scope.folders.toSorted(), scope.files.toSorted()])
+        if (next === observed) return false
+        observed = next
+        return true
+      }),
       // Keep the sample watches after preparation until this selection changes or the deal closes.
-      Stream.switchMap(() => Stream.fromEffect(read).pipe(Stream.concat(Stream.never), Stream.scoped)),
+      Stream.switchMap(() =>
+        Stream.fromEffect(read.pipe(pass.withPermit)).pipe(Stream.concat(Stream.never), Stream.scoped),
+      ),
       Stream.runDrain,
       Effect.forkScoped({ startImmediately: true }),
     )
