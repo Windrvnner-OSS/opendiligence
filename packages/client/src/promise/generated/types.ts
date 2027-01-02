@@ -2318,6 +2318,22 @@ export type PluginUpdated = {
   data: {}
 }
 
+export type ProjectPreparation = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "project.preparation"
+  location?: LocationRef
+  data: {
+    projectID: ProjectID
+    sequence: number
+    phase: "listing" | "preparing" | "finished" | "closed"
+    total: number
+    processed: number
+    searchable: number
+  }
+}
+
 export type WorktreeUpdated = {
   id: EventID
   created: number
@@ -3701,6 +3717,7 @@ export type V2Event =
   | PermissionReplied
   | PluginUpdated
   | ProjectUpdated
+  | ProjectPreparation
   | WorktreeUpdated
   | WorktreeResolved
   | CommandUpdated
@@ -5482,6 +5499,7 @@ export type EventSubscribeInput = {
         | "permission.replied"
         | "plugin.updated"
         | "project.updated"
+        | "project.preparation"
         | "worktree.updated"
         | "worktree.resolved"
         | "command.updated"

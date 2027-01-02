@@ -748,6 +748,31 @@ it.live("identifies empty documents before attempting extraction", () =>
   }),
 )
 
+it.live("counts text in freshly prepared and cached documents without rereading their source", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    const prepare = (name: string, bytes: Uint8Array) =>
+      launch(data, ({ files, state, store }) => Effect.gen(function* () {
+        const proc = yield* AppProcess.Service
+        const file = AbsolutePath.make(`/${name}`)
+        yield* files.write(file, bytes)
+        const searchable = yield* Documents.save(proc, files, file, name, { store, deal: "atlas" })
+        return { searchable, reads: state.reads }
+      }))
+    const text = pdfOf(1, () => "Searchable text")
+    const scan = pdfOf(1, () => undefined)
+    expect((yield* prepare("text.pdf", text)).searchable).toBe(true)
+    expect(yield* prepare("text.pdf", text)).toEqual({ searchable: true, reads: 0 })
+    expect((yield* prepare("scan.pdf", scan)).searchable).toBe(false)
+    expect(yield* prepare("scan.pdf", scan)).toEqual({ searchable: false, reads: 0 })
+    const db = new Database(savedFile(data))
+    db.run("UPDATE document_text SET notes = json_remove(notes, '$.searchable')")
+    db.close()
+    expect(yield* prepare("text.pdf", text)).toEqual({ searchable: true, reads: 0 })
+    expect(yield* prepare("scan.pdf", scan)).toEqual({ searchable: false, reads: 0 })
+  }),
+)
+
 it.live("reads a saved document again after a restart only if it changed", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path

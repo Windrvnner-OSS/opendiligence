@@ -324,7 +324,7 @@ impl App {
                     || (done.child_summary
                         && shows_family.unwrap_or_else(|| self.shows_transcript(sid))));
         }
-        let mut changed = (is_execution_ended(ty)
+        let mut changed = ty == "project.preparation" || (is_execution_ended(ty)
             || matches!(
                 ty,
                 "session.tool.called" | "session.reasoning.started" | "session.execution.started"

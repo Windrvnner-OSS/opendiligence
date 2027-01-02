@@ -579,8 +579,10 @@ export const save = Effect.fn("Documents.save")(function* (
   saved: Saved,
 ) {
   const stamp = stamps(yield* files.stat(absolute), Math.floor(yield* localSerial))
-  if (yield* saved.store.has(absolute, [stamp.always, stamp.today])) return
-  yield* text(proc, files, absolute, resource, saved)
+  const found = yield* saved.store.searchable(absolute, [stamp.always, stamp.today])
+  if (found !== undefined) return found
+  const result = yield* text(proc, files, absolute, resource, saved)
+  return result.values.length > 0
 })
 
 /** Milliseconds. An SSD starts to answer sooner, and a server over a VPN later. Tests change it. */

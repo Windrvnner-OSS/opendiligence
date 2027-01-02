@@ -79,6 +79,7 @@ pub struct ServerPeer {
     vault: RefCell<Vault>,
     stream: Stream,
     members: RefCell<Vec<Member>>,
+    preparations: RefCell<Tracked<crate::view::preparation::Preparations>>,
     /// The members' wakers, for the stream's thread to wake them all.
     wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>>,
     /// Monotonic stamp while `vault.at == At::Home` (`0` while checked out).
@@ -174,6 +175,18 @@ pub struct Link {
 }
 
 impl Link {
+    pub(crate) fn preparation(&self, id: &str) -> Option<crate::view::preparation::Progress> {
+        self.peer.as_ref()?.preparations.borrow().get(id)
+    }
+
+    pub(crate) fn preparation_event(&self, data: &serde_json::Value) {
+        if let Some(peer) = &self.peer { peer.preparations.borrow_mut().event(data); }
+    }
+
+    pub(crate) fn clear_preparations(&self) {
+        if let Some(peer) = &self.peer { **peer.preparations.borrow_mut() = Default::default(); }
+    }
+
     fn with_vault_data<R>(&self, f: impl FnOnce(&ServerData) -> R) -> Option<R> {
         match &self.peer {
             Some(peer) => { let v = peer.vault.borrow(); (v.at == At::Home).then(|| f(&v.data)) }
@@ -580,6 +593,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
                 vault: RefCell::new(vault),
                 stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0) },
                 members: RefCell::default(),
+                preparations: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
             });

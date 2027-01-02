@@ -36,6 +36,7 @@ export interface Text {
  */
 export interface Interface {
   readonly has: (file: string, stamps: readonly string[]) => Effect.Effect<boolean>
+  readonly searchable: (file: string, stamps: readonly string[]) => Effect.Effect<boolean | undefined>
   readonly get: (file: string, stamps: readonly string[]) => Effect.Effect<Text | undefined>
   readonly set: (entry: {
     readonly deal: string
@@ -68,6 +69,7 @@ const decodeNotes = Schema.decodeUnknownEffect(
       visual: Schema.Array(Schema.Int),
       pages: Schema.optionalKey(Schema.Int),
       dated: Schema.Boolean,
+      searchable: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 )
@@ -169,6 +171,19 @@ const layer = Layer.effect(
         attempt((sql) => sql`SELECT 1 FROM document_text WHERE file = ${file} AND stamp IN ${sql.in(stamps)}`).pipe(
           Effect.map((rows) => !!rows?.length),
         ),
+      searchable: (file, stamps) =>
+        attempt((sql) => Effect.gen(function* () {
+          const [row] = yield* sql<{ notes: string }>`SELECT notes FROM document_text WHERE file = ${file} AND stamp IN ${sql.in(stamps)}`
+          if (!row) return undefined
+          const notes = yield* decodeNotes(row.notes)
+          if (notes.searchable !== undefined) return notes.searchable
+          // Older cache entries have no count metadata. Inspect their existing value, never the source file.
+          const [old] = yield* sql<{ value: Uint8Array }>`SELECT value FROM document_text WHERE file = ${file} AND stamp IN ${sql.in(stamps)}`
+          if (!old) return undefined
+          const searchable = (yield* Effect.promise(() => Zstd.decompress(old.value))).length > 0
+          yield* sql`UPDATE document_text SET notes = json_set(notes, '$.searchable', json(${JSON.stringify(searchable)})) WHERE file = ${file} AND stamp IN ${sql.in(stamps)}`
+          return searchable
+        })),
       get: (file, stamps) =>
         attempt((sql) =>
           Effect.gen(function* () {
@@ -191,7 +206,7 @@ const layer = Layer.effect(
             if ((removals.get(deal) ?? 0) !== before) return
             yield* sql`
               INSERT INTO document_text (file, deal, stamp, labels, value, notes)
-              VALUES (${file}, ${deal}, ${stamp}, ${packed[0]}, ${packed[1]}, ${JSON.stringify(notes)})
+              VALUES (${file}, ${deal}, ${stamp}, ${packed[0]}, ${packed[1]}, ${JSON.stringify({ ...notes, searchable: values.length > 0 })})
               ON CONFLICT (file) DO UPDATE SET deal = excluded.deal, stamp = excluded.stamp,
                 labels = excluded.labels, value = excluded.value, notes = excluded.notes
             `

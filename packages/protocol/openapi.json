@@ -12443,6 +12443,7 @@
                     "permission.replied",
                     "plugin.updated",
                     "project.updated",
+                    "project.preparation",
                     "worktree.updated",
                     "worktree.resolved",
                     "command.updated",
@@ -12562,6 +12563,7 @@
                           "permission.replied",
                           "plugin.updated",
                           "project.updated",
+                          "project.preparation",
                           "worktree.updated",
                           "worktree.resolved",
                           "command.updated",
@@ -33834,6 +33836,9 @@
             "$ref": "#/components/schemas/project.updated"
           },
           {
+            "$ref": "#/components/schemas/project.preparation"
+          },
+          {
             "$ref": "#/components/schemas/worktree.updated"
           },
           {
@@ -35633,6 +35638,63 @@
             "not": {
               "type": "null"
             }
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "project.preparation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["project.preparation"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "projectID": {
+                "$ref": "#/components/schemas/Project.ID"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["listing", "preparing", "finished", "closed"]
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "processed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "searchable": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["projectID", "sequence", "phase", "total", "processed", "searchable"],
+            "additionalProperties": false
           }
         },
         "required": ["id", "created", "type", "data"],

@@ -35,6 +35,7 @@ export interface Extension {
   readonly open: (
     stream: string,
     send: (event: OpenCodeEvent) => Effect.Effect<void>,
+    types?: ReadonlyArray<string>,
   ) => Effect.Effect<void, never, Scope.Scope>
 }
 
@@ -125,7 +126,7 @@ export const make = Effect.fn("EventFeed.make")(function* (
           (extension) =>
             Effect.gen(function* () {
               const child = yield* Scope.fork(scope)
-              yield* extension.open(id, send).pipe(
+              yield* extension.open(id, send, types).pipe(
                 Scope.provide(child),
                 Effect.catchCause((cause) =>
                   Effect.logError("Event stream extension failed", { cause }).pipe(
