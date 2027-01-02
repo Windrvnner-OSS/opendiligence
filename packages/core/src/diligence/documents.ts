@@ -563,8 +563,6 @@ export interface Saved {
   /** `store.removals` from before the file was checked to be selected. Without it, from when the file is read. */
   readonly removals?: number
   readonly observe?: (stamp: string) => void
-  /** A version from a verified current inventory. */
-  readonly version?: string
 }
 
 // The saved text of a file is current while its stamp is, and the day where the workbook uses it.
@@ -822,11 +820,6 @@ export const text = Effect.fn("Documents.text")(function* (
     const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
     const day = Math.floor(yield* localSerial)
     const keeping = numbers === "display" ? saved : undefined
-    if (keeping?.version) {
-      const always = `${VERSION}:${keeping.version}`
-      const prepared = yield* keeping.store.get(absolute, [always, `${always}:${day}`])
-      if (prepared) return yield* textResult(prepared, resource)
-    }
     const info = yield* files.stat(absolute)
     const stamp = stamps(info, day)
     const found = keeping && (yield* keeping.store.get(absolute, [stamp.always, stamp.today]))
