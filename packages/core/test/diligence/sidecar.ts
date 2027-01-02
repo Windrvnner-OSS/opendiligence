@@ -453,7 +453,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     // Even a tool snapshot taken before an addition must use the latest grants.
     const checkSource = Effect.fnUntraced(function* (file: string, marker: string) {
       expect(JSON.stringify((yield* call("read", { path: file })).content)).toContain(marker)
-      expect(JSON.stringify((yield* call("grep", { pattern: marker })).content)).toContain(marker)
+      expect(JSON.stringify((yield* call("grep", { pattern: marker, fresh: true })).content)).toContain(marker)
       expect(JSON.stringify((yield* call("glob", { pattern: "**/*.txt" })).content)).toContain(path.basename(file))
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
@@ -778,7 +778,12 @@ it.live(
         selected.tools.execute({
           ...toolIdentity,
           sessionID: lead.id,
-          call: { type: "tool-call", name, id: name, input },
+          call: {
+            type: "tool-call",
+            name,
+            id: name,
+            input,
+          },
         })
       const log = Workbook.log([
         {
