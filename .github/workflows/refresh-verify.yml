@@ -20,6 +20,9 @@ jobs:
         with:
           cache: 'false'
           install-flags: '--ignore-scripts'
+      - name: Check individual-file fallback
+        working-directory: packages/core
+        run: bun test ./test/diligence/inventory-versions.test.ts
       - name: Check native and packaged worker on loopback SMB
         shell: pwsh
         run: |
