@@ -1,7 +1,7 @@
 name: Temporary Windows refresh diagnostic
 on:
   push:
-    branches: [refresh-probe]
+    branches: [refresh-candidate]
 permissions:
   contents: read
 jobs:
@@ -9,10 +9,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [snapshot, prep]
-        delay: [0, 5]
+        mode: [prep]
+        delay: [5]
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Configure checkout
         run: |

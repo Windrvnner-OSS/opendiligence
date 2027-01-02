@@ -1,5 +1,5 @@
 """Isolated experiment on dev. Never merge. Uses real selected-deal grep, synthetic PDFs only."""
-import json, os, sys, tempfile, uuid, subprocess, struct, ctypes
+import json, os, sys, tempfile, uuid, subprocess, struct, ctypes, time
 from pathlib import Path
 
 core=Path(__file__).resolve().parent/"packages/core"
@@ -26,6 +26,7 @@ def enumerate_smb(dir):
         try:
             while query(handle,10,buf,len(buf)):
                 pages+=1
+                if len(sys.argv)>2: time.sleep(float(sys.argv[2])/1000)
                 pos=0
                 while True:
                     step,=struct.unpack_from('<I',buf,pos)
