@@ -18,7 +18,6 @@ mod comments;
 mod presentation;
 mod word;
 mod values;
-
 use values::{json_len, shown, unrounded, uses_date};
 
 /// Rows and coverage notes for Core, up to what Core reads.
@@ -310,9 +309,8 @@ fn extract(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, text: &
 }
 
 // BetterOffice stops one export at 1,000,000 cells or 16 MiB of its JSON, which a large model passes. Export one sheet
-// at a time and, where an export stops inside a sheet, drop the row it stopped in and continue from that row, so the
-// text keeps sheet and row order. An export that cannot take one whole row, or passes another limit, stays marked
-// truncated and the walk goes on with the next sheet. `chunk` is told if more of the sheet follows, and
+// at a time and continue at row boundaries, splitting a row into column ranges when it cannot fit whole.
+// An export that cannot take a cell, or passes another limit, stays marked truncated. `chunk` is told if more follows, and
 // returning false ends it. True if nothing was left out.
 fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent, bool) -> bool) -> Result<bool> {
     // Every export first lists the workbook's defined names, which this text does not use. Leave them out once they alone
@@ -321,6 +319,7 @@ fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent,
     let mut complete = true;
     for sheet in 0..workbook.sheet_count() as u32 {
         let mut range = None;
+        let mut pending = VecDeque::new();
         loop {
             // A selected workbook includes its hidden assumptions and instructions.
             let options = XlsxExportOptions {
@@ -338,11 +337,17 @@ fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent,
                 names = false;
                 continue;
             }
-            range = content.truncated.then(|| rest(&mut content)).flatten();
-            if range.is_some() {
-                content.diagnostics.retain(|diagnostic| diagnostic.code != XlsxExportDiagnosticCode::Truncated);
+            let continuation = content.truncated.then(|| rest(&mut content)).flatten();
+            let resumed = continuation.is_some();
+            if let Some((next, later)) = continuation {
+                if let Some(later) = later { pending.push_front(later); }
+                range = Some(next);
             } else {
                 complete &= !content.truncated;
+                range = pending.pop_front();
+            }
+            if resumed {
+                content.diagnostics.retain(|diagnostic| diagnostic.code != XlsxExportDiagnosticCode::Truncated);
             }
             if !chunk(content, range.is_some()) {
                 return Ok(false);
@@ -355,23 +360,30 @@ fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent,
     Ok(complete && names)
 }
 
-// The range an export of one sheet left, from the row it stopped in, whose cells are dropped. None when the export
-// took no whole row.
-fn rest(content: &mut XlsxStructuredContent) -> Option<String> {
+// Continue at a row boundary, or split a row too large for one export into columns.
+fn rest(content: &mut XlsxStructuredContent) -> Option<(String, Option<String>)> {
+    content.diagnostics.iter().find(|d| d.code == XlsxExportDiagnosticCode::Truncated && ["maxCells", "maxBytes"].iter().any(|limit| d.message.contains(limit)) && d.message.contains("after cell "))?;
     let sheet = content.sheets.first_mut()?;
     let row = |cell: &XlsxExportCell| match &cell.anchor {
         XlsxAnchor::Cell { a1, .. } => CellRef::parse_a1(a1).ok().map(|at| at.row),
         _ => None,
     };
     let last = row(sheet.cells.last()?)?;
-    if row(sheet.cells.first()?)? == last {
-        return None;
-    }
     let selected = CellRange::parse_a1(sheet.selected_range.as_deref()?).ok()?;
+    if row(sheet.cells.first()?)? == last {
+        let XlsxAnchor::Cell { a1, .. } = &sheet.cells.last()?.anchor else { return None };
+        let at = CellRef::parse_a1(a1).ok()?;
+        let next = (at.col < selected.end.col).then(|| CellRange::new(CellRef::new(last, at.col + 1), CellRef::new(last, selected.end.col)).to_a1());
+        let later = (last < selected.end.row).then(|| CellRange::new(CellRef::new(last + 1, selected.start.col), selected.end).to_a1());
+        return match (next, later) {
+            (Some(next), later) => Some((next, later)),
+            (None, Some(later)) => Some((later, None)),
+            (None, None) => None,
+        };
+    }
     sheet.cells.retain(|cell| row(cell) != Some(last));
-    Some(CellRange::new(CellRef::new(last, selected.start.col), selected.end).to_a1())
+    Some((CellRange::new(CellRef::new(last, selected.start.col), selected.end).to_a1(), None))
 }
-
 
 impl Text<'_> {
     pub fn stream(out: &mut dyn Write) -> Text<'_> {
@@ -400,7 +412,6 @@ impl Text<'_> {
         self.rows.push((label, value));
         true
     }
-
     /// Adds a coverage note once, in order.
     pub fn note(&mut self, message: String) {
         if !self.coverage.contains(&message) {
