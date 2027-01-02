@@ -3,13 +3,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 
 use anyhow::Result;
-use betteroffice_xlsx::{CellRange, CellRef, CellValue, DateSystem, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
+use betteroffice_xlsx::{CellRange, CellRef, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
 use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, MAX_BLOCKS_LIMIT, MAX_BYTES_LIMIT, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
 use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
 use office_protocol::Results;
 use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
-use xlsx_model::numfmt::format_value;
 
 use crate::{Kind, docx, xlsx};
 use comments::Comments;
@@ -18,10 +17,15 @@ mod chart;
 mod comments;
 mod presentation;
 mod word;
+mod values;
+
+use values::{json_len, shown, unrounded, uses_date};
 
 /// Rows and coverage notes for Core, up to what Core reads.
 #[derive(Default)]
-pub struct Text {
+pub struct Text<'a> {
+    stream: Option<&'a mut dyn Write>,
+    stream_error: Option<anyhow::Error>,
     rows: Vec<(String, String)>,
     /// Sheets that were not read, or only in part.
     incomplete: Vec<String>,
@@ -217,6 +221,18 @@ pub enum Numbers {
 
 pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: &mut dyn Write) -> Result<()> {
     let mut text = Text::default();
+    extract(kind, bytes, now, numbers, &mut text)?;
+    text.finish(out)
+}
+
+/// Stream rows as newline-delimited JSON, ending with coverage and date metadata.
+pub fn write_stream(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: &mut dyn Write) -> Result<()> {
+    let mut text = Text::stream(out);
+    extract(kind, bytes, now, numbers, &mut text)?;
+    text.finish_stream()
+}
+
+fn extract(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, text: &mut Text<'_>) -> Result<()> {
     match kind {
         Kind::Spreadsheet => {
             let bytes = &xlsx::addressed(bytes);
@@ -290,7 +306,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
         }
         Kind::Presentation => text.presentation(bytes)?,
     }
-    text.finish(out)
+    Ok(())
 }
 
 // BetterOffice stops one export at 1,000,000 cells or 16 MiB of its JSON, which a large model passes. Export one sheet
@@ -356,64 +372,24 @@ fn rest(content: &mut XlsxStructuredContent) -> Option<String> {
     Some(CellRange::new(CellRef::new(last, selected.start.col), selected.end).to_a1())
 }
 
-// The length of `text` as a JSON string, quotes included: serde_json escapes quotes, backslashes and control
-// characters, with a short form for the common ones.
-fn json_len(text: &str) -> usize {
-    text.len()
-        + 2
-        + text.bytes().map(|byte| match byte {
-            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 1,
-            0..=0x1f => 5,
-            _ => 0,
-        }).sum::<usize>()
-}
 
-fn uses_date(formula: &str) -> bool {
-    let calls = |function: &[u8]| formula.as_bytes().windows(function.len()).any(|at| at.eq_ignore_ascii_case(function));
-    calls(b"TODAY(") || calls(b"NOW(")
-}
-
-/// A formatted number, with the precise one beside it if the text has other digits or no sign: the format rounds, scales
-/// or hides it, or only shows it in red.
-fn unrounded(value: f64, display_text: String, format: &str, source: Results) -> String {
-    let same = |number: f64| number.abs() == value.abs();
-    let exact = display_text.parse().is_ok_and(same) || display_text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').any(|digits| {
-        digits.replace(',', "").parse().is_ok_and(|number: f64| same(number) || display_text.contains('%') && same(number / 100.0))
-    });
-    let text = |format, dates| format_value(&CellValue::Number { value }, format, dates).text;
-    // Only a date depends on the year that a workbook counts from.
-    let date = || text(format, DateSystem::V1900) != text(format, DateSystem::V1904);
-    if exact && (value >= 0.0 || display_text.contains(['-', '('])) || date() {
-        return display_text;
+impl Text<'_> {
+    pub fn stream(out: &mut dyn Write) -> Text<'_> {
+        Text { stream: Some(out), ..Default::default() }
     }
-    let label = if source == Results::Calculated { "calculated" } else { "stored" };
-    format!("{display_text} [{label}: {value}]").trim_start().to_owned()
-}
 
-// A cell's text: the formatted value, or with full precision the raw number beside it.
-fn shown(numbers: Numbers, value: XlsxExportValue, display_text: String, format: &str, source: Results) -> String {
-    match (numbers, value) {
-        (Numbers::Display, XlsxExportValue::Number { value }) => unrounded(value, display_text, format, source),
-        (Numbers::FullPrecision, XlsxExportValue::Number { value }) => {
-            // A date is also a number. Keep the formatted date, units or scale alongside it.
-            let mut raw = value.to_string();
-            if !display_text.is_empty() && raw != display_text {
-                raw.push_str(" [display: ");
-                raw.push_str(&display_text);
-                raw.push(']');
-            }
-            raw
-        }
-        (Numbers::FullPrecision, XlsxExportValue::Unavailable { .. }) => "[value unavailable]".into(),
-        _ => display_text,
-    }
-}
-
-impl Text {
     /// Adds a row unless its value is blank. False once the output is full; later rows are dropped and noted.
     pub fn push(&mut self, label: String, value: String) -> bool {
         if value.trim().is_empty() {
             return self.stopped.is_none();
+        }
+        if let Some(out) = &mut self.stream {
+            if self.stream_error.is_none() {
+                self.stream_error = serde_json::to_writer(&mut **out, &("row", &label, &value))
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| writeln!(out).map_err(anyhow::Error::from)).err();
+            }
+            return self.stream_error.is_none();
         }
         let cost = json_len(&label) + json_len(&value) + 8;
         if self.stopped.is_some() || self.bytes + cost > MAX_OUTPUT_BYTES {
@@ -440,6 +416,21 @@ impl Text {
     /// Writes JSON `(rows, coverage, dated)`. Coverage has where the output stopped, incomplete sheets, then notes in order, then warnings.
     /// What is missing comes first.
     pub fn finish(self, out: &mut dyn Write) -> Result<()> {
+        let (rows, coverage, dated) = self.result();
+        serde_json::to_writer(out, &(rows, coverage, dated))?;
+        Ok(())
+    }
+
+    pub fn finish_stream(mut self) -> Result<()> {
+        if let Some(error) = self.stream_error.take() { return Err(error); }
+        let out = self.stream.take().expect("stream output");
+        let (_, coverage, dated) = self.result();
+        serde_json::to_writer(&mut *out, &("end", coverage, dated))?;
+        writeln!(out)?;
+        Ok(())
+    }
+
+    fn result(self) -> (Vec<(String, String)>, Vec<String>, bool) {
         let stopped = self.stopped.map(|label| {
             format!("Export stopped at the 16 MiB text limit before {label}; nothing from there on is covered.")
         });
@@ -448,8 +439,7 @@ impl Text {
         let omitted = self.omitted.into_iter().map(|(what, places)| format!("{what}: {}", ranges(&places)));
         let unread = self.unread.into_iter().map(|(what, sheets)| format!("{what}: {}", sheets.join(", ")));
         let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(unread).chain(omitted).chain(self.warnings).collect();
-        serde_json::to_writer(out, &(&self.rows, &coverage, self.dated))?;
-        Ok(())
+        (self.rows, coverage, self.dated)
     }
 
     // One export's cells, labelled Sheet!A1 with visibility markers and formula notes. False once the output is full.

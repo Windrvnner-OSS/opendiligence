@@ -92,7 +92,7 @@ pub fn vba(format: Option<Format>, bytes: &[u8], module: &str, out: &mut dyn Wri
     text.finish(out)
 }
 
-pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write) -> Result<()> {
+pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write, stream: bool) -> Result<()> {
     let input = Cursor::new(bytes);
     match format {
         Format::Xls => {
@@ -100,23 +100,39 @@ pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write
             options.max_cells = MAX_XLS_CELLS;
             let mut workbook = Xls::new_with_options(input, options)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            export(sheets, |name| xls(&mut workbook, name), numbers, out)
+            export(sheets, |name| xls(&mut workbook, name), numbers, out, stream)
         }
         Format::Xlsb => {
             let mut workbook = Xlsb::new(input)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            export(sheets, |name| xlsb(&mut workbook, name), numbers, out)
+            export(sheets, |name| xlsb(&mut workbook, name), numbers, out, stream)
         }
     }
 }
 
 fn export<E>(
     sheets: Vec<calamine::Sheet>,
-    mut read: impl FnMut(&str) -> Result<Sheet, E>,
+    read: impl FnMut(&str) -> Result<Sheet, E>,
     numbers: Numbers,
     out: &mut dyn Write,
+    stream: bool,
 ) -> Result<()> {
+    if stream {
+        let mut text = Text::stream(out);
+        export_rows(sheets, read, numbers, &mut text);
+        return text.finish_stream();
+    }
     let mut text = Text::default();
+    export_rows(sheets, read, numbers, &mut text);
+    text.finish(out)
+}
+
+fn export_rows<E>(
+    sheets: Vec<calamine::Sheet>,
+    mut read: impl FnMut(&str) -> Result<Sheet, E>,
+    numbers: Numbers,
+    text: &mut Text<'_>,
+) {
     let mut unsupported = Vec::new();
     let mut lost_formulas = Vec::new();
     let mut approximate = false;
@@ -173,7 +189,6 @@ fn export<E>(
         text.note("Formula text is approximate: a link to another workbook can look like one inside this workbook, a sum across sheets can show only the first sheet, and a table or array can be missing".into());
     }
     text.note("Number formats are not applied; hidden rows and columns are not marked; comments are omitted".into());
-    text.finish(out)
 }
 
 fn xls(workbook: &mut Xls<Cursor<&[u8]>>, name: &str) -> Result<Sheet, XlsError> {

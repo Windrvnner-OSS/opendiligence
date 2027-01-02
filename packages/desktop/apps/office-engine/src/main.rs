@@ -36,10 +36,11 @@ fn main() {
             self_check(args.next());
             return;
         }
-        Some(mode @ ("--extract" | "--extract-values" | "--extract-vba")) => {
+        Some(mode @ ("--extract" | "--extract-values" | "--extract-vba" | "--extract-stream" | "--extract-values-stream")) => {
             use office_preview::extract::Numbers;
-            use std::io::Read;
-            let numbers = if mode == "--extract-values" { Numbers::FullPrecision } else { Numbers::Display };
+            use std::io::{Read, Write};
+            let stream = mode.ends_with("-stream");
+            let numbers = if mode == "--extract-values" || mode == "--extract-values-stream" { Numbers::FullPrecision } else { Numbers::Display };
             let extension = args.next().unwrap_or_default();
             let option = args.next();
             let mut bytes = Vec::new();
@@ -47,20 +48,25 @@ fn main() {
             if input.read_to_end(&mut bytes).is_err() || bytes.len() > office_protocol::MAX_BIN_BYTES {
                 std::process::exit(1);
             }
-            let out = &mut io::stdout().lock();
+            let mut stdout = BufWriter::new(io::stdout().lock());
+            let out = &mut stdout;
             // Binary workbooks come through calamine in this binary only, so the desktop app does not carry it.
             let written = match (binary::Format::of(&extension), Kind::of(&extension)) {
                 (format, _) if mode == "--extract-vba" => {
                     binary::vba(format, &bytes, option.as_deref().unwrap_or("*"), out)
                 }
-                (Some(format), _) => binary::write(format, &bytes, numbers, out),
+                (Some(format), _) => binary::write(format, &bytes, numbers, out, stream),
                 (None, Some(kind)) => {
                     let now = option.and_then(|value| value.parse().ok());
-                    office_preview::extract::write(kind, &bytes, now, numbers, out)
+                    if stream {
+                        office_preview::extract::write_stream(kind, &bytes, now, numbers, out)
+                    } else {
+                        office_preview::extract::write(kind, &bytes, now, numbers, out)
+                    }
                 }
                 (None, None) => Err(anyhow::anyhow!("unsupported extension")),
             };
-            if written.is_err() {
+            if written.and_then(|()| out.flush().map_err(Into::into)).is_err() {
                 std::process::exit(1);
             }
             return;
