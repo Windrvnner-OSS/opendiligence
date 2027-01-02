@@ -1,0 +1,50 @@
+name: Temporary Windows inventory verification
+on:
+  push:
+    branches: [refresh-verify]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Configure checkout
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: 'false'
+          install-flags: '--ignore-scripts'
+      - name: Check native and packaged worker on loopback SMB
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'InventoryShare'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          for ($batch = 0; $batch -lt 100; $batch++) {
+            $folder = Join-Path $dir "batch$batch"
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            for ($i = 0; $i -lt 100; $i++) {
+              $n = $batch * 100 + $i
+              [System.IO.File]::WriteAllText((Join-Path $folder "$n.pdf"), "sample $n")
+            }
+          }
+          $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          $share = 'Inventory' + $env:GITHUB_RUN_ID
+          New-SmbShare -Name $share -Path $dir -FullAccess $account | Out-Null
+          try {
+            $env:SHARE_ROOT = "\\$env:COMPUTERNAME\$share"
+            bun diagnostic/versions.ts
+            if ($LASTEXITCODE) { throw "Source diagnostic failed: $LASTEXITCODE" }
+            $env:DIAGNOSTIC_EXE = Join-Path $env:RUNNER_TEMP 'refresh-check.exe'
+            bun diagnostic/build.ts
+            if ($LASTEXITCODE) { throw "Diagnostic compile failed: $LASTEXITCODE" }
+            $env:PACKAGED = '1'
+            & $env:DIAGNOSTIC_EXE
+            if ($LASTEXITCODE) { throw "Packaged diagnostic failed: $LASTEXITCODE" }
+          } finally { Remove-SmbShare -Name $share -Force }
