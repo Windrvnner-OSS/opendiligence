@@ -40,3 +40,8 @@ export function record(scope: Diligence.Scope, snapshot: Snapshot) {
 export function remove(scope: Pick<Diligence.Scope, "projectId" | "root">) {
   entries.delete(key(scope))
 }
+
+/** Discard every address kept for a removed project. */
+export function removeDeal(projectId: string) {
+  for (const id of entries.keys()) if (JSON.parse(id)[0] === projectId) entries.delete(id)
+}

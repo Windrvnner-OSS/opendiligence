@@ -3,8 +3,12 @@ import { expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ReadAhead } from "@opencode/core/diligence/read-ahead"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Global } from "@opencode/util/global"
-import { Effect, Schedule } from "effect"
+import { Context, Effect, Schedule } from "effect"
 import { tmpdirScoped } from "../../../core/test/fixture/tmpdir"
 import { it } from "../../../core/test/lib/effect"
 import { ServerFetch } from "../../src/fetch"
@@ -92,7 +96,7 @@ it.live("a deal's saved text goes when the deal moves or is removed", () =>
     yield* Effect.promise(() => fs.mkdir(config))
     yield* Effect.promise(() => fs.cp(pdf, path.join(old, "VDR/Terms.pdf")))
     yield* Effect.promise(() => Bun.write(path.join(old, "VDR/Lease.txt"), "Lease"))
-    const handler = yield* ServerFetch.make({
+    const { handler, context } = yield* ServerFetch.makeWithContext({
       app: { version: "test", channel: "latest" },
       database: { path: "opendiligence.db" },
       config: { directory: config, claude: false },
@@ -126,5 +130,15 @@ it.live("a deal's saved text goes when the deal moves or is removed", () =>
     yield* listed(next)
     expect((yield* request("DELETE", `/api/experimental/project/${after.id}/text`)).status).toBe(204)
     expect(yield* texts(next)).toBe(0)
+    const blocked = yield* request("POST", `/api/experimental/project/${after.id}/refresh-files`)
+    expect(yield* Effect.promise(() => blocked.json())).toEqual({ accepted: false })
+    yield* request("POST", "/api/experimental/project/open", { directory: next })
+    yield* listed(next)
+    const locations = Context.get(context, LocationServiceMap.Service)
+    yield* locations.invalidate(Location.Ref.make({ directory: AbsolutePath.make(next) }))
+    expect(ReadAhead.snapshots().some((item) => item.projectID === after.id)).toBe(false)
+    const refreshed = yield* request("POST", `/api/experimental/project/${after.id}/refresh-files`)
+    expect(yield* Effect.promise(() => refreshed.json())).toEqual({ accepted: true })
+    yield* eventually(Effect.sync(() => ReadAhead.snapshots().some((item) => item.projectID === after.id && item.phase === "finished")))
   }).pipe(Effect.scoped),
 )

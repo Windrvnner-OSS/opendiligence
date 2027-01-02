@@ -26,9 +26,18 @@ import { Diligence } from "./scope.js"
 const turns = Semaphore.makeUnsafe(2)
 const passes = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>()
 const looks = new Map<string, { look: Promise<unknown> }>()
-type Activity = { used: boolean; running: boolean; wake: Queue.Queue<void>; lastSuccessfulAt?: number; lastAttemptAt?: number }
+type Activity = {
+  used: boolean
+  running: boolean
+  wake: Queue.Queue<void>
+  lastSuccessfulAt?: number
+  lastAttemptAt?: number
+  generation?: number
+}
 const activity = new Map<string, Activity>()
 const hour = 60 * 60 * 1000
+const stopped = new Set<string>()
+const generations = new Map<string, number>()
 
 // In-memory snapshots let a newly connected desktop see a pass already in progress.
 type PublishedProgress = Event.Data<typeof Project.Event.Preparation>
@@ -38,11 +47,44 @@ const visible = new Map<string, PublishedProgress>()
 let sequence = 0
 export const snapshots = () => [...visible.values()]
 
+/** Stop preparation before deleting a project's saved text. */
+export const deactivate = Effect.fn("ReadAhead.deactivate")(function* (deal: Project.ID) {
+  stopped.add(deal)
+  generations.set(deal, (generations.get(deal) ?? 0) + 1)
+  const state = activity.get(deal)
+  if (state) {
+    state.used = false
+    state.lastSuccessfulAt = undefined
+    yield* Queue.clear(state.wake)
+    yield* Queue.offer(state.wake, undefined)
+  }
+  Inventory.removeDeal(deal)
+  visible.delete(deal)
+  const closed = { projectID: deal, phase: "closed", total: 0, processed: 0, searchable: 0 } as const
+  for (const owner of progress.get(deal)?.keys() ?? []) progress.get(deal)!.set(owner, closed)
+  const bus = yield* Bus.Service
+  yield* bus.publish(Project.Event.Preparation, { ...closed, sequence: ++sequence })
+})
+
+/** An explicit project open permits preparation again. */
+export function reopen(deal: string) {
+  if (!stopped.delete(deal)) return
+  const state = activity.get(deal)
+  if (state) Queue.offerUnsafe(state.wake, undefined)
+}
+
 /** Requests another pass for an open local deal. A pass already running satisfies the request. */
 export function refresh(deal: string) {
   const state = activity.get(deal)
-  if (!state) return false
+  if (!state || stopped.has(deal)) return false
   if (!state.running) Queue.offerUnsafe(state.wake, undefined)
+  return true
+}
+
+/** A newly acquired location will start its initial pass when its plugin activates. */
+export function request(deal: string) {
+  if (stopped.has(deal)) return false
+  refresh(deal)
   return true
 }
 
@@ -77,6 +119,7 @@ export const Plugin = {
       yield* bus.publish(Project.Event.Preparation, event)
     })
     const update = Effect.fnUntraced(function* (data: Progress) {
+      if (stopped.has(deal) || active.generation !== (generations.get(deal) ?? 0)) return
       instances.set(owner, data)
       yield* publish(data)
     })
@@ -125,6 +168,10 @@ export const Plugin = {
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
     const read = Effect.gen(function* () {
+      if (stopped.has(deal)) return
+      const generation = generations.get(deal) ?? 0
+      const valid = () => !stopped.has(deal) && (generations.get(deal) ?? 0) === generation
+      active.generation = generation
       active.used = false
       active.running = true
       const lastGood = visible.get(deal)
@@ -132,6 +179,7 @@ export const Plugin = {
       active.lastAttemptAt = startedAt
       yield* update({ projectID: deal, phase: "listing", total: 0, processed: 0, searchable: 0 })
       yield* clean
+      if (!valid()) return
       const scope = yield* Diligence.current(db, deal, location.project.directory)
       const previous = Inventory.previous(scope)
       const listing = yield* look((signal) => Diligence.list(scope, signal))
@@ -168,7 +216,7 @@ export const Plugin = {
         (file) =>
           Effect.gen(function* () {
             const searchable = yield* Effect.gen(function* () {
-              if (store.removals(deal) !== removals) return false
+              if (!valid() || store.removals(deal) !== removals) return false
               const version = versions.get(file)
               if (version && version === previous?.stamps.get(file)) {
                 const cached = yield* Documents.cached(
@@ -185,6 +233,7 @@ export const Plugin = {
               const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file, "file"))
               const source = yield* access.resolve({ path: absolute })
               if (source.environment.id !== Environment.localID || source.absolute !== absolute) return false
+              if (!valid()) return false
               return yield* Documents.save(proc, source.environment.files, source.absolute, file, {
                 store,
                 deal,
@@ -202,6 +251,7 @@ export const Plugin = {
           }),
         { concurrency: 2, discard: true },
       )
+      if (!valid()) return
       if (listing.missing.length || listing.unread.length || store.removals(deal) !== removals) {
         yield* update(Inventory.get(scope) && lastGood?.phase === "finished" ? lastGood : closed)
         return
@@ -233,6 +283,7 @@ export const Plugin = {
       Stream.filter(({ data }) => data.item.type === "user"),
       Stream.runForEach(() =>
         Effect.gen(function* () {
+          if (stopped.has(deal)) return
           active.used = true
           const scope = yield* Diligence.current(db, deal, location.project.directory)
           const snapshot = Inventory.get(scope)
