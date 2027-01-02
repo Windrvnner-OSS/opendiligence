@@ -105,8 +105,9 @@ const savedFiles = (data: string) => {
   db.close()
   return rows
 }
-// Every document read, and a file that disappears once it was read whole.
+// PDF and Office source reads, and a file that disappears once it was read whole.
 const documentReads: string[] = []
+const officeReads: string[] = []
 // The web as these tests see it.
 const longPage = Array.from({ length: 2_100 }, (_, index) => `Row ${index + 1}`).join("\n")
 const requests: string[] = []
@@ -168,6 +169,7 @@ const it = testEffect(
               Effect.tap(({ bytes }) =>
                 Effect.promise(async () => {
                   if (file.endsWith(".pdf")) documentReads.push(path.basename(file))
+                  if (file.endsWith(".docx") || file.endsWith(".pptx")) officeReads.push(path.basename(file))
                   if (path.basename(file) === "vanishing.pdf" && bytes.length === (await fs.stat(file)).size)
                     await fs.rm(file)
                 }),
@@ -3082,6 +3084,7 @@ officePrepared("prepared Office search preserves freshly extracted source labels
         ),
       )
     })
+    const startingReads = officeReads.length
     yield* projects.update({ projectID: project.id, selection: { folders: ["PreparedOffice"], files: [] } })
     const session = yield* sessions.create({ location })
     const selected = yield* context.select(session.id)
@@ -3120,11 +3123,12 @@ officePrepared("prepared Office search preserves freshly extracted source labels
     )
     Inventory.record(scope, { listing, stamps, refreshedAt: 1 })
     yield* search(pattern)
-    const reads = documentReads.length
+    for (const name of names) expect(officeReads.slice(startingReads)).toContain(name)
+    const reads = officeReads.length
     yield* Effect.promise(() => Promise.all(names.map((name) => fs.rm(path.join(folder, name)))))
     const cached = yield* search(pattern)
     expect(cached.output).toEqual(original.output)
-    expect(documentReads.length).toBe(reads)
+    expect(officeReads.length).toBe(reads)
     Inventory.remove(scope)
   }),
 )
