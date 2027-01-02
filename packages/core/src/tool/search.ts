@@ -153,6 +153,7 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
     saved.set(key, { listing, entries: matches })
     candidates.set(snapshot, saved)
   }
+  const complete = !listing.missing.length && !unread.size && !general.size
   const allowed = Effect.fnUntraced(function* (file: string) {
     if (yield* canRead(file)) return true
     general.add(unpermitted)
@@ -171,9 +172,6 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
     closed,
     general,
     archives,
-    stamps:
-      snapshot && Inventory.get(scope) === snapshot && !listing.missing.length && !unread.size && !general.size
-        ? snapshot.stamps
-        : undefined,
+    stamps: snapshot && Inventory.get(scope) === snapshot && complete ? snapshot.stamps : undefined,
   }
 })

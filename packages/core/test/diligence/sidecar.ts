@@ -22,7 +22,6 @@ import { ReadAhead } from "@opencode/core/diligence/read-ahead"
 import { Installation } from "@opencode/core/diligence/installation"
 import { NorthFiles } from "@opencode/core/diligence/north-files"
 import { Diligence } from "@opencode/core/diligence/scope"
-import { Inventory } from "@opencode/core/diligence/inventory"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
@@ -1482,8 +1481,8 @@ it.live("searching and listing say which selected files they could not reach", (
       selected.tools
         .execute({ ...toolIdentity, sessionID: lead.id, call: { type: "tool-call", name, id: name, input } })
         .pipe(Effect.map((result) => JSON.stringify(result.content)))
-    const search = (input: { path?: string } = {}) => call("grep", { pattern: "clause", ...input })
-    const list = (input: { path?: string; pattern?: string; limit?: number } = {}) =>
+    const search = (input: { path?: string; fresh?: boolean } = {}) => call("grep", { pattern: "clause", ...input })
+    const list = (input: { path?: string; pattern?: string; limit?: number; fresh?: boolean } = {}) =>
       call("glob", { pattern: "**/*.txt", ...input })
     const complete = yield* search()
     expect(complete).toContain("Found 3 matches")
@@ -1551,13 +1550,13 @@ it.live("searching and listing say which selected files they could not reach", (
 
     // As when a network drive goes offline.
     yield* Effect.promise(() => fs.rename(at("Drive"), at("Offline")))
-    const offline = yield* search()
+    const offline = yield* search({ fresh: true })
     expect(offline).toContain("Found 2 matches")
     expect(offline).toContain("Unreviewed Drive: It changed, became unavailable or was removed from the deal.")
     expect(yield* search({ path: "Drive" })).toContain(
       "Unreviewed Drive: It changed, became unavailable or was removed from the deal.",
     )
-    const remaining = yield* list()
+    const remaining = yield* list({ fresh: true })
     expect(remaining).toContain("b.txt")
     expect(remaining).toContain("Unreviewed Drive: It changed, became unavailable or was removed from the deal.")
     expect(yield* list({ path: "Drive" })).toContain(
@@ -1574,7 +1573,7 @@ it.live("searching and listing say which selected files they could not reach", (
     // Selected files that are gone are all named.
     const gone = Array.from({ length: 12 }, (_, index) => `gone-${index}.txt`)
     yield* projects.update({ projectID: project.id, selection: { folders: ["Drive", "Reach"], files: gone } })
-    const lost = yield* list()
+    const lost = yield* list({ fresh: true })
     const top = yield* call("read", { path: "." })
     for (const file of gone) {
       expect(lost).toContain(`Unreviewed ${file}: It changed, became unavailable or was removed from the deal.`)
@@ -1588,25 +1587,25 @@ it.live("searching and listing say which selected files they could not reach", (
     const opened = yield* Effect.tryPromise(() => fs.readdir(at("Reach/Closed"))).pipe(Effect.option)
     // Windows and root can open the folder anyway.
     if (opened._tag === "Some") return
-    const partial = yield* search()
+    const partial = yield* search({ fresh: true })
     expect(partial).toContain("Found 2 matches")
     // A closed folder can have any number of files, so the headline gives no number.
     const headline = yield* selected.tools
       .execute({
         ...toolIdentity,
         sessionID: lead.id,
-        call: { type: "tool-call", name: "grep", id: "headline", input: { pattern: "clause" } },
+        call: { type: "tool-call", name: "grep", id: "headline", input: { pattern: "clause", fresh: true } },
       })
       .pipe(Effect.map((result) => result.metadata?.warning))
     expect(headline).toMatchObject({ summary: "Some files not searched" })
     expect(partial).toContain("Unreviewed Reach/Closed: It could not be read.")
-    const open = yield* list()
+    const open = yield* list({ fresh: true })
     expect(open).toContain("a.txt")
     expect(open).toContain("Unreviewed Reach/Closed: It could not be read.")
     // Also when the list stops before its end.
-    expect(yield* list({ limit: 1 })).toContain("Unreviewed Reach/Closed: It could not be read.")
+    expect(yield* list({ limit: 1, fresh: true })).toContain("Unreviewed Reach/Closed: It could not be read.")
     yield* Effect.promise(() => fs.chmod(at("Reach/Open/a.txt"), 0))
-    expect(yield* search()).toContain("Unreviewed Reach/Closed, Reach/Open/a.txt: It could not be read.")
+    expect(yield* search({ fresh: true })).toContain("Unreviewed Reach/Closed, Reach/Open/a.txt: It could not be read.")
     yield* Effect.promise(() => fs.chmod(at("Reach/Open/a.txt"), 0o600))
     expect((yield* call("read", { path: "Reach/Closed" }).pipe(Effect.flip)).message).toContain("Reach/Closed")
   }),
@@ -1632,12 +1631,13 @@ it.live("manual refresh prepares changed documents and selection removal clears 
       Stream.runForEach(({ data }) => Queue.offer(events, data)),
       Effect.forkScoped({ startImmediately: true }),
     )
-    const wait = (phase: string, after: number) => Effect.gen(function* () {
-      while (true) {
-        const event = yield* Queue.take(events)
-        if (event.phase === phase && event.sequence > after) return event
-      }
-    }).pipe(Effect.timeout("15 seconds"))
+    const wait = (phase: string, after: number) =>
+      Effect.gen(function* () {
+        while (true) {
+          const event = yield* Queue.take(events)
+          if (event.phase === phase && event.sequence > after) return event
+        }
+      }).pipe(Effect.timeout("15 seconds"))
     yield* projects.update({ projectID: project.id, selection: { folders: ["RefreshFixture"], files: [] } })
     const first = yield* wait("finished", 0)
     expect(first.lastSuccessfulAt).toBeDefined()
@@ -1735,12 +1735,12 @@ it.live("a search saves the text of text files only on a slow drive, and finds t
     yield* projects.update({ projectID: project.id, selection: { folders: ["Share"], files: [] } })
     const lead = yield* sessions.create({ location })
     const selected = yield* context.select(lead.id)
-    const search = (pattern: string, slow = true) =>
+    const search = (pattern: string, slow = true, fresh = false) =>
       selected.tools
         .execute({
           ...toolIdentity,
           sessionID: lead.id,
-          call: { type: "tool-call", name: "grep", id: "grep", input: { pattern } },
+          call: { type: "tool-call", name: "grep", id: "grep", input: { pattern, fresh } },
         })
         .pipe(
           Effect.provideService(Documents.SlowStart, slow ? 0 : Number.POSITIVE_INFINITY),
@@ -1796,8 +1796,10 @@ it.live("a search saves the text of text files only on a slow drive, and finds t
     // A changed file is read again, and a deleted one is not found.
     yield* Effect.promise(() => Bun.write(at("b.csv"), "changed clause"))
     yield* Effect.promise(() => fs.rm(at("a.csv")))
-    expect(yield* search("needle")).toEqual([])
-    expect(yield* search("changed|last")).toMatchObject([{ entry: { path: path.normalize("Share/b.csv") }, line: 1 }])
+    expect(yield* search("needle", true, true)).toEqual([])
+    expect(yield* search("changed|last", true, true)).toMatchObject([
+      { entry: { path: path.normalize("Share/b.csv") }, line: 1 },
+    ])
 
     // Neither is one that the project may no longer use.
     yield* Effect.promise(() => Bun.write(path.join(location.directory, "Kept/g.txt"), "clause"))
@@ -2997,10 +2999,13 @@ it.live("prepared search reuses document text and honors fresh requests and revo
     expect(filtered.content?.[0]?.type === "text" && filtered.content[0].text).toContain("PINEAPPLE")
     expect(documentReads.length).toBe(before)
     const fresh = yield* search({ pattern: "PINEAPPLE", fresh: true })
-    expect(fresh.content?.[0]?.type === "text" && fresh.content[0].text).not.toContain("Page 1: PINEAPPLE")
+    expect(fresh.content?.[0]?.type === "text" && fresh.content[0].text).not.toContain("PINEAPPLE")
+    expect(fresh.output).toEqual([])
+    yield* Effect.promise(() => fs.copyFile(path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"), file))
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     const revoked = yield* search({ pattern: "PINEAPPLE" })
-    expect(revoked.content?.[0]?.type === "text" && revoked.content[0].text).not.toContain("Page 1: PINEAPPLE")
+    expect(revoked.content?.[0]?.type === "text" && revoked.content[0].text).not.toContain("PINEAPPLE")
+    expect(revoked.output).toEqual([])
     Inventory.remove(scope)
   }),
 )
