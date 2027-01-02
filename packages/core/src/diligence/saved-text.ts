@@ -55,6 +55,7 @@ export interface Interface {
   readonly removeFiles: (
     deal: string,
     gone: (files: readonly string[]) => Effect.Effect<readonly string[]>,
+    maintenance?: boolean,
   ) => Effect.Effect<void, SqlError>
   /** How many times a deal or files of it were removed since the app started, so that a running read can notice. */
   readonly removals: (deal: string) => number
@@ -213,16 +214,23 @@ const layer = Layer.effect(
           }),
         ),
       remove: (deal) => erase(deal, (sql) => sql`DELETE FROM document_text WHERE deal = ${deal}`),
-      removeFiles: (deal, gone) =>
-        erase(deal, (sql) =>
+      removeFiles: (deal, gone, maintenance) => {
+        const remove = (sql: SqlClient.SqlClient) =>
           Effect.gen(function* () {
             const rows = yield* sql<{ file: string }>`SELECT file FROM document_text WHERE deal = ${deal}`
-            const files = JSON.stringify(yield* gone(rows.map((row) => row.file)))
-            yield* sql`
-              DELETE FROM document_text WHERE deal = ${deal} AND file IN (SELECT value FROM json_each(${files}))
-            `
-          }),
-        ),
+            const selected = yield* gone(rows.map((row) => row.file))
+            if (!selected.length) return
+            if (maintenance) removals.set(deal, (removals.get(deal) ?? 0) + 1)
+            const files = JSON.stringify(selected)
+            yield* sql`DELETE FROM document_text WHERE deal = ${deal} AND file IN (SELECT value FROM json_each(${files}))`
+          })
+        return maintenance
+          ? run(
+              (sql) => remove(sql).pipe(Effect.andThen(sql`PRAGMA wal_checkpoint(TRUNCATE)`)),
+              (cause) => !Cause.hasInterrupts(cause),
+            ).pipe(Effect.asVoid)
+          : erase(deal, remove)
+      },
       removals: (deal) => removals.get(deal) ?? 0,
     })
   }),
