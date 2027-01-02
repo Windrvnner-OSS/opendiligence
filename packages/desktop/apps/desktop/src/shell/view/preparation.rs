@@ -92,7 +92,7 @@ pub(crate) fn refresh(s: &mut App, project: &str) {
         Box::new(move |s: &mut App, _tx: &mut rune::Tx| match result {
             Ok(true) => {},
             Ok(false) => crate::status_toast::fail(s, "Could not refresh files", "The deal is not open for preparation."),
-            Err(error) => crate::status_toast::fail(s, "Could not refresh files", error),
+            Err(error) => crate::status_toast::fail(s, "Could not refresh files", error.to_string()),
         }) as crate::jobs::Apply
     });
 }
