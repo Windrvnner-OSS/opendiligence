@@ -56,4 +56,3 @@ pub(super) fn shown(numbers: Numbers, value: XlsxExportValue, display_text: Stri
         _ => display_text,
     }
 }
-

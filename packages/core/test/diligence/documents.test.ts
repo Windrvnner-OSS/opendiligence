@@ -3537,6 +3537,7 @@ it.live("starts an Office read at its source location", () =>
       yield* files.write(file, new TextEncoder().encode("fixture"))
       const runStream: AppProcess.Interface["runStream"] = () =>
         Stream.make(
+          JSON.stringify(["row", "Missing FY!A1", "wrong missing sheet"]),
           JSON.stringify(["row", "Sheet!A100!B2", "wrong sheet"]),
           JSON.stringify(["row", "Sheet!2026!A1", "other"]),
           JSON.stringify(["row", "Sheet!A1", "first"]),
@@ -3561,21 +3562,28 @@ it.live("starts an Office read at its source location", () =>
       if (hidden.output.type !== "text") throw new Error("Expected text")
       expect(hidden.output.content).toContain("target")
       expect(hidden.output.content).not.toContain("wrong sheet")
+      const missingSheet = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "Missing",
+        limit: 1,
+      }).pipe(Effect.flip)
+      expect(missingSheet.message).toContain("No extracted location")
       const deck = AbsolutePath.make("/location.pptx")
       const deckFiles = Environment.makeFiles(Environment.makeMemoryDriver())
       yield* deckFiles.write(deck, new TextEncoder().encode("fixture"))
       const slides: AppProcess.Interface["runStream"] = () =>
         Stream.make(
-          JSON.stringify(["row", "Slide 40 notes", "notes marker"]),
           JSON.stringify(["row", "Slide 40 (table 1, row 1)", "table marker"]),
+          JSON.stringify(["row", "Slide 40", "later shape"]),
+          JSON.stringify(["row", "Slide 40 notes", "notes marker"]),
           JSON.stringify(["end", [], false]),
         )
       const slide = yield* Documents.read({ ...proc, runStream: slides }, deckFiles, deck, "location.pptx", {
         location: "Slide 40",
+        limit: 1,
       })
       if (slide.output.type !== "text") throw new Error("Expected text")
-      expect(slide.output.content).toContain("notes marker")
       expect(slide.output.content).toContain("table marker")
+      expect(slide.output.content).not.toContain("later shape")
     }),
   ),
 )

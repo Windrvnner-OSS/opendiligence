@@ -28,7 +28,7 @@ d5fbfd08d13c76062ac9fdfbedd76ba313b8d9b3 crates/office-preview/src/extract.rs
 2646127cb418c5ce227981a70c56d147a27d1884 crates/office-preview/src/extract/chart.rs
 4ddf29e7dd66dd9bc7cc128fec8d3da62b6fb595 crates/office-preview/src/extract/comments.rs
 66175cca944eb5b917ab02767c930ebd3edd6e1e crates/office-preview/src/extract/presentation.rs
-7daa5df9a89a9ab6d744005a0b6d51289647b505 crates/office-preview/src/extract/values.rs
+4eacc48a8e21cdf567739ab9389e174c6c4c90be crates/office-preview/src/extract/values.rs
 26d52e09e31f3d22e7adbeb72909275f96e9d220 crates/office-preview/src/extract/word.rs
 2859d59f6714761c0678c15c5feed0fa35587370 crates/office-preview/src/fonts.rs
 13ec3b96f2515a2ddd955cca2cdc12a6bd908660 crates/office-preview/src/lib.rs

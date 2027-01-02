@@ -1287,7 +1287,8 @@ const readCompact = Effect.fnUntraced(function* (
   const target = input.location?.replace(visibilityMarkers, "")
   let exact = false
   let exactSheet = false
-  if (target !== undefined) {
+  const isWorkbook = workbook(resource)
+  if (isWorkbook && target !== undefined) {
     for (let at = 0; at < doc.labels.length; ) {
       const end = doc.labels.indexOf(10, at)
       if (end < 0) break
@@ -1311,11 +1312,11 @@ const readCompact = Effect.fnUntraced(function* (
     if (
       !found &&
       input.location !== undefined &&
-      (exact
-        ? source === target
-        : exactSheet
-          ? source.startsWith(`${target}!`) && /^[A-Z]+[1-9]\d*$/.test(source.slice(target!.length + 1))
-          : source === target || source.startsWith(`${target} `))
+      (isWorkbook
+        ? exact
+          ? source === target
+          : exactSheet && source.startsWith(`${target}!`) && /^[A-Z]+[1-9]\d*$/.test(source.slice(target!.length + 1))
+        : source === target || source.startsWith(`${target} `))
     ) {
       found = true
       requested = number + 1
