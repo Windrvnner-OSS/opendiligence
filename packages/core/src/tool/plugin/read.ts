@@ -45,7 +45,7 @@ const DocumentInput = Schema.Struct({
       "Recognize English text locally on the requested PDF pages, or all pages if omitted. Returns text without uploading the PDF.",
   }),
   pages: Schema.optionalKey(Schema.String).annotate({
-    description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',
+    description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Offset and limit page within that range.',
   }),
   vba: Schema.optionalKey(Schema.String).annotate({
     description:

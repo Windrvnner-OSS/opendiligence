@@ -296,6 +296,13 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
     const prefix = "Page 1: "
     expect(lines.every((line) => line.startsWith(prefix))).toBe(true)
     expect(lines.map((line) => line.slice(prefix.length)).join("")).toBe(expected)
+
+    const firstRange = yield* Documents.read(proc, files, file, "long.pdf", { pages: "1" })
+    if (firstRange.output.type !== "text" || !firstRange.output.next) throw new Error("Missing range continuation")
+    expect(firstRange.notice).toContain(`pages="1" and offset=${firstRange.output.next}`)
+    const nextRange = yield* Documents.read(proc, files, file, "long.pdf", { pages: "1", offset: firstRange.output.next })
+    if (nextRange.output.type !== "text") throw new Error("Expected continued PDF range")
+    expect([firstRange.output.content, nextRange.output.content].flatMap((content) => content.split("\n")).map((line) => line.slice(prefix.length)).join("")).toBe(expected)
   }),
 )
 
@@ -713,15 +720,16 @@ it.live("distinguishes omitted scans from nonexistent pages above the PDF attach
             expect(result.warning?.summary).toBe("Some content not read")
           }
           const scan = yield* read("2-3").pipe(Effect.flip)
-          expect(scan.message).toContain(mixed ? "pages 2–3" : "pages 1–3")
+          expect(scan.message).toContain("pages 2–3")
           expect(scan.message).toContain("20 MiB")
           expect((yield* read("4").pipe(Effect.flip)).message).toContain("no pages 4")
           return state.reads
         }),
       )
-    expect(yield* check(true)).toBe(1)
-    expect(yield* check(false)).toBe(1)
-    expect(yield* check(false)).toBe(0)
+    // Targeted reads do not save a partial document as a full search snapshot.
+    expect(yield* check(true)).toBe(3)
+    expect(yield* check(false)).toBe(2)
+    expect(yield* check(false)).toBe(2)
   }),
 )
 
@@ -3404,6 +3412,19 @@ it.live("reads a PDF by its real page numbers", () =>
       )
     expect(yield* failure({ pages: "200-210" })).toContain("no pages 200-210")
     expect(yield* failure({ pages: "9-3" })).toContain('such as "12" or "12-40"')
-    expect(yield* failure({ pages: "7", offset: 3 })).toContain("Use either")
+    expect((yield* readPdf(pdf, { pages: "99-102", offset: 2, limit: 1 })).text?.content).toBe("Page 101: Clause 101")
+  }),
+)
+
+it.live("searches and reads PDF text after page 2000", () =>
+  Effect.gen(function* () {
+    const pdf = pdfOf(2001, (page) => (page === 1 ? undefined : `Clause ${page}`))
+    const extracted = yield* extractFile("long.pdf", pdf)
+    expect(shown(extracted, "Page 2001")).toBe("Clause 2001")
+    expect(extracted.warnings.join(" ")).not.toContain("Extraction limit")
+    const later = yield* readPdf(pdf, { pages: "2001" })
+    expect(later.text?.content).toBe("Page 2001: Clause 2001")
+    expect(later.text?.next).toBeUndefined()
+    expect(later.notice).toBeUndefined()
   }),
 )
