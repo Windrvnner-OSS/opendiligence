@@ -580,6 +580,22 @@ export const cached = Effect.fn("Documents.cached")(function* (saved: Saved, abs
   return yield* saved.store.searchable(absolute, [always, `${always}:${day}`])
 })
 
+/** Get validated saved display text without touching the source on a cache miss. */
+export const prepared = Effect.fn("Documents.prepared")(function* (
+  saved: Saved,
+  absolute: AbsolutePath,
+  resource: string,
+  version: string,
+) {
+  const day = Math.floor(yield* localSerial)
+  const always = `${VERSION}:${version}`
+  const found = yield* saved.store.get(absolute, [always, `${always}:${day}`])
+  if (!found) return undefined
+  return yield* textResult(found, resource).pipe(
+    Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })),
+  )
+})
+
 /** Reads a document in the background so that a later search finds its text saved. */
 export const save = Effect.fn("Documents.save")(function* (
   proc: AppProcess.Interface,
