@@ -3426,17 +3426,22 @@ it.live("does not cache an incomplete Office stream", () =>
       let attempts = 0
       const runStream: AppProcess.Interface["runStream"] = () => {
         attempts++
-        return attempts === 1
-          ? Stream.make(JSON.stringify(["row", "Sheet!A1", "prefix"]))
-          : Stream.make(JSON.stringify(["row", "Sheet!A1", "complete"]), JSON.stringify(["end", [], false]))
+        if (attempts === 1) return Stream.make(JSON.stringify(["row", "Sheet!A1", "prefix"]))
+        if (attempts === 2)
+          return Stream.concat(
+            Stream.make(JSON.stringify(["row", "Sheet!A1", "prefix"]), JSON.stringify(["end", [], false])),
+            Stream.fail(new AppProcess.AppProcessError({ command: "engine", exitCode: 1 })),
+          )
+        return Stream.make(JSON.stringify(["row", "Sheet!A1", "complete"]), JSON.stringify(["end", [], false]))
       }
       const engine = { ...proc, runStream }
       const failure = yield* Documents.extract(engine, files, file, "incomplete.xlsx").pipe(Effect.flip)
       expect(failure.message).toContain("incomplete or invalid stream")
+      yield* Documents.extract(engine, files, file, "incomplete.xlsx").pipe(Effect.flip)
       expect((yield* Documents.extract(engine, files, file, "incomplete.xlsx")).lines).toEqual([
         ["Sheet!A1", "complete"],
       ])
-      expect(attempts).toBe(2)
+      expect(attempts).toBe(3)
     }),
   ),
 )
