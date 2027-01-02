@@ -26,7 +26,7 @@ import { Diligence } from "./scope.js"
 const turns = Semaphore.makeUnsafe(2)
 const passes = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>()
 const looks = new Map<string, { look: Promise<unknown> }>()
-type Activity = { used: boolean; running: boolean; wake: Queue.Queue<void>; lastSuccessfulAt?: number }
+type Activity = { used: boolean; running: boolean; wake: Queue.Queue<void>; lastSuccessfulAt?: number; lastAttemptAt?: number }
 const activity = new Map<string, Activity>()
 const hour = 60 * 60 * 1000
 
@@ -127,27 +127,26 @@ export const Plugin = {
     const read = Effect.gen(function* () {
       active.used = false
       active.running = true
+      const lastGood = visible.get(deal)
+      const startedAt = yield* Clock.currentTimeMillis
+      active.lastAttemptAt = startedAt
       yield* update({ projectID: deal, phase: "listing", total: 0, processed: 0, searchable: 0 })
       yield* clean
       const scope = yield* Diligence.current(db, deal, location.project.directory)
       const previous = Inventory.previous(scope)
-      Inventory.remove(scope)
-      const startedAt = yield* Clock.currentTimeMillis
       const listing = yield* look((signal) => Diligence.list(scope, signal))
       const files = listing.files
-      if (!listing.missing.length && !listing.unread.length) {
-        const present = new Set(files.map((file) => comparablePathKey(path.join(scope.root, file))))
-        yield* store.removeFiles(deal, (saved) =>
-          look(() =>
-            gone(
-              scope,
-              saved.filter(
-                (file) => !inArchive(path.relative(scope.root, file)) && !present.has(comparablePathKey(file)),
-              ),
+      const present = new Set(files.map((file) => comparablePathKey(path.join(scope.root, file))))
+      yield* store.removeFiles(deal, (saved) =>
+        look(() =>
+          gone(
+            scope,
+            saved.filter(
+              (file) => !inArchive(path.relative(scope.root, file)) && !present.has(comparablePathKey(file)),
             ),
           ),
-        )
-      }
+        ),
+      )
       const removals = store.removals(deal)
       yield* SameDeal.remember(scope, files.sort())
       const stamps = new Map<string, string>()
@@ -204,7 +203,7 @@ export const Plugin = {
         { concurrency: 2, discard: true },
       )
       if (listing.missing.length || listing.unread.length || store.removals(deal) !== removals) {
-        yield* update(closed)
+        yield* update(Inventory.get(scope) && lastGood?.phase === "finished" ? lastGood : closed)
         return
       }
       const latest = yield* Diligence.current(db, deal, scope.root)
@@ -237,7 +236,8 @@ export const Plugin = {
           active.used = true
           const scope = yield* Diligence.current(db, deal, location.project.directory)
           const snapshot = Inventory.get(scope)
-          if (!active.running && (!snapshot || (yield* Clock.currentTimeMillis) - snapshot.refreshedAt >= hour)) {
+          const last = Math.max(snapshot?.refreshedAt ?? 0, active.lastAttemptAt ?? 0)
+          if (!active.running && (!last || (yield* Clock.currentTimeMillis) - last >= hour)) {
             active.used = false
             yield* Queue.offer(active.wake, undefined)
           }
@@ -246,7 +246,10 @@ export const Plugin = {
       Effect.forkScoped({ startImmediately: true }),
     )
     const refreshedAt = Diligence.current(db, deal, location.project.directory).pipe(
-      Effect.map((scope) => Inventory.get(scope)?.refreshedAt),
+      Effect.map((scope) => {
+        const snapshot = Inventory.get(scope)?.refreshedAt
+        return snapshot === undefined ? active.lastAttemptAt : Math.max(snapshot, active.lastAttemptAt ?? 0)
+      }),
     )
     yield* hourly(refreshedAt, active).pipe(Effect.forkScoped({ startImmediately: true }))
 

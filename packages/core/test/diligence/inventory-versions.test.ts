@@ -31,6 +31,19 @@ test("fresh versions match local file metadata and omit missing files", async ()
   }
 })
 
+test("individually selected files get versions without requiring folder selection", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "deal-file-version-"))
+  try {
+    await fs.mkdir(path.join(root, "selected"))
+    await fs.writeFile(path.join(root, "selected", "one.pdf"), "one")
+    const scope: Diligence.Scope = { projectId: "versions-file", root, revision: "1", folders: [], files: ["selected/one.pdf"], logs: [] }
+    const actual = await InventoryVersions.read(scope, ["selected/one.pdf"], new AbortController().signal)
+    expect(actual.get("selected/one.pdf")).toBe(Environment.stampOf(await fs.lstat(path.join(root, "selected", "one.pdf"), { bigint: true })))
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test.skipIf(process.platform !== "win32")("Windows batched stamps match local lstat", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "deal-batch-"))
   try {
