@@ -12,6 +12,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Pdf } from "@opencode/core/pdf"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
+import { toModelContent } from "@opencode/core/tool/plugin/read"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Hash } from "@opencode/util/hash"
 import { AppProcess } from "@opencode/util/process"
@@ -299,7 +300,8 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
 
     const firstRange = yield* Documents.read(proc, files, file, "long.pdf", { pages: "1" })
     if (firstRange.output.type !== "text" || !firstRange.output.next) throw new Error("Missing range continuation")
-    expect(firstRange.notice).toContain(`pages="1" and offset=${firstRange.output.next}`)
+    expect(firstRange.continuation).toBe(`pages="1" and offset=${firstRange.output.next}`)
+    expect(toModelContent("long.pdf", undefined, firstRange.output, firstRange.continuation)).toContain(`[Output truncated. Continue reading with pages="1" and offset=${firstRange.output.next}]`)
     const nextRange = yield* Documents.read(proc, files, file, "long.pdf", { pages: "1", offset: firstRange.output.next })
     if (nextRange.output.type !== "text") throw new Error("Expected continued PDF range")
     expect([firstRange.output.content, nextRange.output.content].flatMap((content) => content.split("\n")).map((line) => line.slice(prefix.length)).join("")).toBe(expected)
@@ -3426,5 +3428,18 @@ it.live("searches and reads PDF text after page 2000", () =>
     expect(later.text?.content).toBe("Page 2001: Clause 2001")
     expect(later.text?.next).toBeUndefined()
     expect(later.notice).toBeUndefined()
+  }),
+)
+
+
+it.live("range excerpts do not send pages to a visual reader", () =>
+  Effect.gen(function* () {
+    const app = yield* readerOf(pdfOf(2, (page) => page === 1 ? undefined : "Clause 2", (page) => page === 2))
+    yield* app.search
+    const result = yield* app.read({ pages: "2", offset: 1, limit: 1 })
+    expect(result.text).toBe("Page 2: Clause 2")
+    expect(result.attachment).toBeUndefined()
+    expect(app.asked).toEqual([])
+    expect(result.notice).not.toContain("page 1")
   }),
 )
