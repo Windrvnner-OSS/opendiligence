@@ -364,6 +364,8 @@ it.live("prepared selection matches the broad native glob and falls back for fre
         true,
       )).entries,
     ).toEqual([])
+    Inventory.record(scope, { listing: { ...listing, unread: ["Deal/unreadable"] }, stamps: new Map(), refreshedAt: 2 })
+    expect((yield* select("**/*", true)).entries.map((entry) => String(entry.path))).toContain("Deal/later.pdf")
     Inventory.remove(scope)
   }),
 )
