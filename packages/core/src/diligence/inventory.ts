@@ -24,7 +24,11 @@ export function get(scope: Diligence.Scope) {
 }
 
 export function record(scope: Diligence.Scope, snapshot: Snapshot) {
-  entries.set(key(scope), { selection: selection(scope), snapshot })
+  const id = key(scope)
+  const identity = selection(scope)
+  const current = entries.get(id)
+  if (current?.selection === identity && current.snapshot.refreshedAt > snapshot.refreshedAt) return
+  entries.set(id, { selection: identity, snapshot })
 }
 
 export function remove(scope: Pick<Diligence.Scope, "projectId" | "root">) {

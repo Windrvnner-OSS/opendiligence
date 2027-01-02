@@ -18,6 +18,8 @@ test("inventory is shared by selection and invalidated by revocation", () => {
   }
   Inventory.record(scope, snapshot)
   expect(Inventory.get({ ...scope, folders: ["a", "b"] })).toBe(snapshot)
+  Inventory.record(scope, { ...snapshot, refreshedAt: 41 })
+  expect(Inventory.get(scope)).toBe(snapshot)
   expect(Inventory.get({ ...scope, files: ["new.pdf"] })).toBeUndefined()
   expect(Inventory.get({ ...scope, revision: "after-revocation" })).toBeUndefined()
   expect(Inventory.get({ ...scope, projectId: "other" })).toBeUndefined()
