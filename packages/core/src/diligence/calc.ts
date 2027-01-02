@@ -257,11 +257,16 @@ export const make = Effect.gen(function* () {
       const answer = yield* current.worker
         .send(request, request.changes)
         .pipe(Effect.onError(() => discard(current.id, current.source)))
-      timer = setTimeout(
+      const scheduled = setTimeout(
         () =>
-          Effect.runFork(Effect.suspend(() => (active === current ? discard() : Effect.void)).pipe(lock.withPermit)),
+          Effect.runFork(
+            Effect.suspend(() => (active === current && timer === scheduled ? discard() : Effect.void)).pipe(
+              lock.withPermit,
+            ),
+          ),
         120000,
       )
+      timer = scheduled
       timer.unref()
       return { ...answer, digest: current.digest, stamp: version }
     }).pipe(lock.withPermit)
@@ -315,11 +320,16 @@ export const make = Effect.gen(function* () {
         )
         active.stamp = stable
         const current = active
-        timer = setTimeout(
+        const scheduled = setTimeout(
           () =>
-            Effect.runFork(Effect.suspend(() => (active === current ? discard() : Effect.void)).pipe(lock.withPermit)),
+            Effect.runFork(
+              Effect.suspend(() => (active === current && timer === scheduled ? discard() : Effect.void)).pipe(
+                lock.withPermit,
+              ),
+            ),
           120000,
         )
+        timer = scheduled
         timer.unref()
         return { ...answer, digest, ...(stable && { stamp: stable }) }
       }).pipe(Effect.onError(() => discard(live.id, live.source)))
