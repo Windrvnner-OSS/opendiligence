@@ -1,3 +1,4 @@
+import { ReadAhead } from "@opencode/core/diligence/read-ahead"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -44,6 +45,7 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
           return opened
         }),
       )
+      .handle("project.refreshFiles", ({ params }) => Effect.sync(() => ({ accepted: ReadAhead.refresh(params.projectID) })))
       .handle("project.removeText", ({ params }) =>
         // The defect response says why, such as that storage is in use.
         Diligence.desktop ? texts.remove(params.projectID).pipe(Effect.orDie) : Effect.void,

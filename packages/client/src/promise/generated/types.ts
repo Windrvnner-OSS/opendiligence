@@ -2331,6 +2331,7 @@ export type ProjectPreparation = {
     total: number
     processed: number
     searchable: number
+    lastSuccessfulAt?: number
   }
 }
 
@@ -5300,6 +5301,10 @@ export type ExperimentalProjectOpenInput = {
 }
 
 export type ExperimentalProjectOpenOutput = ProjectOpened
+
+export type ExperimentalProjectRefreshFilesInput = { readonly projectID: string }
+
+export type ExperimentalProjectRefreshFilesOutput = { accepted: boolean }
 
 export type ExperimentalProjectRemoveTextInput = { readonly projectID: string }
 

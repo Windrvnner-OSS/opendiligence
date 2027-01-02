@@ -175,7 +175,7 @@ pub struct Link {
 }
 
 impl Link {
-    pub(crate) fn preparation(&self, id: &str) -> Option<crate::view::preparation::Progress> {
+    pub(crate) fn preparation(&self, id: &str) -> Option<(crate::view::preparation::Progress, Option<i64>)> {
         self.peer.as_ref()?.preparations.borrow().get(id)
     }
 

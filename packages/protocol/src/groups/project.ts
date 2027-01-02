@@ -95,6 +95,18 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
     ),
   )
   .add(
+    HttpApiEndpoint.post("project.refreshFiles", "/api/experimental/project/:projectID/refresh-files", {
+      params: { projectID: Project.ID },
+      success: Schema.Struct({ accepted: Schema.Boolean }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.project.refreshFiles",
+        summary: "Refresh a deal's selected files",
+        description: "Request preparation for an open local deal. An active pass satisfies the request. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
+  .add(
     HttpApiEndpoint.delete("project.removeText", "/api/experimental/project/:projectID/text", {
       params: { projectID: Project.ID },
       success: HttpApiSchema.NoContent,

@@ -26,13 +26,13 @@ import { Diligence } from "./scope.js"
 const turns = Semaphore.makeUnsafe(2)
 const passes = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>()
 const looks = new Map<string, { look: Promise<unknown> }>()
-type Activity = { used: boolean; running: boolean; wake: Queue.Queue<void> }
+type Activity = { used: boolean; running: boolean; wake: Queue.Queue<void>; lastSuccessfulAt?: number }
 const activity = new Map<string, Activity>()
 const hour = 60 * 60 * 1000
 
 // In-memory snapshots let a newly connected desktop see a pass already in progress.
 type PublishedProgress = Event.Data<typeof Project.Event.Preparation>
-type Progress = Omit<PublishedProgress, "sequence">
+type Progress = Omit<PublishedProgress, "sequence" | "lastSuccessfulAt">
 const progress = new Map<string, Map<symbol, Progress>>()
 const visible = new Map<string, PublishedProgress>()
 let sequence = 0
@@ -63,7 +63,7 @@ export const Plugin = {
 
     const pass = passes.get(deal) ?? Semaphore.makeUnsafe(1)
     passes.set(deal, pass)
-    const active = activity.get(deal) ?? { used: false, running: false, wake: yield* Queue.sliding<void>(1) }
+    const active: Activity = activity.get(deal) ?? { used: false, running: false, wake: yield* Queue.sliding<void>(1) }
     activity.set(deal, active)
     const owner = Symbol()
     const instances = progress.get(deal) ?? new Map<symbol, Progress>()
@@ -71,7 +71,7 @@ export const Plugin = {
     const closed = { projectID: deal, phase: "closed", total: 0, processed: 0, searchable: 0 } as const
     instances.set(owner, closed)
     const publish = Effect.fnUntraced(function* (data: Progress) {
-      const event = { ...data, sequence: ++sequence }
+      const event = { ...data, sequence: ++sequence, lastSuccessfulAt: active.lastSuccessfulAt }
       if (data.phase === "closed") visible.delete(deal)
       else visible.set(deal, event)
       yield* bus.publish(Project.Event.Preparation, event)
@@ -209,11 +209,15 @@ export const Plugin = {
       }
       const latest = yield* Diligence.current(db, deal, scope.root)
       if (
-        latest.revision === scope.revision &&
-        JSON.stringify([latest.folders.toSorted(), latest.files.toSorted()]) ===
+        latest.revision !== scope.revision ||
+        JSON.stringify([latest.folders.toSorted(), latest.files.toSorted()]) !==
           JSON.stringify([scope.folders.toSorted(), scope.files.toSorted()])
-      )
-        Inventory.record(scope, { listing, stamps, refreshedAt: startedAt })
+      ) {
+        yield* update(closed)
+        return
+      }
+      Inventory.record(scope, { listing, stamps, refreshedAt: startedAt })
+      active.lastSuccessfulAt = yield* Clock.currentTimeMillis
       yield* update(counts.total ? { projectID: deal, phase: "finished", ...counts } : closed)
     }).pipe(
       Effect.onError(() => update(closed)),

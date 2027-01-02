@@ -1364,6 +1364,15 @@ pub fn experimental_project_open(input: &ExperimentalProjectOpenInput) -> Call<E
     call
 }
 
+/// `POST /api/experimental/project/:projectID/refresh-files` (`refreshFiles`)
+pub fn experimental_project_refresh_files(
+    input: &ExperimentalProjectRefreshFilesInput,
+) -> Call<ExperimentalProjectRefreshFilesOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401]);
+    call.path = format!("/api/experimental/project/{}/refresh-files", call.param(&input.project_id));
+    call
+}
+
 /// `DELETE /api/experimental/project/:projectID/text` (`removeText`)
 pub fn experimental_project_remove_text(input: &ExperimentalProjectRemoveTextInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401]);
@@ -3389,6 +3398,12 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_project_open(&ExperimentalProjectOpenInput {
                 directory: field(input, "directory")?,
                 answer: field(input, "answer")?,
+            })
+            .cast())
+        })()),
+        "experimental.project.refreshFiles" => Some((|| {
+            Ok(experimental_project_refresh_files(&ExperimentalProjectRefreshFilesInput {
+                project_id: field(input, "projectID")?,
             })
             .cast())
         })()),

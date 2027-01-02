@@ -203,6 +203,8 @@ import type {
   ExperimentalProjectWorkbookSheetsOutput,
   ExperimentalProjectOpenInput,
   ExperimentalProjectOpenOutput,
+  ExperimentalProjectRefreshFilesInput,
+  ExperimentalProjectRefreshFilesOutput,
   ExperimentalProjectRemoveTextInput,
   ExperimentalProjectRemoveTextOutput,
   FormListInput,
@@ -1644,6 +1646,17 @@ export function make(options: ClientOptions) {
               method: "POST",
               path: `/api/experimental/project/open`,
               body: { directory: input["directory"], answer: input["answer"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        refreshFiles: (input: ExperimentalProjectRefreshFilesInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProjectRefreshFilesOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/project/${encodeURIComponent(input.projectID)}/refresh-files`,
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,

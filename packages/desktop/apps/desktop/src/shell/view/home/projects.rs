@@ -280,6 +280,7 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
     }
     menu = menu.item(Item::new("edit", t!("dialog.project.edit.title")));
     if local {
+        menu = menu.item(Item::new("refresh-files", "Refresh files"));
         menu = menu.item(Item::new("reveal", super::super::location_card::reveal_label()));
     }
     menu = menu.item(Item::new("clear", t!("sidebar.project.clearNotifications")).enabled(unread)).separator().item(crate::settings::pages::project::remove_item());
@@ -293,6 +294,7 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
             Some("import") => s.import_session(&proj.directory, tx),
             Some("edit") => s.edit_project(&proj.directory, tx),
             Some("history") => super::browse::history(s, &server, &proj, tx),
+            Some("refresh-files") => crate::view::preparation::refresh(s, &proj.id),
             Some("reveal") => {
                 let target = super::super::location_card::reveal_target(s, &proj.directory);
                 if let Err(e) = target.and_then(|t| super::super::location_card::reveal(&t)) {

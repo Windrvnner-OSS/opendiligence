@@ -8640,6 +8640,17 @@ pub struct ProjectOpened {
 /// Output of `Client::experimental_project_open`.
 pub type ExperimentalProjectOpenOutput = ProjectOpened;
 
+/// Input of `Client::experimental_project_refresh_files`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalProjectRefreshFilesInput {
+    pub project_id: ProjectID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectRefreshFilesOutput {
+    pub accepted: bool,
+}
+
 /// Input of `Client::experimental_project_remove_text`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalProjectRemoveTextInput {
@@ -9369,6 +9380,8 @@ pub struct ProjectPreparationData {
     pub total: i64,
     pub processed: i64,
     pub searchable: i64,
+    #[serde(rename = "lastSuccessfulAt", default, skip_serializing_if = "Option::is_none")]
+    pub last_successful_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

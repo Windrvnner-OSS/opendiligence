@@ -2177,6 +2177,12 @@ export type ExperimentalProjectOpenOperation<E = never> = (
   input: ExperimentalProjectOpenInput,
 ) => Effect.Effect<ExperimentalProjectOpenOutput, E>
 
+export type ExperimentalProjectRefreshFilesInput = { readonly projectID: Project.ID }
+export type ExperimentalProjectRefreshFilesOutput = { readonly accepted: boolean }
+export type ExperimentalProjectRefreshFilesOperation<E = never> = (
+  input: ExperimentalProjectRefreshFilesInput,
+) => Effect.Effect<ExperimentalProjectRefreshFilesOutput, E>
+
 export type ExperimentalProjectRemoveTextInput = { readonly projectID: Project.ID }
 export type ExperimentalProjectRemoveTextOutput = void
 export type ExperimentalProjectRemoveTextOperation<E = never> = (
@@ -2186,6 +2192,7 @@ export type ExperimentalProjectRemoveTextOperation<E = never> = (
 export interface ExperimentalProjectApi<E = never> {
   readonly workbookSheets: ExperimentalProjectWorkbookSheetsOperation<E>
   readonly open: ExperimentalProjectOpenOperation<E>
+  readonly refreshFiles: ExperimentalProjectRefreshFilesOperation<E>
   readonly removeText: ExperimentalProjectRemoveTextOperation<E>
 }
 

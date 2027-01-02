@@ -10439,6 +10439,64 @@
         }
       }
     },
+    "/api/experimental/project/{projectID}/refresh-files": {
+      "post": {
+        "tags": ["project"],
+        "operationId": "experimental.project.refreshFiles",
+        "parameters": [
+          {
+            "name": "projectID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Project.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["accepted"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Request preparation for an open local deal. An active pass satisfies the request. Experimental: may change without compatibility guarantees.",
+        "summary": "Refresh a deal's selected files"
+      }
+    },
     "/api/experimental/project/{projectID}/text": {
       "delete": {
         "tags": ["project"],
@@ -35688,6 +35746,11 @@
                 "maximum": 9007199254740991
               },
               "searchable": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "lastSuccessfulAt": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991

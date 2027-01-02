@@ -1618,7 +1618,7 @@ it.live("manual refresh prepares changed documents and selection removal clears 
     yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
     const bytes = yield* Effect.promise(() => fs.readFile(new URL("../fixtures/pdf/plain.pdf", import.meta.url)))
     yield* Effect.promise(() => fs.writeFile(file, bytes))
-    const events = yield* Queue.unbounded<{ phase: string; sequence: number }>()
+    const events = yield* Queue.unbounded<{ phase: string; sequence: number; lastSuccessfulAt?: number }>()
     yield* bus.subscribe(Event.Preparation).pipe(
       Stream.filter(({ data }) => data.projectID === project.id),
       Stream.runForEach(({ data }) => Queue.offer(events, data)),
@@ -1627,23 +1627,27 @@ it.live("manual refresh prepares changed documents and selection removal clears 
     const wait = (phase: string, after: number) => Effect.gen(function* () {
       while (true) {
         const event = yield* Queue.take(events)
-        if (event.phase === phase && event.sequence > after) return event.sequence
+        if (event.phase === phase && event.sequence > after) return event
       }
     }).pipe(Effect.timeout("15 seconds"))
     yield* projects.update({ projectID: project.id, selection: { folders: ["RefreshFixture"], files: [] } })
     const first = yield* wait("finished", 0)
+    expect(first.lastSuccessfulAt).toBeDefined()
     const scope = yield* Diligence.current(db, project.id, location.directory)
     const old = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
     expect(old).toBeDefined()
     yield* Effect.promise(() => fs.appendFile(file, "\n"))
     expect(ReadAhead.refresh(project.id)).toBe(true)
-    const second = yield* wait("finished", first)
+    const second = yield* wait("finished", first.sequence)
+    expect(second.lastSuccessfulAt).toBeDefined()
+    expect(second.lastSuccessfulAt!).toBeGreaterThanOrEqual(first.lastSuccessfulAt!)
     const next = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
     expect(next).toBeDefined()
     expect(next).not.toBe(old)
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
-    const removal = yield* wait("listing", second)
-    yield* wait("closed", removal)
+    const removal = yield* wait("listing", second.sequence)
+    expect(removal.lastSuccessfulAt).toBe(second.lastSuccessfulAt)
+    yield* wait("closed", removal.sequence)
     const removed = yield* Diligence.current(db, project.id, location.directory)
     expect(Inventory.get(removed)?.listing.files ?? []).toEqual([])
     expect(yield* Documents.cached({ store, deal: project.id }, AbsolutePath.make(file), next!)).toBeUndefined()
