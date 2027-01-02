@@ -12,6 +12,7 @@ with tempfile.TemporaryDirectory() as home:
  src=(core/'test/diligence/sidecar.ts').read_text(encoding='utf8')
  src=src[:src.index('    const long = "x".repeat(3_000)',src.index('it.live("a search saves'))]
  src='import { AppProcess } from "@opencode/util/process"\nimport { ReadAhead } from "@opencode/core/diligence/read-ahead"\n'+src
+ src=src.replace('      Agent.node,','      AppProcess.node,\n      Agent.node,')
  src=src.replace('directory: AbsolutePath.make(room.path)','directory: AbsolutePath.make(process.env.OD_ROOT!)')
  src=src.replace('a search saves the text of text files only on a slow drive, and finds the same in it','Refresh comparison')
  fixture=core/'test/diligence/refresh-probe.test.ts'; assert not fixture.exists()

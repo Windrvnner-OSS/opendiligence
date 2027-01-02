@@ -37,6 +37,18 @@
       const bytes=await fs.readFile(path.join(root,key(offset+3)))
       await fs.writeFile(path.join(root,`batch0/created${offset}.pdf`),Buffer.from(bytes.toString('latin1').replace(`CLAIM${String(offset+3).padStart(4,'0')}`,marker),'latin1'))
     })
+    const storedContent=Effect.fnUntraced(function*(marker:string,relative:string[]){
+      const rows=savedFiles(global.data)
+      for(const name of relative){
+        const file=path.join(root,name), row=rows.find(r=>r.file===file)
+        expect(row).toBeDefined()
+        const stat=yield* Effect.promise(()=>fs.lstat(file,{bigint:true}))
+        expect(row!.stamp.endsWith([stat.size,stat.mtimeNs,stat.ctimeNs,stat.ino].join(':'))).toBeTrue()
+        const value=yield* store.get(file,[row!.stamp])
+        expect(value?.values.toString()).toContain(marker)
+      }
+      console.log('STORED CONTENT',JSON.stringify({marker,files:relative.length}))
+    })
     const verify=Effect.fnUntraced(function*(marker:string,expected:string[]){
       const lead=yield* sessions.create({location});const selected=yield* context.select(lead.id)
       const result=yield* selected.tools.execute({...toolIdentity,sessionID:lead.id,progress:()=>Effect.void,call:{type:'tool-call',name:'grep',id:marker,input:{pattern:marker}}})
@@ -49,6 +61,7 @@
     yield* pass('unchanged')
     yield* mutate(10,'EDITBASE1')
     yield* pass('baseline-sparse')
+    yield* storedContent('EDITBASE1',['batch0/10.pdf','batch0/created10.pdf'])
     yield* verify('EDITBASE1',['Share/batch0/10.pdf','Share/batch0/created10.pdf'])
     const before=scan()
     yield* mutate(20,'EDITCAND1')
@@ -70,6 +83,7 @@
     for(const x of delta.removed)expect(rows.some(row=>row.file===path.join(root,x))).toBeFalse()
     for(const x of [...delta.added,...delta.changed])expect(rows.some(row=>row.file===path.join(root,x))).toBeTrue()
     expect(new Set(documentReads).size).toBe(3)
+    yield* storedContent('EDITCAND1',['batch0/20.pdf','batch0/created20.pdf'])
     yield* verify('EDITCAND1',['Share/batch0/20.pdf','Share/batch0/created20.pdf'])
   }),
 )
