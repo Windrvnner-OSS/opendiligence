@@ -1053,6 +1053,12 @@ export const read = Effect.fn("Documents.read")(function* (
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: 1 }
     return { output }
   }
+  // Avoid expanding millions of cells into strings when a whole-text consumer will reject the result anyway.
+  if (input.vba === undefined && ext !== ".pdf" && (yield* WholeText)) {
+    const compact = yield* text(proc, files, absolute, resource, saved)
+    if (compact.labels.length + compact.values.length > wholeLimit)
+      return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })
+  }
   const extracted =
     input.vba === undefined
       ? yield* extract(proc, files, absolute, resource, saved)
@@ -1175,10 +1181,11 @@ const readRows = Effect.fnUntraced(function* (
   const lines: string[] = []
   let location: number | undefined
   for (const [label, value] of rows) {
+    const source = label.replace(visibilityMarkers, "")
     if (
       location === undefined &&
       input.location !== undefined &&
-      label.replace(visibilityMarkers, "") === input.location
+      (source === input.location || source.startsWith(`${input.location}!`))
     )
       location = lines.length + 1
     const prefix = `${label}: `

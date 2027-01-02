@@ -3448,14 +3448,24 @@ it.live("starts an Office read at its source location", () =>
       const files = Environment.makeFiles(Environment.makeMemoryDriver())
       const file = AbsolutePath.make("/location.xlsx")
       yield* files.write(file, new TextEncoder().encode("fixture"))
-      const runStream: AppProcess.Interface["runStream"] = () => Stream.make(
-        JSON.stringify(["row", "Sheet!A1", "first"]),
-        JSON.stringify(["row", "[Hidden row] Sheet!A100", "target"]),
-        JSON.stringify(["end", [], false]),
-      )
-      const doc = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", { location: "Sheet!A100", limit: 1 })
+      const runStream: AppProcess.Interface["runStream"] = () =>
+        Stream.make(
+          JSON.stringify(["row", "Sheet!A1", "first"]),
+          JSON.stringify(["row", "[Hidden row] Sheet!A100", "target"]),
+          JSON.stringify(["end", [], false]),
+        )
+      const doc = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "Sheet!A100",
+        limit: 1,
+      })
       expect(doc.output.type).toBe("text")
       if (doc.output.type === "text") expect(doc.output.content).toContain("target")
+      const sheet = yield* Documents.read({ ...proc, runStream }, files, file, "location.xlsx", {
+        location: "Sheet",
+        limit: 1,
+      })
+      if (sheet.output.type !== "text") throw new Error("Expected text")
+      expect(sheet.output.content).toContain("first")
     }),
   ),
 )
