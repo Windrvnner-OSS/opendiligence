@@ -1,5 +1,6 @@
+process.chdir("packages/cli")
 const result = await Bun.build({
-  entrypoints: ["./diagnostic/versions.ts", "./packages/cli/src/windows-versions-worker.ts"],
+  entrypoints: ["./src/refresh-verify.ts", "./src/windows-versions-worker.ts"],
   format: "esm",
   target: "bun",
   splitting: true,
