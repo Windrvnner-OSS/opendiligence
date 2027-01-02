@@ -706,6 +706,13 @@ it.live("reuses saved searchability only for the observed document version", () 
         expect(version).not.toBe("")
         expect(yield* Documents.cached(saved, file, version)).toBe(true)
         expect(yield* Documents.cached(saved, file, version + "changed")).toBeUndefined()
+        let stats = 0
+        const counted = { ...files, stat: (file: string) => { stats++; return files.stat(file) } }
+        const prepared = yield* Documents.text(proc, counted, file, "version.pdf", { ...saved, version })
+        expect(prepared.values.toString()).toContain("FINAL MARKER")
+        expect(stats).toBe(0)
+        yield* Documents.text(proc, counted, file, "version.pdf", { ...saved, version: version + "changed" })
+        expect(stats).toBe(1)
         expect(state.reads).toBe(reads)
       }),
     )

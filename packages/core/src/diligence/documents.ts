@@ -563,6 +563,8 @@ export interface Saved {
   /** `store.removals` from before the file was checked to be selected. Without it, from when the file is read. */
   readonly removals?: number
   readonly observe?: (stamp: string) => void
+  /** A version from a verified current inventory. */
+  readonly version?: string
 }
 
 // The saved text of a file is current while its stamp is, and the day where the workbook uses it.
@@ -800,12 +802,17 @@ export const text = Effect.fn("Documents.text")(function* (
     const ext = path.extname(absolute).toLowerCase()
     if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
     const removals = saved?.removals ?? saved?.store.removals(saved.deal) ?? 0
-    const info = yield* files.stat(absolute)
     // The cache keeps the context it was built in, so the caller's number mode travels in the key.
     const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
     const day = Math.floor(yield* localSerial)
-    const stamp = stamps(info, day)
     const keeping = numbers === "display" ? saved : undefined
+    if (keeping?.version) {
+      const always = `${VERSION}:${keeping.version}`
+      const prepared = yield* keeping.store.get(absolute, [always, `${always}:${day}`])
+      if (prepared) return yield* textResult(prepared, resource)
+    }
+    const info = yield* files.stat(absolute)
+    const stamp = stamps(info, day)
     const found = keeping && (yield* keeping.store.get(absolute, [stamp.always, stamp.today]))
     const existing = caches.get(files)
     const snapshotOf = existing ?? (yield* snapshots(proc, files))
@@ -820,12 +827,16 @@ export const text = Effect.fn("Documents.text")(function* (
         text,
         removals,
       })
-    const { labels, values, warnings, visual, pages } = text
-    if (!values.length && !visual.length && !pages)
-      return yield* new ToolFailure({ message: ["No readable text.", ...warnings].join(" ") })
-    const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
-    return { labels, values, warnings, notice, visual, pages }
+    return yield* textResult(text, resource)
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
+})
+
+const textResult = Effect.fnUntraced(function* (text: SavedText.Text, resource: string) {
+  const { labels, values, warnings, visual, pages } = text
+  if (!values.length && !visual.length && !pages)
+    return yield* new ToolFailure({ message: ["No readable text.", ...warnings].join(" ") })
+  const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
+  return { labels, values, warnings, notice, visual, pages }
 })
 
 /** The same text, as pairs of source label and value. */

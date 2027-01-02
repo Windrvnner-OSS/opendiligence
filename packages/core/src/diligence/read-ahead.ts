@@ -23,6 +23,7 @@ import { Diligence } from "./scope.js"
 // Shared by all open deals. Leaves half of the extractions that can run at once to searches and reads.
 const turns = Semaphore.makeUnsafe(2)
 const passes = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>()
+const looks = new Map<string, { look: Promise<unknown> }>()
 
 // In-memory snapshots let a newly connected desktop see a pass already in progress.
 type PublishedProgress = Event.Data<typeof Project.Event.Preparation>
@@ -70,6 +71,9 @@ export const Plugin = {
       if (!instances.size) {
         progress.delete(deal)
         passes.delete(deal)
+        void last.look.finally(() => {
+          if (!progress.has(deal) && looks.get(deal) === last) looks.delete(deal)
+        })
         Inventory.remove({ projectId: deal, root: location.project.directory })
       }
       if (active) yield* publish([...instances.values()].at(-1) ?? closed)
@@ -78,10 +82,11 @@ export const Plugin = {
 
     // A look at a drive that hangs holds some of Bun's few file workers until the drive answers, even if its fiber was
     // interrupted. So the deal's next look waits for the last one to end.
-    const last = { look: Promise.resolve<unknown>(undefined) }
-    const look = <A>(use: () => Promise<A>) =>
+    const last = looks.get(deal) ?? { look: Promise.resolve<unknown>(undefined) }
+    looks.set(deal, last)
+    const look = <A>(use: (signal: AbortSignal) => Promise<A>) =>
       Effect.promise((signal) => {
-        const next = last.look.then(() => (signal.aborted ? Promise.reject(signal.reason) : use()))
+        const next = last.look.then(() => (signal.aborted ? Promise.reject(signal.reason) : use(signal)))
         last.look = next.catch(() => undefined)
         return next
       })
@@ -93,7 +98,12 @@ export const Plugin = {
         Effect.succeed(files.filter((file) => !Diligence.includes(scope, file))),
       )
       yield* store.removeFiles(deal, (files) =>
-        look(() => gone(scope, files.filter((file) => inArchive(path.relative(scope.root, file))))),
+        look(() =>
+          gone(
+            scope,
+            files.filter((file) => inArchive(path.relative(scope.root, file))),
+          ),
+        ),
       )
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
@@ -104,7 +114,7 @@ export const Plugin = {
       const previous = Inventory.get(scope)
       Inventory.remove(scope)
       const startedAt = Date.now()
-      const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+      const listing = yield* look((signal) => Diligence.list(scope, signal))
       const files = listing.files
       if (!listing.missing.length && !listing.unread.length) {
         const present = new Set(files.map((file) => comparablePathKey(path.join(scope.root, file))))
@@ -124,7 +134,7 @@ export const Plugin = {
       const stamps = new Map<string, string>()
       const documents = files.filter(Documents.supports)
       const metadata = previous
-        ? yield* Effect.promise((signal) =>
+        ? yield* look((signal) =>
             Diligence.metadata(
               scope,
               signal,
