@@ -26,7 +26,8 @@ import { Diligence } from "./scope.js"
 const turns = Semaphore.makeUnsafe(2)
 const passes = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>()
 const looks = new Map<string, { look: Promise<unknown> }>()
-const activity = new Map<string, { used: boolean; wake: Queue.Queue<void> }>()
+type Activity = { used: boolean; running: boolean; wake: Queue.Queue<void> }
+const activity = new Map<string, Activity>()
 const hour = 60 * 60 * 1000
 
 // In-memory snapshots let a newly connected desktop see a pass already in progress.
@@ -41,8 +42,7 @@ export const snapshots = () => [...visible.values()]
 export function refresh(deal: string) {
   const state = activity.get(deal)
   if (!state) return false
-  const phase = visible.get(deal)?.phase
-  if (phase !== "listing" && phase !== "preparing") Queue.offerUnsafe(state.wake, undefined)
+  if (!state.running) Queue.offerUnsafe(state.wake, undefined)
   return true
 }
 
@@ -63,7 +63,7 @@ export const Plugin = {
 
     const pass = passes.get(deal) ?? Semaphore.makeUnsafe(1)
     passes.set(deal, pass)
-    const active = activity.get(deal) ?? { used: false, wake: yield* Queue.sliding<void>(1) }
+    const active = activity.get(deal) ?? { used: false, running: false, wake: yield* Queue.sliding<void>(1) }
     activity.set(deal, active)
     const owner = Symbol()
     const instances = progress.get(deal) ?? new Map<symbol, Progress>()
@@ -78,7 +78,7 @@ export const Plugin = {
     })
     const update = Effect.fnUntraced(function* (data: Progress) {
       instances.set(owner, data)
-      if ([...instances.keys()].at(-1) === owner) yield* publish(data)
+      yield* publish(data)
     })
     const remove = Effect.fnUntraced(function* () {
       const wasActive = [...instances.keys()].at(-1) === owner
@@ -126,6 +126,7 @@ export const Plugin = {
 
     const read = Effect.gen(function* () {
       active.used = false
+      active.running = true
       yield* update({ projectID: deal, phase: "listing", total: 0, processed: 0, searchable: 0 })
       yield* clean
       const scope = yield* Diligence.current(db, deal, location.project.directory)
@@ -217,6 +218,11 @@ export const Plugin = {
     }).pipe(
       Effect.onError(() => update(closed)),
       Effect.ignoreCause({ log: "Warn", message: "Could not read the deal's documents ahead" }),
+      Effect.ensuring(
+        Effect.sync(() => {
+          active.running = false
+        }),
+      ),
     )
 
     // A user message is deal activity. Synthetic work and an open but idle window do not schedule scans.
@@ -227,7 +233,7 @@ export const Plugin = {
           active.used = true
           const scope = yield* Diligence.current(db, deal, location.project.directory)
           const snapshot = Inventory.get(scope)
-          if (snapshot && (yield* Clock.currentTimeMillis) - snapshot.refreshedAt >= hour) {
+          if (!active.running && (!snapshot || (yield* Clock.currentTimeMillis) - snapshot.refreshedAt >= hour)) {
             active.used = false
             yield* Queue.offer(active.wake, undefined)
           }
@@ -235,19 +241,10 @@ export const Plugin = {
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-    yield* Effect.gen(function* () {
-      while (true) {
-        const scope = yield* Diligence.current(db, deal, location.project.directory)
-        const snapshot = Inventory.get(scope)
-        const wait = snapshot ? Math.max(1, snapshot.refreshedAt + hour - (yield* Clock.currentTimeMillis)) : hour
-        yield* Effect.sleep(wait)
-        const current = Inventory.get(scope)
-        if (active.used && current && (yield* Clock.currentTimeMillis) - current.refreshedAt >= hour) {
-          active.used = false
-          yield* Queue.offer(active.wake, undefined)
-        } else if (!active.used) yield* Effect.sleep(hour)
-      }
-    }).pipe(Effect.forkScoped({ startImmediately: true }))
+    const refreshedAt = Diligence.current(db, deal, location.project.directory).pipe(
+      Effect.map((scope) => Inventory.get(scope)?.refreshedAt),
+    )
+    yield* hourly(refreshedAt, active).pipe(Effect.forkScoped({ startImmediately: true }))
 
     let observed = ""
     yield* bus.subscribe(Project.Event.Updated).pipe(
@@ -272,6 +269,23 @@ export const Plugin = {
     )
   }),
 }
+
+/** Runs the hourly check only for deals used since their last pass. */
+export const hourly = Effect.fn("ReadAhead.hourly")(function* (
+  refreshedAt: Effect.Effect<number | undefined>,
+  active: Activity,
+) {
+  while (true) {
+    const snapshot = yield* refreshedAt
+    const now = yield* Clock.currentTimeMillis
+    if (active.used && !active.running && (snapshot === undefined || now - snapshot >= hour)) {
+      active.used = false
+      yield* Queue.offer(active.wake, undefined)
+    }
+    const wait = snapshot === undefined || now - snapshot >= hour ? hour : snapshot + hour - now
+    yield* Effect.sleep(wait)
+  }
+})
 
 /** The files that are no longer selected, or no longer exist. */
 async function gone(scope: Diligence.Scope, files: readonly string[]) {

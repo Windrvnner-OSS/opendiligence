@@ -279,12 +279,14 @@ const models = [
     skip: false,
   },
   { pattern: "financial models retain separate working copies", skip: !calc },
+  { pattern: "manual refresh prepares changed documents", skip: false },
 ]
 
 async function sidecar(pattern: string) {
   await using app = await installation()
   await runInstalled(app.file, ["-t", pattern, "./test/diligence/sidecar.ts"], {
-    timeout: calc ? 180000 : 25000,
+    // This sidecar case boots the service and completes two real document scans.
+    timeout: calc ? 180000 : pattern === "manual refresh prepares changed documents" ? 45000 : 25000,
     env: { ...process.env, OPENCODE_CLIENT: undefined },
   })
 }

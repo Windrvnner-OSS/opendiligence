@@ -17,6 +17,8 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Documents } from "@opencode/core/diligence/documents"
+import { Inventory } from "@opencode/core/diligence/inventory"
+import { ReadAhead } from "@opencode/core/diligence/read-ahead"
 import { Installation } from "@opencode/core/diligence/installation"
 import { NorthFiles } from "@opencode/core/diligence/north-files"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -32,7 +34,7 @@ import { Form } from "@opencode/core/form"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
-import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Layer, Queue, Schedule, Stream } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { transformEnvironmentFiles } from "../fixture/environment"
@@ -44,6 +46,7 @@ import { Location } from "@opencode/core/location"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
+import { Event } from "@opencode/schema/project"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Session } from "@opencode/core/session"
@@ -1598,6 +1601,52 @@ it.live("searching and listing say which selected files they could not reach", (
     expect(yield* search()).toContain("Unreviewed Reach/Closed, Reach/Open/a.txt: It could not be read.")
     yield* Effect.promise(() => fs.chmod(at("Reach/Open/a.txt"), 0o600))
     expect((yield* call("read", { path: "Reach/Closed" }).pipe(Effect.flip)).message).toContain("Reach/Closed")
+  }),
+)
+
+it.live("manual refresh prepares changed documents and selection removal clears saved text", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const location = yield* Location.Service
+    const db = (yield* Database.Service).db
+    const bus = yield* Bus.Service
+    const store = yield* SavedText.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const folder = path.join(location.directory, "RefreshFixture")
+    const file = path.join(folder, "one.pdf")
+    yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+    const bytes = yield* Effect.promise(() => fs.readFile(new URL("../fixtures/pdf/plain.pdf", import.meta.url)))
+    yield* Effect.promise(() => fs.writeFile(file, bytes))
+    const events = yield* Queue.unbounded<{ phase: string; sequence: number }>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id),
+      Stream.runForEach(({ data }) => Queue.offer(events, data)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    const wait = (phase: string, after: number) => Effect.gen(function* () {
+      while (true) {
+        const event = yield* Queue.take(events)
+        if (event.phase === phase && event.sequence > after) return event.sequence
+      }
+    }).pipe(Effect.timeout("15 seconds"))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["RefreshFixture"], files: [] } })
+    const first = yield* wait("finished", 0)
+    const scope = yield* Diligence.current(db, project.id, location.directory)
+    const old = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
+    expect(old).toBeDefined()
+    yield* Effect.promise(() => fs.appendFile(file, "\n"))
+    expect(ReadAhead.refresh(project.id)).toBe(true)
+    const second = yield* wait("finished", first)
+    const next = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
+    expect(next).toBeDefined()
+    expect(next).not.toBe(old)
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    const removal = yield* wait("listing", second)
+    yield* wait("closed", removal)
+    const removed = yield* Diligence.current(db, project.id, location.directory)
+    expect(Inventory.get(removed)?.listing.files ?? []).toEqual([])
+    expect(yield* Documents.cached({ store, deal: project.id }, AbsolutePath.make(file), next!)).toBeUndefined()
   }),
 )
 
