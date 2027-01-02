@@ -311,29 +311,7 @@ export const Plugin = {
       })
 
       // A slow drive, such as a share over a VPN, would send its text files again for every search.
-      const copies = new Map<string, { values: Buffer; warnings: readonly string[] }>()
-      yield* Effect.forEach(
-        files.filter(Documents.plain),
-        Effect.fnUntraced(function* (file) {
-          const version = stamps?.get(file)
-          if (!version) return
-          const canRead = ToolSearch.readable(
-            access,
-            permission,
-            yield* scoped(context.sessionID),
-            Permission.invocation(context),
-          )
-          if (!(yield* canRead(file))) return
-          const copy = yield* Documents.preparedCopy(
-            { store: saved, deal: scope.projectId },
-            AbsolutePath.make(path.resolve(scope.root, file)),
-            version,
-          )
-          if (copy) copies.set(file, copy)
-        }),
-        { concurrency: 16, discard: true },
-      )
-      const plain = files.filter((file) => Documents.plain(file) && !copies.has(file))
+      const plain = files.filter((file) => Documents.plain(file) && !stamps?.has(file))
       const sample = new Set([0, 1, 2, 3, 4].map((part) => plain[Math.floor((part * plain.length) / 5)]))
       const sources = yield* Effect.forEach(
         [...sample].filter((file) => file !== undefined),
@@ -347,7 +325,8 @@ export const Plugin = {
       // Search a batch's text files before its documents, which can be slow to read.
       for (let i = 0; i < files.length; i += 64) {
         const batch = files.slice(i, i + 64)
-        const saves = (file: string) => Documents.supports(file) || copies.has(file) || (slow && Documents.plain(file))
+        const saves = (file: string) =>
+          Documents.supports(file) || (Documents.plain(file) && (slow || !!stamps?.has(file)))
         const documents = batch.filter(saves)
         const direct = batch.filter((file) => !documents.includes(file))
         yield* texts(yield* converted(yield* Effect.filter(direct, searchable, { concurrency: 16 })))
@@ -380,13 +359,16 @@ export const Plugin = {
               Permission.invocation(context),
             )
             const absolute = path.resolve(scope.root, file)
-            const copy = copies.get(file)
             const lookup =
-              copy && (yield* canRead(file))
-                ? { _tag: "Success" as const, success: { ...copy, labels: undefined } }
-                : version && Documents.supports(file) && (yield* canRead(file))
-                  ? yield* Documents.prepared(from, AbsolutePath.make(absolute), file, version).pipe(Effect.result)
-                  : undefined
+              version && (yield* canRead(file))
+                ? Documents.plain(file)
+                  ? yield* Documents.preparedCopy(from, AbsolutePath.make(absolute), version).pipe(
+                      Effect.map(
+                        (copy) => copy && { _tag: "Success" as const, success: { ...copy, labels: undefined } },
+                      ),
+                    )
+                  : yield* Documents.prepared(from, AbsolutePath.make(absolute), file, version).pipe(Effect.result)
+                : undefined
             const prepared = lookup && (lookup._tag === "Failure" || lookup.success !== undefined) ? lookup : undefined
             const source = prepared ? undefined : yield* check(file)
             if (!prepared && !source) return yield* advance(1)

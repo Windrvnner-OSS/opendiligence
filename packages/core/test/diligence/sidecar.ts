@@ -160,7 +160,9 @@ const it = testEffect(
               ),
               Effect.tap(() =>
                 path.basename(file) === "held-refresh.pdf"
-                  ? Deferred.succeed(heldPreparation, undefined).pipe(Effect.andThen(Deferred.await(releasePreparation)))
+                  ? Deferred.succeed(heldPreparation, undefined).pipe(
+                      Effect.andThen(Deferred.await(releasePreparation)),
+                    )
                   : Effect.void,
               ),
               Effect.tap(({ bytes }) =>
@@ -1632,6 +1634,8 @@ it.live("manual refresh prepares changed documents and selection removal clears 
     yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
     const bytes = yield* Effect.promise(() => fs.readFile(new URL("../fixtures/pdf/plain.pdf", import.meta.url)))
     yield* Effect.promise(() => fs.writeFile(file, bytes))
+    const csv = path.join(folder, "data.csv")
+    yield* Effect.promise(() => fs.writeFile(csv, "warm text"))
     const events = yield* Queue.unbounded<{ phase: string; sequence: number; lastSuccessfulAt?: number }>()
     yield* bus.subscribe(Event.Preparation).pipe(
       Stream.filter(({ data }) => data.projectID === project.id),
@@ -1651,6 +1655,8 @@ it.live("manual refresh prepares changed documents and selection removal clears 
     const scope = yield* Diligence.current(db, project.id, location.directory)
     const old = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
     expect(old).toBeDefined()
+    const csvVersion = Environment.stampOf(yield* Effect.promise(() => fs.stat(csv, { bigint: true })))
+    Inventory.credit(scope, Inventory.get(scope), "RefreshFixture/data.csv", csvVersion)
     yield* Effect.promise(() => fs.appendFile(file, "\n"))
     expect(ReadAhead.refresh(project.id)).toBe(true)
     const second = yield* wait("finished", first.sequence)
@@ -1659,10 +1665,15 @@ it.live("manual refresh prepares changed documents and selection removal clears 
     const next = Inventory.get(scope)?.stamps.get("RefreshFixture/one.pdf")
     expect(next).toBeDefined()
     expect(next).not.toBe(old)
+    expect(Inventory.get(scope)?.stamps.get("RefreshFixture/data.csv")).toBe(csvVersion)
+    yield* Effect.promise(() => fs.appendFile(csv, " changed"))
+    expect(ReadAhead.refresh(project.id)).toBe(true)
+    const third = yield* wait("finished", second.sequence)
+    expect(Inventory.get(scope)?.stamps.has("RefreshFixture/data.csv")).toBe(false)
     const rootFile = path.join(location.directory, "root-refresh.pdf")
     yield* Effect.promise(() => fs.writeFile(rootFile, bytes))
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["root-refresh.pdf"] } })
-    const selected = yield* wait("finished", second.sequence)
+    const selected = yield* wait("finished", third.sequence)
     expect(selected.lastSuccessfulAt).toBeDefined()
     yield* Effect.promise(() => fs.rename(rootFile, rootFile + ".moved"))
     expect(ReadAhead.refresh(project.id)).toBe(true)

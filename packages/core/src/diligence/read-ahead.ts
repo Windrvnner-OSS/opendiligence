@@ -216,11 +216,15 @@ export const Plugin = {
         ? yield* look((signal) =>
             InventoryVersions.read(
               scope,
-              documents.filter((file) => previous.stamps.has(file)),
+              files.filter((file) => (Documents.supports(file) || Documents.plain(file)) && previous.stamps.has(file)),
               signal,
             ),
           )
         : new Map<string, string>()
+      for (const file of files.filter(Documents.plain)) {
+        const version = versions.get(file)
+        if (version && version === previous?.stamps.get(file) && !stamps.has(file)) stamps.set(file, version)
+      }
       const counts = { total: documents.length, processed: 0, searchable: 0 }
       yield* update({ projectID: deal, phase: "preparing", ...counts })
       let shown = 0
@@ -287,7 +291,7 @@ export const Plugin = {
         yield* update(closed)
         return
       }
-      Inventory.record(scope, { listing, stamps, refreshedAt: startedAt })
+      Inventory.record(scope, snapshot)
       active.lastSuccessfulAt = yield* Clock.currentTimeMillis
       yield* update(counts.total ? { projectID: deal, phase: "finished", ...counts } : closed)
     }).pipe(
