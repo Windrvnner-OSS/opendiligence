@@ -35,7 +35,7 @@ pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>,
     let badge = if projectless {
         rune::icon(&ic::FOLDER, 16.0).color(ink).group_color(p.text)
     } else {
-        crate::icons::badge(s, p, project, name)
+        super::preparation::badge(s, p, project, crate::icons::badge(s, p, project, name))
     };
     let mut t = row()
         .key(TRIGGER)

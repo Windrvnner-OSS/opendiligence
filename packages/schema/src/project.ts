@@ -142,4 +142,15 @@ export const UpdateResult = Schema.Struct({
 export interface UpdateResult extends Schema.Schema.Type<typeof UpdateResult> {}
 
 const Updated = ephemeral({ type: "project.updated", schema: Info.fields })
-export const Event = { Updated, Definitions: inventory(Updated) }
+const Preparation = ephemeral({
+  type: "project.preparation",
+  schema: {
+    projectID: ID,
+    sequence: NonNegativeInt,
+    phase: Schema.Literals(["listing", "preparing", "finished", "closed"]),
+    total: NonNegativeInt,
+    processed: NonNegativeInt,
+    searchable: NonNegativeInt,
+  },
+})
+export const Event = { Updated, Preparation, Definitions: inventory(Updated, Preparation) }

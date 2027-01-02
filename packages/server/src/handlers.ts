@@ -32,6 +32,10 @@ import { WorktreeHandler } from "./handlers/worktree"
 import { VcsHandler } from "./handlers/vcs"
 import { EventFeed } from "./event-feed"
 import { SpaceStore } from "./space-store"
+import { ReadAhead } from "@opencode/core/diligence/read-ahead"
+import { Project } from "@opencode/schema/project"
+import { Event } from "@opencode/schema/event"
+import { Effect } from "effect"
 import { MigrationHandler } from "./handlers/migration"
 import { ConfigHandler } from "./handlers/config"
 
@@ -61,7 +65,11 @@ export const handlers = Layer.mergeAll(
   CommandHandler,
   SkillHandler,
   RpcHandler,
-  EventHandler.pipe(Layer.provide(EventFeed.layer(SpaceStore.extension))),
+  EventHandler.pipe(Layer.provide(EventFeed.layer(SpaceStore.extension, Effect.succeed({
+    open: (_stream, send, types) => Effect.forEach(!types?.length || types.includes(Project.Event.Preparation.type) ? ReadAhead.snapshots() : [], (data) =>
+      send({ id: Event.ID.create(), created: Date.now(), type: Project.Event.Preparation.type, data }),
+    { discard: true }),
+  })))),
   PtyHandler,
   PersistentPtyHandler,
   ShellHandler,

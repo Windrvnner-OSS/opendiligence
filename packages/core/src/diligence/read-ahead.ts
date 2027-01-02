@@ -4,6 +4,7 @@ import fs from "node:fs/promises"
 import { Project } from "@opencode/schema/project"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Semaphore, Stream } from "effect"
+import type { Event } from "@opencode/schema/event"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
@@ -16,6 +17,14 @@ import { Diligence } from "./scope.js"
 
 // Shared by all open deals. Leaves half of the extractions that can run at once to searches and reads.
 const turns = Semaphore.makeUnsafe(2)
+
+// In-memory snapshots let a newly connected desktop see a pass already in progress.
+type PublishedProgress = Event.Data<typeof Project.Event.Preparation>
+type Progress = Omit<PublishedProgress, "sequence">
+const progress = new Map<string, Map<symbol, Progress>>()
+const visible = new Map<string, PublishedProgress>()
+let sequence = 0
+export const snapshots = () => [...visible.values()]
 
 /** Reads a deal's documents when it is opened or its selection changes, so that searches find their text saved. */
 export const Plugin = {
@@ -31,6 +40,29 @@ export const Plugin = {
     const access = yield* FileAccess.Service
     const store = yield* SavedText.Service
     const bus = yield* Bus.Service
+
+    const owner = Symbol()
+    const instances = progress.get(deal) ?? new Map<symbol, Progress>()
+    progress.set(deal, instances)
+    const closed = { projectID: deal, phase: "closed", total: 0, processed: 0, searchable: 0 } as const
+    instances.set(owner, closed)
+    const publish = Effect.fnUntraced(function* (data: Progress) {
+      const event = { ...data, sequence: ++sequence }
+      if (data.phase === "closed") visible.delete(deal)
+      else visible.set(deal, event)
+      yield* bus.publish(Project.Event.Preparation, event)
+    })
+    const update = Effect.fnUntraced(function* (data: Progress) {
+      instances.set(owner, data)
+      if ([...instances.keys()].at(-1) === owner) yield* publish(data)
+    })
+    const remove = Effect.fnUntraced(function* () {
+      const active = [...instances.keys()].at(-1) === owner
+      instances.delete(owner)
+      if (!instances.size) progress.delete(deal)
+      if (active) yield* publish([...instances.values()].at(-1) ?? closed)
+    })
+    yield* Effect.addFinalizer(remove)
 
     // A look at a drive that hangs holds some of Bun's few file workers until the drive answers, even if its fiber was
     // interrupted. So the deal's next look waits for the last one to end.
@@ -49,30 +81,52 @@ export const Plugin = {
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
     const read = Effect.gen(function* () {
+      yield* update({ projectID: deal, phase: "listing", total: 0, processed: 0, searchable: 0 })
       yield* clean
       const scope = yield* Diligence.current(db, deal, location.project.directory)
       const removals = store.removals(deal)
-      const { files } = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+      const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+      const files = listing.files
       yield* SameDeal.remember(scope, files.sort())
+      const documents = files.filter(Documents.supports)
+      const counts = { total: documents.length, processed: 0, searchable: 0 }
+      yield* update({ projectID: deal, phase: "preparing", ...counts })
+      let shown = 0
       yield* Effect.forEach(
-        files.filter(Documents.supports),
+        documents,
         (file) =>
           Effect.gen(function* () {
-            if (store.removals(deal) !== removals) return
-            const latest = yield* Diligence.current(db, deal, scope.root)
-            const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file, "file"))
-            const source = yield* access.resolve({ path: absolute })
-            if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
-            yield* Documents.save(proc, source.environment.files, source.absolute, file, {
-              store,
-              deal,
-              removals,
-            }).pipe(turns.withPermit)
-            // Whoever searches or reads a file is told what is wrong with it.
-          }).pipe(Effect.ignore),
+            const searchable = yield* Effect.gen(function* () {
+              if (store.removals(deal) !== removals) return false
+              const latest = yield* Diligence.current(db, deal, scope.root)
+              const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file, "file"))
+              const source = yield* access.resolve({ path: absolute })
+              if (source.environment.id !== Environment.localID || source.absolute !== absolute) return false
+              return yield* Documents.save(proc, source.environment.files, source.absolute, file, {
+                store,
+                deal,
+                removals,
+              }).pipe(turns.withPermit)
+            }).pipe(Effect.orElseSucceed(() => false))
+            counts.processed++
+            if (searchable) counts.searchable++
+            const percent = Math.floor((counts.processed * 100) / counts.total)
+            if (percent > shown && percent < 100) {
+              shown = percent
+              yield* update({ projectID: deal, phase: "preparing", ...counts })
+            }
+          }),
         { concurrency: 2, discard: true },
       )
-    }).pipe(Effect.ignoreCause({ log: "Warn", message: "Could not read the deal's documents ahead" }))
+      if (listing.missing.length || listing.unread.length) {
+        yield* update(closed)
+        return
+      }
+      yield* update(counts.total ? { projectID: deal, phase: "finished", ...counts } : closed)
+    }).pipe(
+      Effect.onError(() => update(closed)),
+      Effect.ignoreCause({ log: "Warn", message: "Could not read the deal's documents ahead" }),
+    )
 
     yield* bus.subscribe(Project.Event.Updated).pipe(
       Stream.filter(({ data }) => data.id === deal && !!data.selection),

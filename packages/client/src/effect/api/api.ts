@@ -2424,6 +2424,7 @@ export type EventSubscribeInput = {
         | "permission.replied"
         | "plugin.updated"
         | "project.updated"
+        | "project.preparation"
         | "worktree.updated"
         | "worktree.resolved"
         | "command.updated"

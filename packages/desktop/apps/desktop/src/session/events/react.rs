@@ -218,6 +218,7 @@ impl App {
     ) -> bool {
         let (ty, data, done) = (e.ty.as_ref(), e.data.as_ref(), &e.done);
         let sid = e.session_id.as_ref();
+        if ty == "project.preparation" { crate::view::preparation::event(self, data); }
         if matches!(ty, "session.asset.removed" | "session.revert.staged" | "session.revert.cleared"
             | "session.revert.committed" | "session.moved" | "session.deleted")
             || (matches!(ty, "session.asset.added" | "session.asset.updated") && data["asset"]["source"] == "reply")
@@ -324,7 +325,7 @@ impl App {
                     || (done.child_summary
                         && shows_family.unwrap_or_else(|| self.shows_transcript(sid))));
         }
-        let mut changed = (is_execution_ended(ty)
+        let mut changed = ty == "project.preparation" || (is_execution_ended(ty)
             || matches!(
                 ty,
                 "session.tool.called" | "session.reasoning.started" | "session.execution.started"

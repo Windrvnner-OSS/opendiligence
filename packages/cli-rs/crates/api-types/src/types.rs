@@ -9351,6 +9351,39 @@ pub struct ProjectUpdated {
     pub data: ProjectUpdatedData,
 }
 
+literal_enum! {
+ProjectPreparationDataPhase {
+    Listing => "listing",
+    Preparing => "preparing",
+    Finished => "finished",
+    Closed => "closed",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectPreparationData {
+    #[serde(rename = "projectID")]
+    pub project_id: ProjectID,
+    pub sequence: i64,
+    pub phase: ProjectPreparationDataPhase,
+    pub total: i64,
+    pub processed: i64,
+    pub searchable: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectPreparation {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::ProjectPreparation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: ProjectPreparationData,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WorktreeUpdatedData {
     #[serde(rename = "projectID")]
@@ -10639,6 +10672,7 @@ pub enum V2Event {
     PermissionReplied(PermissionReplied),
     PluginUpdated(PluginUpdated),
     ProjectUpdated(ProjectUpdated),
+    ProjectPreparation(ProjectPreparation),
     WorktreeUpdated(WorktreeUpdated),
     WorktreeResolved(WorktreeResolved),
     CommandUpdated(CommandUpdated),
@@ -10763,6 +10797,7 @@ impl V2Event {
             Some("permission.replied") => raw.variant().map(Self::PermissionReplied),
             Some("plugin.updated") => raw.variant().map(Self::PluginUpdated),
             Some("project.updated") => raw.variant().map(Self::ProjectUpdated),
+            Some("project.preparation") => raw.variant().map(Self::ProjectPreparation),
             Some("worktree.updated") => raw.variant().map(Self::WorktreeUpdated),
             Some("worktree.resolved") => raw.variant().map(Self::WorktreeResolved),
             Some("command.updated") => raw.variant().map(Self::CommandUpdated),
@@ -10883,6 +10918,7 @@ impl V2Event {
             Self::PermissionReplied(value) => value.r#type.as_str(),
             Self::PluginUpdated(value) => value.r#type.as_str(),
             Self::ProjectUpdated(value) => value.r#type.as_str(),
+            Self::ProjectPreparation(value) => value.r#type.as_str(),
             Self::WorktreeUpdated(value) => value.r#type.as_str(),
             Self::WorktreeResolved(value) => value.r#type.as_str(),
             Self::CommandUpdated(value) => value.r#type.as_str(),
@@ -11001,6 +11037,7 @@ impl V2Event {
             Self::PermissionReplied(value) => value.id.as_str(),
             Self::PluginUpdated(value) => value.id.as_str(),
             Self::ProjectUpdated(value) => value.id.as_str(),
+            Self::ProjectPreparation(value) => value.id.as_str(),
             Self::WorktreeUpdated(value) => value.id.as_str(),
             Self::WorktreeResolved(value) => value.id.as_str(),
             Self::CommandUpdated(value) => value.id.as_str(),
@@ -11119,6 +11156,7 @@ impl V2Event {
             Self::PermissionReplied(value) => Some(value.created),
             Self::PluginUpdated(value) => Some(value.created),
             Self::ProjectUpdated(value) => Some(value.created),
+            Self::ProjectPreparation(value) => Some(value.created),
             Self::WorktreeUpdated(value) => Some(value.created),
             Self::WorktreeResolved(value) => Some(value.created),
             Self::CommandUpdated(value) => Some(value.created),
@@ -11236,6 +11274,7 @@ impl V2Event {
             Self::PermissionReplied(value) => value.metadata.as_ref(),
             Self::PluginUpdated(value) => value.metadata.as_ref(),
             Self::ProjectUpdated(value) => value.metadata.as_ref(),
+            Self::ProjectPreparation(value) => value.metadata.as_ref(),
             Self::WorktreeUpdated(value) => value.metadata.as_ref(),
             Self::WorktreeResolved(value) => value.metadata.as_ref(),
             Self::CommandUpdated(value) => value.metadata.as_ref(),
@@ -11355,6 +11394,7 @@ impl V2Event {
             | Self::PermissionReplied(_)
             | Self::PluginUpdated(_)
             | Self::ProjectUpdated(_)
+            | Self::ProjectPreparation(_)
             | Self::WorktreeUpdated(_)
             | Self::CommandUpdated(_)
             | Self::ConfigUpdated(_)
@@ -11473,6 +11513,7 @@ impl V2Event {
             | Self::PermissionReplied(_)
             | Self::PluginUpdated(_)
             | Self::ProjectUpdated(_)
+            | Self::ProjectPreparation(_)
             | Self::WorktreeUpdated(_)
             | Self::CommandUpdated(_)
             | Self::ConfigUpdated(_)
@@ -11591,6 +11632,7 @@ impl V2Event {
             | Self::PermissionReplied(_)
             | Self::PluginUpdated(_)
             | Self::ProjectUpdated(_)
+            | Self::ProjectPreparation(_)
             | Self::WorktreeUpdated(_)
             | Self::CommandUpdated(_)
             | Self::ConfigUpdated(_)
@@ -11710,6 +11752,7 @@ pub enum EventKind {
     PermissionReplied,
     PluginUpdated,
     ProjectUpdated,
+    ProjectPreparation,
     WorktreeUpdated,
     WorktreeResolved,
     CommandUpdated,
@@ -11759,7 +11802,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 112;
+    pub const COUNT: usize = 113;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11831,6 +11874,7 @@ impl EventKind {
             "permission.replied" => Self::PermissionReplied,
             "plugin.updated" => Self::PluginUpdated,
             "project.updated" => Self::ProjectUpdated,
+            "project.preparation" => Self::ProjectPreparation,
             "worktree.updated" => Self::WorktreeUpdated,
             "worktree.resolved" => Self::WorktreeResolved,
             "command.updated" => Self::CommandUpdated,
@@ -11956,6 +12000,7 @@ impl V2Event {
             Self::PermissionReplied(_) => EventKind::PermissionReplied,
             Self::PluginUpdated(_) => EventKind::PluginUpdated,
             Self::ProjectUpdated(_) => EventKind::ProjectUpdated,
+            Self::ProjectPreparation(_) => EventKind::ProjectPreparation,
             Self::WorktreeUpdated(_) => EventKind::WorktreeUpdated,
             Self::WorktreeResolved(_) => EventKind::WorktreeResolved,
             Self::CommandUpdated(_) => EventKind::CommandUpdated,
@@ -16336,10 +16381,10 @@ pub mod tag {
         Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
         PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
         PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
-        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
-        Prompt = "prompt", ProtocolError = "protocol-error", ProtocolMismatch = "protocol-mismatch",
-        ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
-        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
+        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectPreparation = "project.preparation",
+        ProjectUpdated = "project.updated", Prompt = "prompt", ProtocolError = "protocol-error",
+        ProtocolMismatch = "protocol-mismatch", ProviderUpdated = "provider.updated", PtyCreated = "pty.created",
+        PtyDeleted = "pty.deleted", PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
         ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
         Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",

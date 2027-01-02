@@ -31,6 +31,7 @@ mod narrow;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
 mod palette_sync;
+pub(crate) mod preparation;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod peek_story;
 mod regions;
