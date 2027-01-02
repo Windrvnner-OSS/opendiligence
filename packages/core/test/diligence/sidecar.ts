@@ -3050,3 +3050,76 @@ it.live("prepared search reuses document text and honors fresh requests and revo
     Inventory.remove(scope)
   }),
 )
+
+const officePrepared = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.live : it.live.skip
+officePrepared("prepared Office search preserves freshly extracted source labels", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const db = (yield* Database.Service).db
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const folder = path.join(location.directory, "PreparedOffice")
+    const names = ["memo.docx", "deck.pptx"]
+    // Optional locally generated or supplied large fixture with a late marker beyond the old extraction limit.
+    const largeOffice = process.env.DILIGENCE_LARGE_OFFICE_FIXTURE
+    if (largeOffice) names.push("late.docx")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(folder, { recursive: true })
+      await Promise.all(
+        names.map((name) =>
+          fs.copyFile(
+            name === "late.docx" && largeOffice ? largeOffice : path.join(import.meta.dir, "../fixtures/office", name),
+            path.join(folder, name),
+          ),
+        ),
+      )
+    })
+    yield* projects.update({ projectID: project.id, selection: { folders: ["PreparedOffice"], files: [] } })
+    const session = yield* sessions.create({ location })
+    const selected = yield* context.select(session.id)
+    const search = (pattern: string, fresh = false) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: session.id,
+        call: { type: "tool-call", name: "grep", id: "grep", input: { pattern, fresh } },
+      })
+    const pattern = "PINEAPPLE|MANGO|LATEOFFICEMARKER|LATEMARK"
+    const original = yield* search(pattern, true)
+    const matches = original.output as FileSystem.Match[]
+    expect(matches.some((match) => match.entry.path.endsWith("memo.docx") && match.text.includes("Paragraph"))).toBe(
+      true,
+    )
+    expect(matches.some((match) => match.entry.path.endsWith("deck.pptx") && match.text.includes("Slide"))).toBe(true)
+    if (largeOffice)
+      expect(
+        matches.some((match) => match.entry.path.endsWith("late.docx") && /LATEOFFICEMARKER|LATEMARK/.test(match.text)),
+      ).toBe(true)
+    const scope = yield* Diligence.current(db, project.id, location.project.directory)
+    const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+    const stamps = yield* Effect.promise(
+      async () =>
+        new Map(
+          await Promise.all(
+            names.map(
+              async (name) =>
+                [
+                  path.join("PreparedOffice", name),
+                  Environment.stampOf(await fs.stat(path.join(folder, name), { bigint: true })),
+                ] as const,
+            ),
+          ),
+        ),
+    )
+    Inventory.record(scope, { listing, stamps, refreshedAt: 1 })
+    yield* search(pattern)
+    const reads = documentReads.length
+    yield* Effect.promise(() => Promise.all(names.map((name) => fs.rm(path.join(folder, name)))))
+    const cached = yield* search(pattern)
+    expect(cached.output).toEqual(original.output)
+    expect(documentReads.length).toBe(reads)
+    Inventory.remove(scope)
+  }),
+)
