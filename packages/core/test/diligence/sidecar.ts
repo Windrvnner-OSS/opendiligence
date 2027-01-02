@@ -2384,7 +2384,7 @@ it.live("financial models use full-precision cells and label estimates and incom
       )
       expect((yield* model({ outputs: ["Revenue!B21"] })).outputs[0].value).toBe(120)
       yield* model({ changes: [{ cell: "Revenue!B21", value: 121 }] })
-      expect((yield* model({ continuation: first.next }).pipe(Effect.flip)).message).toContain("page is unavailable")
+      expect((yield* model({ continuation: first.next })).fragment).toBeString()
       const refreshed = yield* model({ outputs })
       const scenarios = Array.from({ length: 51 }, (_, i) => [{ cell: "Forecast!A1", value: i + 10 }])
       const batch = yield* model({ source, outputs: ["Forecast!A4"], scenarios })

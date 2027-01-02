@@ -318,9 +318,6 @@ export const Plugin = {
                 return yield* text(file.output).pipe(Effect.flatMap((response) => recalculated(response.content)))
               })
               const owner = JSON.stringify([key, scope.revision])
-              const clearPages = () => {
-                for (const [id, result] of results) if (result.owner === owner) results.delete(id)
-              }
               if (args.continuation) {
                 const [id, cursor] = args.continuation.split(":")
                 const snapshot = id && results.get(id)
@@ -353,7 +350,6 @@ export const Plugin = {
                 if (args.macro) return yield* new ToolFailure({ message: "Closing a workbook cannot run a macro." })
                 yield* manager.close(session, identity)
                 yield* kv.remove(key)
-                clearPages()
                 return { content: JSON.stringify({ closed: true, notice: "Working copy discarded." }) }
               }
               const saved = batch || action === "reset" ? undefined : yield* kv.get(key)
@@ -429,10 +425,14 @@ export const Plugin = {
                 )
               }
               if (action === "reset") yield* kv.remove(key)
-              if (action === "set" || action === "reset") clearPages()
               if (Buffer.byteLength(content) <= ToolOutput.MAX_BYTES) return { content, metadata }
               const id = crypto.randomUUID()
-              results.set(id, { owner, digest: result.digest, stamp: typeof result.stamp === "string" ? result.stamp : undefined, content })
+              results.set(id, {
+                owner,
+                digest: result.digest,
+                stamp: typeof result.stamp === "string" ? result.stamp : undefined,
+                content,
+              })
               yield* Documents.keep(id, {
                 size: content.length * 2,
                 drop: Effect.sync(() => {

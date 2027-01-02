@@ -193,7 +193,7 @@ interface Manager {
     ext: string,
     load: Effect.Effect<Uint8Array, ToolFailure | FileError>,
     request: Request,
-    stamp: string | undefined,
+    stamp: Effect.Effect<string | undefined, FileError>,
     live: NonNullable<Request["live"]>,
   ) => Effect.Effect<Readonly<Record<string, Schema.Json>>, ToolFailure | FileError>
   close: (id: string, source?: string) => Effect.Effect<void>
@@ -224,36 +224,62 @@ export const make = Effect.gen(function* () {
   })
   yield* Effect.addFinalizer(() => discard())
   const close = (id: string, source?: string) => discard(id, source).pipe(lock.withPermit)
-  const ask = Effect.fnUntraced(
-    function* (
-      proc: AppProcess.Interface,
-      ext: string,
-      load: Effect.Effect<Uint8Array, ToolFailure | FileError>,
-      request: Request,
-      stamp: string | undefined,
-      live: NonNullable<Request["live"]>,
-    ) {
-      clearTimeout(timer)
+  const ask = Effect.fnUntraced(function* (
+    proc: AppProcess.Interface,
+    ext: string,
+    load: Effect.Effect<Uint8Array, ToolFailure | FileError>,
+    request: Request,
+    stamp: Effect.Effect<string | undefined, FileError>,
+    live: NonNullable<Request["live"]>,
+  ) {
+    const warm = Effect.gen(function* () {
+      const version = yield* stamp
       const running = active && (yield* active.worker.running.pipe(Effect.orElseSucceed(() => false)))
-      const same =
-        active &&
-        running &&
-        request.reuse &&
-        stamp &&
-        active.stamp === stamp &&
-        active.id === live.id &&
-        active.source === live.source &&
-        active.revision === live.revision &&
-        !live.reset
-      const bytes = same ? undefined : yield* load
-      const digest = same
-        ? active!.digest
-        : Hash.sha256(Buffer.from(bytes!.buffer, bytes!.byteOffset, bytes!.byteLength))
-      if (request.checkSource) yield* request.checkSource(digest)
-      if ((request.expected || request.macro) && request.expected !== digest)
+      if (
+        !active ||
+        !running ||
+        !request.reuse ||
+        !version ||
+        active.stamp !== version ||
+        active.id !== live.id ||
+        active.source !== live.source ||
+        active.revision !== live.revision ||
+        live.reset
+      )
+        return
+      const current = active
+      if (request.checkSource) yield* request.checkSource(current.digest)
+      if (request.expected && request.expected !== current.digest)
         return yield* new ToolFailure({
           message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
         })
+      clearTimeout(timer)
+      const answer = yield* current.worker
+        .send(request, request.changes)
+        .pipe(Effect.onError(() => discard(current.id, current.source)))
+      timer = setTimeout(
+        () =>
+          Effect.runFork(Effect.suspend(() => (active === current ? discard() : Effect.void)).pipe(lock.withPermit)),
+        120000,
+      )
+      timer.unref()
+      return { ...answer, digest: current.digest, stamp: version }
+    }).pipe(lock.withPermit)
+    const reused = yield* warm
+    if (reused) return reused
+    const version = yield* stamp
+    const bytes = yield* load
+    const after = yield* stamp
+    const stable = version && version === after ? version : undefined
+    const digest = Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+    if (request.checkSource) yield* request.checkSource(digest)
+    if ((request.expected || request.macro) && request.expected !== digest)
+      return yield* new ToolFailure({
+        message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
+      })
+    return yield* Effect.gen(function* () {
+      clearTimeout(timer)
+      const running = active && (yield* active.worker.running.pipe(Effect.orElseSucceed(() => false)))
       const key = JSON.stringify([live.id, live.source, live.revision, digest])
       if (active && (live.reset || active.key !== key || !running)) yield* discard()
       const fresh = !active
@@ -271,7 +297,7 @@ export const make = Effect.gen(function* () {
           scope,
           worker,
           source: live.source,
-          stamp,
+          stamp: stable,
           digest,
         }
       }
@@ -280,7 +306,7 @@ export const make = Effect.gen(function* () {
         fresh ? [...live.replay, ...request.changes] : request.changes,
         fresh ? bytes : undefined,
       )
-      active.stamp = stamp
+      active.stamp = stable
       const current = active
       timer = setTimeout(
         () =>
@@ -288,11 +314,12 @@ export const make = Effect.gen(function* () {
         120000,
       )
       timer.unref()
-      return { ...answer, digest, ...(stamp && { stamp }) }
-    },
-    Effect.onError(() => discard()),
-    lock.withPermit,
-  )
+      return { ...answer, digest, ...(stable && { stamp: stable }) }
+    }).pipe(
+      Effect.onError(() => discard(live.id, live.source)),
+      lock.withPermit,
+    )
+  })
   const revoke = (project: string, revision: string) =>
     Effect.suspend(() => (active?.project === project && active.revision !== revision ? discard() : Effect.void)).pipe(
       lock.withPermit,
@@ -305,23 +332,27 @@ export const run = Effect.fn("Calc.run")(function* (
   ext: string,
   load: Effect.Effect<Uint8Array, ToolFailure | FileError>,
   request: Request,
-  stamp?: string,
+  stamp: Effect.Effect<string | undefined, FileError>,
 ) {
-  if (request.verifyOnly && stamp && request.pageStamp === stamp && request.expected)
-    return JSON.stringify({ digest: request.expected, stamp })
+  const version = request.verifyOnly ? yield* stamp : undefined
+  if (request.verifyOnly && version && request.pageStamp === version && request.expected)
+    return JSON.stringify({ digest: request.expected, stamp: version })
   const live = request.live
   if (live) return JSON.stringify(yield* live.manager.ask(proc, ext, load, request, stamp, live))
+  const current = yield* stamp
   const bytes = yield* load
+  const after = yield* stamp
+  const stable = current && current === after ? current : undefined
   const digest = Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
   if (request.checkSource) yield* request.checkSource(digest)
   if ((request.expected || request.macro) && request.expected !== digest)
     return yield* new ToolFailure({
       message: "The source workbook has changed. Confirm the new inputs before resetting the working copy.",
     })
-  if (request.verifyOnly) return JSON.stringify({ digest, stamp })
+  if (request.verifyOnly) return JSON.stringify({ digest, stamp: stable })
   const answer = yield* launch(proc, ext, false).pipe(
     Effect.flatMap((worker) => worker.send(request, request.changes, bytes)),
     Effect.scoped,
   )
-  return JSON.stringify({ ...answer, digest, stamp })
+  return JSON.stringify({ ...answer, digest, stamp: stable })
 })

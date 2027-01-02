@@ -485,13 +485,14 @@ const recalculated = Effect.fnUntraced(function* (
   files: Environment.Files,
   absolute: AbsolutePath,
   request: NonNullable<typeof Recalculation.Service>,
-  info?: Environment.FileInfo,
 ) {
-  const { size, stamp } = info ?? (yield* files.stat(absolute))
-  if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
-  return yield* Effect.gen(function* () {
-    return yield* Calc.run(proc, path.extname(absolute).toLowerCase(), contents(files, absolute, size), request, stamp)
-  }).pipe(engines.withPermit)
+  const stamp = files.stat(absolute).pipe(Effect.map((value) => value.stamp))
+  const load = Effect.gen(function* () {
+    const { size } = yield* files.stat(absolute)
+    if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+    return yield* contents(files, absolute, size)
+  })
+  return yield* Calc.run(proc, path.extname(absolute).toLowerCase(), load, request, stamp).pipe(engines.withPermit)
 })
 
 // Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
@@ -913,7 +914,6 @@ export const read = Effect.fn("Documents.read")(function* (
   input: PageInput,
   saved?: Saved,
   pageReader?: PageReader.Interface | "north",
-  info?: Environment.FileInfo,
 ) {
   const ext = path.extname(absolute).toLowerCase()
   // A complete North read sends the original with the next chat request. Reserve page analysis for explicit ranges.
@@ -936,7 +936,7 @@ export const read = Effect.fn("Documents.read")(function* (
   const inRange = (page: number) => !range || (page >= range.first && page <= range.last)
   const request = yield* Recalculation
   if (request && input.vba === undefined) {
-    const content = yield* recalculated(proc, files, absolute, request, info)
+    const content = yield* recalculated(proc, files, absolute, request)
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: 1 }
     return { output }
   }

@@ -2425,7 +2425,7 @@ calc(
       const live = { manager, id: "chat", source: "model", project: "deal", revision: "1", reset: false, replay: [] }
       const request = { scenarios: [], outputs: ["Inputs!B1"], changes: [], reuse: true, live }
       const run = (input: Calc.Request, stamp?: string) =>
-        Calc.run(proc, ".xlsx", load, input, stamp).pipe(Effect.map(JSON.parse))
+        Calc.run(proc, ".xlsx", load, input, Effect.succeed(stamp)).pipe(Effect.map(JSON.parse))
       const first = yield* run(request, "one")
       expect(reads).toBe(1)
       yield* run({ ...request, expected: first.digest }, "one")
