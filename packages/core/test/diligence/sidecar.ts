@@ -2052,20 +2052,25 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     // A drive that is away: its folder is missing, or an empty one is in its place.
     const away = root + "-away"
     yield* Effect.promise(() => fs.rename(root, away))
-    const reads = saved.removals(project.id)
+    const bus = yield* Bus.Service
+    const events = yield* Queue.unbounded<{ phase: string }>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id),
+      Stream.runForEach(({ data }) => Queue.offer(events, data)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    const looked = Effect.gen(function* () {
+      while ((yield* Queue.take(events)).phase !== "listing") {}
+      while (true) {
+        const phase = (yield* Queue.take(events)).phase
+        if (phase === "finished" || phase === "closed") return
+      }
+    }).pipe(Effect.timeout("10 seconds"))
     yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
-    // One look by the save, one by the read that follows it.
-    const looked = (count: number) =>
-      Effect.sync(() => saved.removals(project.id)).pipe(
-        Effect.repeat({ until: (now) => now >= reads + count, schedule: Schedule.spaced("10 millis") }),
-        Effect.timeout("10 seconds"),
-        Effect.andThen(saved.has("none", ["none"])),
-      )
-    yield* looked(2)
+    yield* looked
     yield* Effect.promise(() => fs.mkdir(root))
     yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
-    yield* looked(4)
-    yield* Effect.sleep("100 millis")
+    yield* looked
     expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
     yield* Effect.promise(async () => {
       await fs.rmdir(root)

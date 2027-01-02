@@ -154,16 +154,16 @@ export const Plugin = {
     // Also catches what an earlier attempt or version left behind.
     const clean = Effect.gen(function* () {
       const scope = yield* Diligence.current(db, deal, location.project.directory)
-      yield* store.removeFiles(deal, (files) =>
-        Effect.succeed(files.filter((file) => !Diligence.includes(scope, file))),
-      )
-      yield* store.removeFiles(deal, (files) =>
-        look(() =>
-          gone(
-            scope,
-            files.filter((file) => inArchive(path.relative(scope.root, file))),
+      yield* store.removeFiles(
+        deal,
+        (files) =>
+          look(() =>
+            gone(
+              scope,
+              files.filter((file) => !Diligence.includes(scope, file) || inArchive(path.relative(scope.root, file))),
+            ),
           ),
-        ),
+        true,
       )
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
@@ -185,15 +185,18 @@ export const Plugin = {
       const listing = yield* look((signal) => Diligence.list(scope, signal))
       const files = listing.files
       const present = new Set(files.map((file) => comparablePathKey(path.join(scope.root, file))))
-      yield* store.removeFiles(deal, (saved) =>
-        look(() =>
-          gone(
-            scope,
-            saved.filter(
-              (file) => !inArchive(path.relative(scope.root, file)) && !present.has(comparablePathKey(file)),
+      yield* store.removeFiles(
+        deal,
+        (saved) =>
+          look(() =>
+            gone(
+              scope,
+              saved.filter(
+                (file) => !inArchive(path.relative(scope.root, file)) && !present.has(comparablePathKey(file)),
+              ),
             ),
           ),
-        ),
+        true,
       )
       const removals = store.removals(deal)
       yield* SameDeal.remember(scope, files.sort())
