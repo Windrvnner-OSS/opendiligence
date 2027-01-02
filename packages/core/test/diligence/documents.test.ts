@@ -2449,11 +2449,54 @@ calc(
       expect(reads).toBe(5)
       yield* run({ ...request, expected: first.digest }, undefined)
       expect(reads).toBe(6)
-      source = workbook([["Inputs", row(1, number("B1", 12))]])
-      expect((yield* run({ ...request, expected: first.digest }, "changed").pipe(Effect.flip)).message).toContain(
-        "source workbook has changed",
+      // A queued read must inspect the stamp after it acquires the worker lock.
+      yield* run({ ...request, expected: first.digest }, "two")
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const blocked = Calc.run(
+        proc,
+        ".xlsx",
+        load,
+        request,
+        Effect.gen(function* () {
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(release)
+          return "two"
+        }),
       )
-      expect(reads).toBe(7)
+      const firstRead = yield* blocked.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(entered)
+      let queuedStamp = "two"
+      const queued = yield* Calc.run(
+        proc,
+        ".xlsx",
+        load,
+        { ...request, expected: first.digest },
+        Effect.sync(() => queuedStamp),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      queuedStamp = "changed"
+      source = workbook([["Inputs", row(1, number("B1", 12))]])
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(firstRead)
+      expect((yield* Fiber.join(queued).pipe(Effect.flip)).message).toContain("source workbook has changed")
+      expect(reads).toBe(8)
+      // A different chat stalled on source bytes must not hold the manager lock.
+      const loading = yield* Deferred.make<void>()
+      const never = yield* Deferred.make<Uint8Array>()
+      const slow = Calc.run(
+        proc,
+        ".xlsx",
+        Effect.gen(function* () {
+          yield* Deferred.succeed(loading, undefined)
+          return yield* Deferred.await(never)
+        }),
+        { ...request, live: { ...live, id: "other" } },
+        Effect.succeed("other"),
+      )
+      const pending = yield* slow.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(loading)
+      yield* manager.close("chat")
+      yield* Fiber.interrupt(pending)
     }),
   120_000, // Two Calc launches authenticate the bundled runtime.
 )
