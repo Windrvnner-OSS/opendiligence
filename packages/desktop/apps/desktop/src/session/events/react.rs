@@ -218,7 +218,6 @@ impl App {
     ) -> bool {
         let (ty, data, done) = (e.ty.as_ref(), e.data.as_ref(), &e.done);
         let sid = e.session_id.as_ref();
-        if ty == "project.preparation" { crate::view::preparation::event(self, data); }
         if matches!(ty, "session.asset.removed" | "session.revert.staged" | "session.revert.cleared"
             | "session.revert.committed" | "session.moved" | "session.deleted")
             || (matches!(ty, "session.asset.added" | "session.asset.updated") && data["asset"]["source"] == "reply")

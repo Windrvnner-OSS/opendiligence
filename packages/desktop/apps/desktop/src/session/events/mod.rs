@@ -222,6 +222,7 @@ impl App {
             ),
             Incoming::ToolEvent(ev) => self.apply_tool_event_shared(ev, keep.tool_event_data),
             Incoming::Event { ty, mut data } => {
+                if ty == "project.preparation" { self.store.preparation_event(&data); }
                 let done = self.apply_event_shared(&ty, &data);
                 if ty == "session.tool.progress" {
                     tool_progress::strip_tool_progress_metadata(&mut data, keep.tool_progress_meta);
@@ -246,10 +247,11 @@ impl App {
                     sound: Cell::default(),
                 })
             }
-            Incoming::Opened => { crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
+            Incoming::Opened => { self.store.clear_preparations(); crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
             // Arm per-server stream gaps before any post-resync delta in the same batch is applied
             // (crucial when deliberate lifecycle resyncs reopen at 0 ms without `Incoming::StreamDown`).
             Incoming::Reconnected => {
+                self.store.clear_preparations();
                 crate::reconnect::arm_stream_gaps(self);
                 self.resync_shared();
                 Heard::Message(Box::new(Incoming::Reconnected))

@@ -118,7 +118,7 @@ export const Plugin = {
           }),
         { concurrency: 2, discard: true },
       )
-      if (listing.missing.length || listing.unread.length) {
+      if (listing.missing.length || listing.unread.length || store.removals(deal) !== removals) {
         yield* update(closed)
         return
       }

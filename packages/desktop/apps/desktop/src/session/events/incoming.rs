@@ -198,7 +198,6 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::session::media::invalidate(s, None);
             crate::location_missing::reconnected(s, tx);
             s.sidebar_inbox.branches.reconnected(&active_server);
-            crate::view::preparation::clear(s, &active_server);
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
             s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&active_server, None);
             crate::automations::source::invalidate_commands(s, &active_server, None, true);
