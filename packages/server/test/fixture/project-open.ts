@@ -69,6 +69,10 @@ it.live("opening a deal at its new address brings its chat along", () =>
       })
     const open = (directory: string) => request("POST", "/api/experimental/project/open", { directory })
 
+    const beforeMissing = yield* request("GET", "/api/project")
+    yield* open(path.join(base, "does-not-exist"))
+    expect(yield* request("GET", "/api/project")).toEqual(beforeMissing)
+
     expect(yield* open(old)).toEqual({ directory: old, status: "unchanged", previous: [] })
     const location = `/api/location?${new URLSearchParams({ "location[directory]": old })}`
     const { project } = yield* request("GET", location)

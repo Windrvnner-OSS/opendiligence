@@ -48,7 +48,7 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
               Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)),
             )
           if (opened.status !== "ask" && opened.status !== "waiting") {
-            const project = yield* Project.Service.use((service) => service.resolve(opened.directory))
+            const project = yield* Project.Service.use((service) => service.resolve(opened.directory, { persist: false }))
             ReadAhead.reopen(project.id)
           }
           return opened
