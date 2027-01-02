@@ -110,7 +110,7 @@ export const Plugin = {
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: scoped
-            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Use location to start at an Office paragraph, slide, sheet, or cell. Either option reads PDF text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. For scans with little or no readable text, retry with ocr=true. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
+            ? "Read selected files and folders or a document attached to this chat. Cite the returned path and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Use location to start at an Office paragraph, slide, sheet, or cell. For PDFs, offset and limit read text only. For a whole PDF, omit pages, offset and limit. Use pages for a specific PDF range. For scans with little or no readable text, retry with ocr=true. In Word files, [Insertion: ...], [Deletion: ...], [MoveFrom: ...] and [MoveTo: ...] are tracked changes that were neither accepted nor rejected. Never present them as agreed text. Report unreviewed or ambiguous material."
             : description(false),
           input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
