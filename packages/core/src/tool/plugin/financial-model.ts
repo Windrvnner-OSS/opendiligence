@@ -133,7 +133,7 @@ export const Plugin = {
     const sessions = Option.getOrThrow(yield* Effect.serviceOption(SessionStore.Service))
     const kv = yield* KV.Service
     const manager = yield* Calc.make
-    const results = new Map<string, { owner: string; digest: string; content: string }>()
+    const results = new Map<string, { owner: string; digest: string; stamp?: string; content: string }>()
     yield* Effect.addFinalizer(() => Effect.sync(() => results.clear()))
     const bus = yield* Bus.Service
     yield* bus.subscribe(Project.Event.Updated).pipe(
@@ -341,6 +341,7 @@ export const Plugin = {
                   changes: [],
                   expected: snapshot.digest,
                   verifyOnly: true,
+                  pageStamp: snapshot.stamp,
                 })
                 yield* Documents.keep(id)
                 return { content: page(snapshot.content, id, offset) }
@@ -362,6 +363,7 @@ export const Plugin = {
                 outputs: args.outputs ?? [],
                 changes: pairs(args.changes ?? []),
                 progress: call.progress,
+                reuse: !batch && !args.macro && (action === "read" || action === "open"),
                 expected: current?.digest,
                 live: batch
                   ? undefined
@@ -404,6 +406,7 @@ export const Plugin = {
                 warnings: notes,
                 ...details,
                 digest: undefined,
+                stamp: undefined,
                 source,
                 notice: "Calculated locally by LibreOffice Calc on a private copy.",
               })
@@ -424,7 +427,12 @@ export const Plugin = {
               if (action === "reset") yield* kv.remove(key)
               if (Buffer.byteLength(content) <= ToolOutput.MAX_BYTES) return { content, metadata }
               const id = crypto.randomUUID()
-              results.set(id, { owner, digest: result.digest, content })
+              results.set(id, {
+                owner,
+                digest: result.digest,
+                stamp: typeof result.stamp === "string" ? result.stamp : undefined,
+                content,
+              })
               yield* Documents.keep(id, {
                 size: content.length * 2,
                 drop: Effect.sync(() => {

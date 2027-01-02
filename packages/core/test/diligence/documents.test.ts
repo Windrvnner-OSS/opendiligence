@@ -2409,6 +2409,98 @@ const debtModel = [
   ],
 ] as const
 
+calc(
+  "Calc reuses only the authorized unchanged live workbook and checks edits and continuations",
+  () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const manager = yield* Calc.make
+      const bytes = workbook([["Inputs", row(1, number("B1", 10))]])
+      let reads = 0
+      let source = bytes
+      const load = Effect.sync(() => {
+        reads++
+        return source
+      })
+      const live = { manager, id: "chat", source: "model", project: "deal", revision: "1", reset: false, replay: [] }
+      const request = { scenarios: [], outputs: ["Inputs!B1"], changes: [], reuse: true, live }
+      const run = (input: Calc.Request, stamp?: string) =>
+        Calc.run(proc, ".xlsx", load, input, Effect.succeed(stamp)).pipe(Effect.map(JSON.parse))
+      const first = yield* run(request, "one")
+      expect(reads).toBe(1)
+      yield* run({ ...request, expected: first.digest }, "one")
+      expect(reads).toBe(1)
+      yield* run({ ...request, reuse: false, expected: first.digest, changes: [["Inputs!B1", 11]] }, "one")
+      expect(reads).toBe(2)
+      yield* run({ ...request, expected: first.digest }, "two")
+      expect(reads).toBe(3)
+      yield* manager.close("chat")
+      yield* run(
+        { scenarios: [], outputs: [], changes: [], expected: first.digest, verifyOnly: true, pageStamp: "two" },
+        "two",
+      )
+      expect(reads).toBe(3)
+      yield* run(
+        { scenarios: [], outputs: [], changes: [], expected: first.digest, verifyOnly: true, pageStamp: "two" },
+        "three",
+      )
+      expect(reads).toBe(4)
+      yield* run({ ...request, expected: first.digest }, "two")
+      expect(reads).toBe(5)
+      yield* run({ ...request, expected: first.digest }, undefined)
+      expect(reads).toBe(6)
+      // A queued read must inspect the stamp after it acquires the worker lock.
+      yield* run({ ...request, expected: first.digest }, "two")
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const blocked = Calc.run(
+        proc,
+        ".xlsx",
+        load,
+        request,
+        Effect.gen(function* () {
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(release)
+          return "two"
+        }),
+      )
+      const firstRead = yield* blocked.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(entered)
+      let queuedStamp = "two"
+      const queued = yield* Calc.run(
+        proc,
+        ".xlsx",
+        load,
+        { ...request, expected: first.digest },
+        Effect.sync(() => queuedStamp),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      queuedStamp = "changed"
+      source = workbook([["Inputs", row(1, number("B1", 12))]])
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(firstRead)
+      expect((yield* Fiber.join(queued).pipe(Effect.flip)).message).toContain("source workbook has changed")
+      expect(reads).toBe(8)
+      // A different chat stalled on source bytes must not hold the manager lock.
+      const loading = yield* Deferred.make<void>()
+      const never = yield* Deferred.make<Uint8Array>()
+      const slow = Calc.run(
+        proc,
+        ".xlsx",
+        Effect.gen(function* () {
+          yield* Deferred.succeed(loading, undefined)
+          return yield* Deferred.await(never)
+        }),
+        { ...request, live: { ...live, id: "other" } },
+        Effect.succeed("other"),
+      )
+      const pending = yield* slow.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(loading)
+      yield* manager.close("chat")
+      yield* Fiber.interrupt(pending)
+    }),
+  120_000, // Two Calc launches authenticate the bundled runtime.
+)
+
 calc("Calc: recalculates a circular model for each scenario from the unchanged inputs", () =>
   Effect.gen(function* () {
     const result = yield* recalculate(
