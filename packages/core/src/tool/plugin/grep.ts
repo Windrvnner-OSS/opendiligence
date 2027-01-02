@@ -24,6 +24,7 @@ import { ToolSearch } from "../search.js"
 export const name = "grep"
 
 export const Input = Schema.Struct({
+  fresh: Schema.optionalKey(Schema.Boolean).annotate({ description: "Search the live filesystem for the latest files and contents instead of the prepared inventory." }),
   pattern: FileSystem.GrepInput.fields.pattern
     .check(Schema.isMinLength(1, { message: "Pattern must not be empty" }))
     .annotate({
@@ -424,6 +425,7 @@ export const Plugin = {
                   input.path ?? ".",
                   input.include ?? "**/*",
                   true,
+                  input.fresh,
                 )
                 const { general, archives } = selection
                 const notes: DealSearch.Note[] = [

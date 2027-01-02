@@ -6,6 +6,7 @@ import type { FileAccess } from "../file-access.js"
 import type { Ripgrep } from "../ripgrep.js"
 import { historicalSource, ignored, isScratchFile, leftOut } from "../diligence/archive.js"
 import { Diligence } from "../diligence/scope.js"
+import { Inventory } from "../diligence/inventory.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { Environment } from "../environment/index.js"
@@ -84,7 +85,27 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
   input: string,
   pattern: string,
   hidden: boolean,
+  fresh = false,
 ) {
+  // This positive glob overrides ignore rules for every file and directory in rg. Other patterns retain native matching.
+  const snapshot = !fresh && input === "." && pattern === "**/*" ? Inventory.get(scope) : undefined
+  if (snapshot && !snapshot.listing.missing.length && !snapshot.listing.unread.length) {
+    const listing = snapshot.listing
+    const general = new Set<string>()
+    const allowed = Effect.fnUntraced(function* (file: string) {
+      if (yield* canRead(file)) return true
+      general.add(unpermitted)
+      return false
+    })
+    const files = listing.files.filter((file) => !ignored(file) && (hidden || !file.split("/").some((part) => part.startsWith("."))))
+    const entries = (yield* Effect.filter(files, allowed)).map((file) =>
+      FileSystem.Entry.make({ path: RelativePath.make(file), type: "file" }),
+    )
+    const links = yield* Effect.filter(listing.links, allowed)
+    const folders = yield* Effect.filter(listing.archives, allowed)
+    for (const note of linked(links)) general.add(note)
+    return { entries, missing: [], closed: [], general, archives: leftOut(folders), stamps: snapshot.stamps }
+  }
   const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal, input, false))
   const roots = listing.roots.filter(
     (root) => !listing.archives.includes(path.relative(scope.root, root.absolute).replaceAll(path.sep, "/")),
