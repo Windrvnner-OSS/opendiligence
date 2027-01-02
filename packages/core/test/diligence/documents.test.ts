@@ -2372,7 +2372,7 @@ office("extracts all cells beyond the old 16 MiB output limit", () =>
   Effect.gen(function* () {
     // 600 cells of 32,000 characters: more text than Core reads from the engine.
     const text = "x".repeat(32_000)
-    const doc = yield* extractWorkbook("notes.xlsx", [
+    const bytes = workbook([
       [
         "Notes",
         Array.from(
@@ -2382,9 +2382,22 @@ office("extracts all cells beyond the old 16 MiB output limit", () =>
         ).join(""),
       ],
     ])
-    expect(doc.lines.length).toBe(600)
-    expect(doc.lines.at(-1)).toEqual(["Notes!A600", text + " LATE_MARKER"])
-    expect(doc.notice ?? "").not.toContain("16 MiB text limit")
+    const data = (yield* tmpdirScoped()).path
+    const proc = yield* AppProcess.Service
+    const open = () =>
+      launch(data, ({ files, state, store }) =>
+        Effect.gen(function* () {
+          const file = AbsolutePath.make("/notes.xlsx")
+          yield* files.write(file, bytes)
+          const doc = yield* Documents.extract(proc, files, file, "notes.xlsx", { store, deal: "atlas" })
+          expect(doc.lines.length).toBe(600)
+          expect(doc.lines.at(-1)).toEqual(["Notes!A600", text + " LATE_MARKER"])
+          expect(doc.notice ?? "").not.toContain("16 MiB text limit")
+          return state.reads
+        }),
+      )
+    expect(yield* open()).toBe(1)
+    expect(yield* open()).toBe(0)
   }),
 )
 
@@ -3681,4 +3694,53 @@ it.live("North original is excluded for an Office location read", () =>
     expect(northOriginalAllowed({ location: "Slide 40" })).toBe(false)
     expect(northOriginalAllowed({ location: "Notes!A600", limit: 1 })).toBe(false)
   }),
+)
+
+office(
+  "continues after a wide workbook row and preserves comments",
+  () =>
+    Effect.gen(function* () {
+      const column = (n: number) => {
+        let name = ""
+        while (n) {
+          n--
+          name = String.fromCharCode(65 + (n % 26)) + name
+          n = Math.floor(n / 26)
+        }
+        return name
+      }
+      const cells = Array.from(
+        { length: 16_000 },
+        (_, i) => `<c r="${column(i + 1)}1" t="inlineStr"><is><t>CELL${i + 1}_${"x".repeat(1400)}</t></is></c>`,
+      ).join("")
+      const comments = [1, 12_000, 16_000]
+        .map((n) => `<comment ref="${column(n)}1" authorId="0"><text><t>COMMENT${n}</t></text></comment>`)
+        .join("")
+      const doc = yield* extractFile(
+        "wide.xlsx",
+        workbook(
+          [
+            [
+              "Wide",
+              `<row r="1">${cells}</row><row r="2"><c r="A2" t="inlineStr"><is><t>SECOND_ROW_MARKER</t></is></c></row>`,
+            ],
+          ],
+          "",
+          "",
+          [],
+          [
+            ["xl/worksheets/_rels/sheet1.xml.rels", links([["comments", "../comments1.xml"]])],
+            [
+              "xl/comments1.xml",
+              `<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>fixture</author></authors><commentList>${comments}</commentList></comments>`,
+            ],
+          ],
+        ),
+      )
+      expect(doc.lines.length).toBe(16_001)
+      expect(doc.lines.at(-1)).toEqual(["Wide!A2", "SECOND_ROW_MARKER"])
+      for (const n of [1, 12_000, 16_000]) expect(doc.lines[n - 1]![1]).toContain(`COMMENT${n}`)
+      expect(doc.notice ?? "").not.toContain("incomplete")
+    }),
+  120_000,
 )
