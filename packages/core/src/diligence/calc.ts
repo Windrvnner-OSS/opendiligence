@@ -270,6 +270,8 @@ export const make = Effect.gen(function* () {
     const version = yield* stamp
     const bytes = yield* load
     const after = yield* stamp
+    if (version && after && version !== after)
+      return yield* new ToolFailure({ message: "The source workbook changed during the read. Retry the read." })
     const stable = version && version === after ? version : undefined
     const digest = Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
     if (request.checkSource) yield* request.checkSource(digest)
@@ -345,6 +347,8 @@ export const run = Effect.fn("Calc.run")(function* (
   const current = yield* stamp
   const bytes = yield* load
   const after = yield* stamp
+  if (current && after && current !== after)
+    return yield* new ToolFailure({ message: "The source workbook changed during the read. Retry the read." })
   const stable = current && current === after ? current : undefined
   const digest = Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
   if (request.checkSource) yield* request.checkSource(digest)
