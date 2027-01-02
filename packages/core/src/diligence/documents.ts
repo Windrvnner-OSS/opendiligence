@@ -190,8 +190,12 @@ export const locate = Effect.fn("Documents.locate")(
       })
     }
     if (workbooks.has(ext)) {
-      const doc = yield* extract(proc, files, absolute, absolute)
-      for (const [label] of doc.lines) {
+      const doc = yield* text(proc, files, absolute, absolute)
+      for (let at = 0; at < doc.labels.length; ) {
+        const end = doc.labels.indexOf(10, at)
+        if (end < 0) break
+        const label = doc.labels.toString("utf8", at, end)
+        at = end + 1
         if (!label.endsWith(location)) continue
         const prefix = visibilityMarkers.exec(label)?.[0] ?? ""
         if (label.slice(prefix.length) !== location) continue
@@ -1053,11 +1057,43 @@ export const read = Effect.fn("Documents.read")(function* (
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: 1 }
     return { output }
   }
+  if (input.vba === undefined && ext !== ".pdf" && !(yield* WholeText)) {
+    const compact = yield* text(proc, files, absolute, resource, saved)
+    const output = yield* readCompact(resource, input, compact)
+    const warning = DealSearch.partial(compact.warnings, compact.notice ? [compact.notice] : [], false)
+    const more =
+      output.next !== undefined && workbooks.has(ext)
+        ? "This workbook continues past this page. To find figures, grep for their labels instead of reading every page."
+        : undefined
+    return { output, notice: [compact.notice, more].filter(Boolean).join("\n") || undefined, warning }
+  }
   // Avoid expanding millions of cells into strings when a whole-text consumer will reject the result anyway.
   if (input.vba === undefined && ext !== ".pdf" && (yield* WholeText)) {
     const compact = yield* text(proc, files, absolute, resource, saved)
-    if (compact.labels.length + compact.values.length > wholeLimit)
+    const count = lineCount(compact.values)
+    if (compact.labels.length + compact.values.length + count - 1 > wholeLimit)
       return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })
+    const chunks: string[] = []
+    let chunk = ""
+    let la = 0
+    let va = 0
+    while (la < compact.labels.length && va < compact.values.length) {
+      const le = compact.labels.indexOf(10, la)
+      const ve = compact.values.indexOf(10, va)
+      if (le < 0 || ve < 0) break
+      chunk += `${compact.labels.toString("utf8", la, le)}: ${compact.values.toString("utf8", va, ve)}\n`
+      if (chunk.length >= 65536) {
+        chunks.push(chunk)
+        chunk = ""
+      }
+      la = le + 1
+      va = ve + 1
+    }
+    chunks.push(chunk)
+    const content = chunks.join("").slice(0, -1)
+    const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: count }
+    const warning = DealSearch.partial(compact.warnings, compact.notice ? [compact.notice] : [], false)
+    return { output, notice: compact.notice, warning }
   }
   const extracted =
     input.vba === undefined
@@ -1167,6 +1203,93 @@ export const read = Effect.fn("Documents.read")(function* (
       : undefined
   const notice = [pdfNotice, more].filter(Boolean).join("\n") || undefined
   return { output, notice, warning, attachment }
+})
+
+// Scan compact blocks without allocating a string or formatted line for every cell. Keep only a page and a
+// small tail for an offset beyond EOF; the regular text reader supplies the same byte and line limits.
+const readCompact = Effect.fnUntraced(function* (
+  resource: string,
+  input: PageInput,
+  doc: { labels: Buffer; values: Buffer },
+) {
+  const maximum = ReadToolFileSystem.MAX_READ_BYTES
+  const encoder = new TextEncoder()
+  const scratch = new Uint8Array(maximum)
+  const page: string[] = []
+  const tail: string[] = []
+  let tailBytes = 0
+  let pageBytes = 0
+  let number = 0
+  let requested = input.location === undefined ? input.offset || 1 : 0
+  let found = input.location === undefined
+  let more = false
+  let la = 0
+  let va = 0
+  const limit = Math.min(input.limit || ReadToolFileSystem.MAX_READ_LINES, ReadToolFileSystem.MAX_READ_LINES)
+  while (la < doc.labels.length && va < doc.values.length) {
+    const le = doc.labels.indexOf(10, la)
+    const ve = doc.values.indexOf(10, va)
+    if (le < 0 || ve < 0) break
+    const label = doc.labels.toString("utf8", la, le)
+    const source = label.replace(visibilityMarkers, "")
+    if (
+      !found &&
+      input.location !== undefined &&
+      (source === input.location || source.startsWith(`${input.location}!`))
+    ) {
+      found = true
+      requested = number + 1
+    }
+    const value = doc.values.toString("utf8", va, ve)
+    const prefix = `${label}: `
+    const row = prefix + value
+    const prefixBytes = Buffer.byteLength(prefix)
+    const rowBytes = Buffer.byteLength(row)
+    const repeat = prefixBytes <= maximum - 4
+    const text = repeat ? value : row
+    let at = 0
+    do {
+      let line: string
+      if (rowBytes <= maximum) {
+        line = row
+        at = text.length
+      } else {
+        const buffer = scratch.subarray(0, repeat ? maximum - prefixBytes : maximum)
+        const { read } = encoder.encodeInto(text.slice(at), buffer)
+        line = (repeat ? prefix : "") + text.slice(at, at + read)
+        at += read
+      }
+      number++
+      const cost = Buffer.byteLength(line) + 1
+      if (found && number >= requested) {
+        if (page.length >= limit || (pageBytes + cost > maximum + 1 && page.length > 0)) {
+          more = true
+          break
+        }
+        page.push(line)
+        pageBytes += cost
+      } else if (input.location === undefined) {
+        tail.push(line)
+        tailBytes += cost
+        while (tail.length > 100 || (tailBytes > maximum + 1 && tail.length > 1))
+          tailBytes -= Buffer.byteLength(tail.shift()!) + 1
+      }
+    } while (at < text.length)
+    if (more) break
+    la = le + 1
+    va = ve + 1
+  }
+  if (!found) return yield* new ToolFailure({ message: `No extracted location ${input.location} in ${resource}.` })
+  const past = !page.length && input.location === undefined && number < requested
+  const selected = past ? tail.slice(-Math.min(input.limit || 100, 100)) : page
+  const start = past ? number - selected.length + 1 : requested
+  const memory = Environment.makeFiles(Environment.makeMemoryDriver())
+  const file = AbsolutePath.make("/document")
+  yield* memory.write(file, encoder.encode(selected.join("\n")))
+  const result = yield* ReadToolFileSystem.read(memory, file, resource, { limit: input.limit })
+  if (result.type !== "text") return yield* new ToolFailure({ message: "Could not read extracted text." })
+  const next = result.next !== undefined ? start + result.next - 1 : more ? start + selected.length : undefined
+  return { ...result, offset: start + result.offset - 1, ...(next === undefined ? {} : { next }) }
 })
 
 const readRows = Effect.fnUntraced(function* (

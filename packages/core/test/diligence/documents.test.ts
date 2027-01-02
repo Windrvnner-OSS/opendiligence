@@ -3474,3 +3474,66 @@ it.live("starts an Office read at its source location", () =>
     }),
   ),
 )
+
+it.live("pages compact Office text and returns an honest tail beyond EOF", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/pages.docx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      const runStream: AppProcess.Interface["runStream"] = () =>
+        Stream.fromIterable([
+          ...Array.from({ length: 150 }, (_, i) => JSON.stringify(["row", `Paragraph ${i + 1}`, `value ${i + 1}`])),
+          JSON.stringify(["end", [], false]),
+        ])
+      const engine = { ...proc, runStream }
+      const page = yield* Documents.read(engine, files, file, "pages.docx", { offset: 100, limit: 2 })
+      if (page.output.type !== "text") throw new Error("Expected text")
+      expect(page.output.offset).toBe(100)
+      expect(page.output.next).toBe(102)
+      expect(page.output.content).toContain("Paragraph 101: value 101")
+      const whole = yield* Documents.read(engine, files, file, "pages.docx", {}).pipe(
+        Effect.provideService(Documents.WholeText, true),
+      )
+      if (whole.output.type !== "text") throw new Error("Expected text")
+      expect(whole.output.lineCount).toBe(150)
+      expect(whole.output.content).toEndWith("Paragraph 150: value 150")
+      const tail = yield* Documents.read(engine, files, file, "pages.docx", { offset: 999, limit: 2 })
+      if (tail.output.type !== "text") throw new Error("Expected text")
+      expect(tail.output.offset).toBe(149)
+      expect(tail.output.next).toBeUndefined()
+      expect(tail.output.content).toContain("Paragraph 150: value 150")
+      const missing = yield* Documents.read(engine, files, file, "pages.docx", { location: "Paragraph 999" }).pipe(
+        Effect.flip,
+      )
+      expect(missing.message).toContain("No extracted location")
+    }),
+  ),
+)
+
+it.live("continues an oversized Office row at its source label", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/long-row.docx")
+      yield* files.write(file, new TextEncoder().encode("fixture"))
+      const runStream: AppProcess.Interface["runStream"] = () =>
+        Stream.make(
+          JSON.stringify(["row", "Paragraph 1", "é".repeat(60_000) + "ENDMARK"]),
+          JSON.stringify(["row", "Paragraph 2", "next"]),
+          JSON.stringify(["end", [], false]),
+        )
+      const engine = { ...proc, runStream }
+      const first = yield* Documents.read(engine, files, file, "long-row.docx", {})
+      if (first.output.type !== "text") throw new Error("Expected text")
+      expect(first.output.next).toBe(2)
+      const later = yield* Documents.read(engine, files, file, "long-row.docx", { offset: 3 })
+      if (later.output.type !== "text") throw new Error("Expected text")
+      expect(later.output.content).toContain("Paragraph 1: ")
+      expect(later.output.content).toContain("ENDMARK")
+      expect(later.output.content).toContain("Paragraph 2: next")
+    }),
+  ),
+)
