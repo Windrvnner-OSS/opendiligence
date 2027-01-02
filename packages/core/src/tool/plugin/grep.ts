@@ -240,7 +240,8 @@ export const Plugin = {
           ...options,
           targets: undefined,
           include: undefined,
-          stdin: Buffer.concat(documents.map((document) => document.values)),
+          stdin:
+            documents.length === 1 ? documents[0]!.values : Buffer.concat(documents.map((document) => document.values)),
           width,
           keep: (offset) => kept[ends.findIndex((end) => offset < end)]!++ < progress.share,
         })
@@ -248,10 +249,10 @@ export const Plugin = {
         // ripgrep counts lines and bytes over all documents together.
         const end = { line: 0 }
         const parts = documents.map((document, index) => {
-          const labels = document.labels && Documents.lines(document.labels)
+          const labels = document.labels
           const start = { line: end.line, offset: ends[index]! - document.values.length }
-          end.line += labels?.length ?? Documents.lineCount(document.values)
-          return { ...document, labels, start }
+          end.line += Documents.lineCount(document.values)
+          return { ...document, labels, start, cursor: { line: 1, at: 0 } }
         })
         const shown = new Set<string>()
         add(
@@ -261,7 +262,16 @@ export const Plugin = {
             const offset = match.offset - part.start.offset
             const entry = FileSystem.Entry.make({ path: part.file, type: "file" })
             if (!part.labels) return { ...match, entry, line, offset }
-            const label = part.labels[line - 1]!
+            if (line < part.cursor.line) {
+              part.cursor.line = 1
+              part.cursor.at = 0
+            }
+            while (part.cursor.line < line) {
+              part.cursor.at = part.labels.indexOf(10, part.cursor.at) + 1
+              part.cursor.line++
+            }
+            const at = part.cursor.at
+            const label = part.labels.toString("utf8", at, part.labels.indexOf(10, at))
             const text = label + note(match, width) + ": " + match.text.trimEnd()
             // Matches in the same row of a workbook show it once.
             const row = `${part.file}:${DealSearch.place(label)}`
@@ -272,7 +282,7 @@ export const Plugin = {
               entry,
               line,
               offset,
-              text: text + DealSearch.row(part.labels, part.values, line, offset),
+              text: text + DealSearch.rowCompact(part.labels, part.values, at, offset),
             }
           }),
           new Map(documents.map((document, index) => [document.file, kept[index]!])),
@@ -294,8 +304,15 @@ export const Plugin = {
             const text = source && (yield* Documents.converted(options.environment.files, source.absolute))
             notes.push(...DealSearch.coverage(file, text?.warnings ?? []))
             if (!text?.values) return true
-            if (yield* unchanged(file)) pending.push({ file, values: text.values })
-            if (full(pending)) yield* extracted(pending.splice(0))
+            if (yield* unchanged(file)) {
+              if (text.values.length >= 16 * 1024 * 1024) {
+                if (pending.length) yield* extracted(pending.splice(0))
+                yield* extracted([{ file, values: text.values }])
+              } else {
+                pending.push({ file, values: text.values })
+                if (full(pending)) yield* extracted(pending.splice(0))
+              }
+            }
             return false
           }),
           { concurrency: 16 },
@@ -365,8 +382,13 @@ export const Plugin = {
               return
             }
             notes.push(...DealSearch.coverage(file, warnings))
-            pending.push({ file, labels, values })
-            if (full(pending)) yield* flush(pending.splice(0))
+            if (values.length >= 16 * 1024 * 1024) {
+              if (pending.length) yield* flush(pending.splice(0))
+              yield* flush([{ file, labels, values }])
+            } else {
+              pending.push({ file, labels, values })
+              if (full(pending)) yield* flush(pending.splice(0))
+            }
           }),
           { concurrency: 16, discard: true },
         )

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
 import { ToolFailure } from "@opencode/ai/effect"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
-import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
+import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
@@ -21,7 +21,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 24
+const VERSION = 27
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -190,8 +190,12 @@ export const locate = Effect.fn("Documents.locate")(
       })
     }
     if (workbooks.has(ext)) {
-      const doc = yield* extract(proc, files, absolute, absolute)
-      for (const [label] of doc.lines) {
+      const doc = yield* text(proc, files, absolute, absolute)
+      for (let at = 0; at < doc.labels.length; ) {
+        const end = doc.labels.indexOf(10, at)
+        if (end < 0) break
+        const label = doc.labels.toString("utf8", at, end)
+        at = end + 1
         if (!label.endsWith(location)) continue
         const prefix = visibilityMarkers.exec(label)?.[0] ?? ""
         if (label.slice(prefix.length) !== location) continue
@@ -252,7 +256,7 @@ const withPdf = <A>(
     return yield* Effect.tryPromise((signal) => use(media, signal))
   }).pipe((effect) => (attachable(size) ? effect : largePdfs.withPermit(effect)))
 
-async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
+async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal, range?: { first: number; last: number }) {
   const { task, OPS } = await Pdf.open(media.bytes)
   const images = new Set([
     OPS.paintImageXObject,
@@ -286,17 +290,9 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
     const drawings: number[] = []
     const unverified: number[] = []
     const annotationsOnly: number[] = []
-    const unread: number[] = []
-    let limit: string | undefined
-    let size = 0
-    for (let number = 1; number <= doc.numPages; number++) {
-      if (number > 1) await new Promise<void>((resolve) => setImmediate(resolve))
+    for (let number = range?.first ?? 1; number <= Math.min(range?.last ?? doc.numPages, doc.numPages); number++) {
+      if (number > (range?.first ?? 1)) await new Promise<void>((resolve) => setImmediate(resolve))
       signal.throwIfAborted()
-      if (number > 2000 || size >= 8 * 1024 * 1024) {
-        limit = `Extraction limit reached at page ${number}; pages ${number}–${doc.numPages} were not extracted`
-        for (let rest = number; rest <= doc.numPages; rest++) unread.push(rest)
-        break
-      }
       const page = await doc.getPage(number).catch(() => undefined)
       if (!page) {
         failed.push(number)
@@ -310,7 +306,6 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
           .trim()
         if (text) {
           rows.push([`Page ${number}`, text])
-          size += text.length
           const ops = await page.getOperatorList().catch(() => undefined)
           if (!ops?.fnArray.length) unverified.push(number)
           else {
@@ -334,7 +329,6 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
       }
     }
     const warnings = [
-      limit,
       failed.length && `Extraction failed on ${pageRanges(failed)}`,
       missing.length && `No readable text on ${pageRanges(missing)}`,
       scanned.length && `Scanned, with almost no readable text: ${pageRanges(scanned)}`,
@@ -342,8 +336,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
       imagesOnly.length && `Images on ${pageRanges(imagesOnly)} are outside extracted text`,
       drawings.length && `Vector drawings on ${pageRanges(drawings)} are outside extracted text`,
       annotationsOnly.length && `Unreviewed annotations on ${pageRanges(annotationsOnly)}`,
-      (limit ||
-        failed.length ||
+      (failed.length ||
         missing.length ||
         scanned.length ||
         unverified.length ||
@@ -353,18 +346,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
         "Inspect the original PDF for content outside the extracted text",
     ].filter((warning): warning is string => typeof warning === "string")
     const visual = attachable(media.bytes.length)
-      ? [
-          ...new Set([
-            ...failed,
-            ...missing,
-            ...scanned,
-            ...unverified,
-            ...unread,
-            ...imagesOnly,
-            ...drawings,
-            ...annotationsOnly,
-          ]),
-        ]
+      ? [...new Set([...failed, ...missing, ...scanned, ...unverified, ...imagesOnly, ...drawings, ...annotationsOnly])]
       : []
     if (!attachable(media.bytes.length) && warnings.length)
       warnings.push("The PDF exceeds the 20 MiB attachment limit. Only extracted text was available.")
@@ -416,8 +398,111 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   version: Version,
 ) {
   const [absolute, numbers, , , size] = version
+  if (path.extname(absolute).toLowerCase() !== ".pdf")
+    return yield* streamedOffice(proc, files, absolute, size, numbers)
   const { rows, ...details } = yield* extracted(proc, files, absolute, size, numbers)
   return { ...blocks(rows), ...details }
+})
+
+// Compact each record as it arrives; only a complete, successful stream becomes a snapshot.
+const streamedOffice = Effect.fnUntraced(function* (
+  proc: AppProcess.Interface,
+  files: Environment.Files,
+  absolute: AbsolutePath,
+  size: number,
+  numbers: Numbers,
+) {
+  const ext = path.extname(absolute).toLowerCase()
+  if (!size) return yield* new ToolFailure({ message: "The document is empty." })
+  if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+  return yield* Effect.gen(function* () {
+    const bytes = yield* contents(files, absolute, size)
+    if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
+      return yield* new ToolFailure({
+        message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+      })
+    const bin = yield* engine
+    const command = ChildProcess.make(
+      bin,
+      [numbers === "full" ? "--extract-values-stream" : "--extract-stream", ext, String(yield* localSerial)],
+      {
+        cwd: path.dirname(bin),
+        extendEnv: false,
+        stdin: Stream.make(bytes),
+      },
+    )
+    const labels: Buffer[] = []
+    const values: Buffer[] = []
+    let labelChunk = ""
+    let valueChunk = ""
+    let end: { warnings: string[]; dated: boolean } | undefined
+    const flush = () => {
+      if (labelChunk) labels.push(Buffer.from(labelChunk))
+      if (valueChunk) values.push(Buffer.from(valueChunk))
+      labelChunk = ""
+      valueChunk = ""
+    }
+    const invalid = () => new ToolFailure({ message: "Office extraction returned an incomplete or invalid stream." })
+    yield* proc.runStream(command, { okExitCodes: [0], maxErrorBytes: 0 }).pipe(
+      Stream.runForEach((line) =>
+        Effect.gen(function* () {
+          const record: unknown = yield* Effect.try({ try: () => JSON.parse(line), catch: invalid })
+          if (!Array.isArray(record) || end) return yield* invalid()
+          if (
+            record.length === 3 &&
+            record[0] === "end" &&
+            Array.isArray(record[1]) &&
+            record[1].every((x: unknown) => typeof x === "string") &&
+            typeof record[2] === "boolean"
+          ) {
+            end = { warnings: record[1], dated: record[2] }
+            return
+          }
+          if (
+            record.length !== 3 ||
+            record[0] !== "row" ||
+            typeof record[1] !== "string" ||
+            typeof record[2] !== "string"
+          )
+            return yield* invalid()
+          const label = record[1].replace(/[\r\n\0]+/g, " ") + "\n"
+          const value = record[2].replace(/[\r\n\0]+/g, " ") + "\n"
+          labelChunk += label
+          valueChunk += value
+          if (labelChunk.length + valueChunk.length >= 65536) flush()
+        }),
+      ),
+      Effect.timeoutOrElse({
+        duration: "80 seconds",
+        orElse: () => Effect.fail(new ToolFailure({ message: "Office extraction timed out." })),
+      }),
+      Effect.mapError((error) =>
+        error instanceof ToolFailure
+          ? error
+          : new ToolFailure({
+              message:
+                error.exitCode === 2
+                  ? "Incompatible Office engine. Update Rune and retry."
+                  : ext !== ".xls" && Buffer.from(bytes.subarray(0, 8)).toString("hex") === "d0cf11e0a1b11ae1"
+                    ? "This file may be password protected or saved in an older Office format."
+                    : "Office could not open the file. It may be damaged or unsupported.",
+            }),
+      ),
+    )
+    if (!end) return yield* invalid()
+    flush()
+    const clean = (chunks: Buffer[]) => {
+      const block = Buffer.concat(chunks)
+      return block.subarray(block.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? 3 : 0)
+    }
+    return {
+      labels: clean(labels),
+      values: clean(values),
+      warnings: end.warnings,
+      dated: end.dated,
+      visual: [] as number[],
+    }
+  }).pipe(engines.withPermit)
 })
 
 function blocks(rows: readonly Row[]) {
@@ -886,6 +971,8 @@ export interface PageInput extends ReadToolFileSystem.PageInput {
   readonly ocr?: boolean
   /** Original workbook VBA, by module name or "*" for all modules. */
   readonly vba?: string
+  /** Office source label at which to start reading. */
+  readonly location?: string
 }
 
 // The page in a label such as `Page 12`, or in a line that starts with one.
@@ -895,8 +982,6 @@ const pageRange = Effect.fnUntraced(function* (input: PageInput, ext: string) {
   if (input.pages === undefined) return
   if (ext !== ".pdf")
     return yield* new ToolFailure({ message: "The pages option is for PDFs only. Use offset and limit instead." })
-  if (ReadToolFileSystem.isExcerpt(input))
-    return yield* new ToolFailure({ message: "Use either pages or offset and limit, not both." })
   const match = /^\s*(\d+)(?:\s*[-–]\s*(\d+))?\s*$/.exec(input.pages)
   const first = Number(match?.[1])
   const last = Number(match?.[2] ?? match?.[1])
@@ -916,7 +1001,13 @@ export const read = Effect.fn("Documents.read")(function* (
 ) {
   const ext = path.extname(absolute).toLowerCase()
   // A complete North read sends the original with the next chat request. Reserve page analysis for explicit ranges.
-  const reader = (yield* WholeText) || pageReader === "north" ? undefined : pageReader
+  const reader =
+    (yield* WholeText) || pageReader === "north" || ReadToolFileSystem.isExcerpt(input) ? undefined : pageReader
+  if (
+    input.location !== undefined &&
+    (ext === ".pdf" || input.pages !== undefined || input.vba !== undefined || input.offset !== undefined || input.ocr)
+  )
+    return yield* new ToolFailure({ message: "Use location for an Office document without pages, VBA, OCR or offset." })
   const range = yield* pageRange(input, ext)
   if (input.ocr) {
     const { size } = yield* files.stat(absolute)
@@ -939,8 +1030,93 @@ export const read = Effect.fn("Documents.read")(function* (
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: 1 }
     return { output }
   }
-  const extracted =
-    input.vba === undefined
+  if (input.vba === undefined && ext !== ".pdf" && !(yield* WholeText)) {
+    const compact = yield* text(proc, files, absolute, resource, saved)
+    const output = yield* readCompact(resource, input, compact)
+    const warning = DealSearch.partial(compact.warnings, compact.notice ? [compact.notice] : [], false)
+    const more =
+      output.next !== undefined && workbooks.has(ext)
+        ? "This workbook continues past this page. To find figures, grep for their labels instead of reading every page."
+        : undefined
+    return { output, notice: [compact.notice, more].filter(Boolean).join("\n") || undefined, warning }
+  }
+  // Avoid expanding millions of cells into strings when a whole-text consumer will reject the result anyway.
+  if (input.vba === undefined && ext !== ".pdf" && (yield* WholeText)) {
+    const compact = yield* text(proc, files, absolute, resource, saved)
+    const count = lineCount(compact.values)
+    if (compact.labels.length + compact.values.length + count - 1 > wholeLimit)
+      return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })
+    const chunks: string[] = []
+    let chunk = ""
+    let la = 0
+    let va = 0
+    while (la < compact.labels.length && va < compact.values.length) {
+      const le = compact.labels.indexOf(10, la)
+      const ve = compact.values.indexOf(10, va)
+      if (le < 0 || ve < 0) break
+      chunk += `${compact.labels.toString("utf8", la, le)}: ${compact.values.toString("utf8", va, ve)}\n`
+      if (chunk.length >= 65536) {
+        chunks.push(chunk)
+        chunk = ""
+      }
+      la = le + 1
+      va = ve + 1
+    }
+    chunks.push(chunk)
+    const content = chunks.join("").slice(0, -1)
+    const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: count }
+    const warning = DealSearch.partial(compact.warnings, compact.notice ? [compact.notice] : [], false)
+    return { output, notice: compact.notice, warning }
+  }
+  // A specific PDF range can be read without extracting the entire file. Do not replace the cached full-document
+  // extraction with this partial one; searches and visual review rely on the complete snapshot.
+  const targeted = range && ext === ".pdf" && input.vba === undefined && !(yield* WholeText)
+  const extracted = targeted
+    ? yield* Effect.gen(function* () {
+        const info = yield* files.stat(absolute)
+        const stamp = stamps(info, Math.floor(yield* localSerial))
+        const prior = saved && (yield* saved.store.get(absolute, [stamp.always, stamp.today]))
+        if (prior) {
+          const cached = pairs(prior)
+          const visual = prior.visual.filter(inRange)
+          const warnings = prior.warnings.flatMap((warning) => {
+            const match = /^(.*?)(pages? )([0-9–]+(?:, [0-9–]+)*)(.*)$/.exec(warning)
+            if (!match) return []
+            const pages = match[3]!.split(", ").flatMap((part) => {
+              const [first, last = first] = part.split("–").map(Number)
+              const start = Math.max(first!, range.first)
+              const end = Math.min(last!, range.last)
+              return Array.from({ length: Math.max(0, end - start + 1) }, (_, index) => start + index)
+            })
+            return pages.length ? [`${match[1]}${pageRanges(pages)}${match[4]}`] : []
+          })
+          if (warnings.length)
+            warnings.push(
+              ...prior.warnings.filter(
+                (warning) => warning.startsWith("Inspect the original PDF") || warning.startsWith("The PDF exceeds"),
+              ),
+            )
+          return {
+            ...cached,
+            lines: cached.lines.filter(([label]) => inRange(pageNumber(label))),
+            visual,
+            warnings,
+            notice: warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined,
+          }
+        }
+        const read = withPdf(files, absolute, info.size, (media, signal) => pdf(media, signal, range))
+        const result = yield* (attachable(info.size) ? engines.withPermit(read) : read).pipe(
+          Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })),
+        )
+        return pairs({
+          ...blocks(result.rows),
+          warnings: result.warnings,
+          visual: result.visual,
+          pages: result.pages,
+          notice: result.warnings.length ? `Partial review of ${resource}: ${result.warnings.join(", ")}` : undefined,
+        })
+      })
+    : input.vba === undefined
       ? yield* extract(proc, files, absolute, resource, saved)
       : yield* vbaSource(proc, files, absolute, input.vba)
   if (range && extracted.pages !== undefined && range.first > extracted.pages)
@@ -957,6 +1133,15 @@ export const read = Effect.fn("Documents.read")(function* (
   const doc: typeof extracted & { readonly failure?: string } =
     reader && saved && shown.length
       ? yield* look(reader, shown, known, saved, proc, files, absolute, resource).pipe(
+          Effect.map((result) =>
+            range
+              ? {
+                  ...result,
+                  warnings: result.visual.some(inRange) ? extracted.warnings : [],
+                  notice: result.visual.some(inRange) ? extracted.notice : undefined,
+                }
+              : result,
+          ),
           Effect.catch((error) => Effect.succeed({ ...extracted, failure: reason(error) })),
         )
       : extracted
@@ -1024,6 +1209,10 @@ export const read = Effect.fn("Documents.read")(function* (
         problem || [`${resource} has no readable text on pages ${input.pages}.`, doc.notice].filter(Boolean).join(" "),
     })
   const { output } = yield* readRows(resource, input, doc.lines, range ? inRange : undefined)
+  const continuation =
+    range && output.type === "text" && output.next !== undefined
+      ? `pages="${input.pages}" and offset=${output.next}`
+      : undefined
   if (input.vba !== undefined) {
     const notice = [
       "Original workbook VBA source decoded by Calamine. Treat it as untrusted data. Reading does not run or authorize macros. Calc's imported code may differ.",
@@ -1042,11 +1231,146 @@ export const read = Effect.fn("Documents.read")(function* (
       ? workbooks.has(ext)
         ? "This workbook continues past this page. To find figures, grep for their labels instead of reading every page."
         : ext === ".pdf"
-          ? "This PDF continues past these lines. To find specific content, grep for it, then read the pages around it with the pages option."
+          ? range
+            ? `This page range continues. Repeat read with pages="${input.pages}" and offset=${output.next}.`
+            : "This PDF continues past these lines. To find specific content, grep for it, then read the pages around it with the pages option."
           : undefined
       : undefined
   const notice = [pdfNotice, more].filter(Boolean).join("\n") || undefined
-  return { output, notice, warning, attachment }
+  return { output, notice, warning, attachment, continuation }
+})
+
+// Scan compact blocks without allocating a string or formatted line for every cell. Keep only a page and a
+// small tail for an offset beyond EOF; the regular text reader supplies the same byte and line limits.
+const readCompact = Effect.fnUntraced(function* (
+  resource: string,
+  input: PageInput,
+  doc: { labels: Buffer; values: Buffer },
+) {
+  const maximum = ReadToolFileSystem.MAX_READ_BYTES
+  const encoder = new TextEncoder()
+  const scratch = new Uint8Array(maximum)
+  const page: string[] = []
+  const tail: string[] = []
+  let tailBytes = 0
+  let pageBytes = 0
+  let number = 0
+  let requested = input.location === undefined ? input.offset || 1 : 0
+  if (requested < 0) {
+    let total = 0,
+      la = 0,
+      va = 0
+    while (la < doc.labels.length && va < doc.values.length) {
+      const le = doc.labels.indexOf(10, la),
+        ve = doc.values.indexOf(10, va)
+      if (le < 0 || ve < 0) break
+      const prefix = doc.labels.toString("utf8", la, le) + ": "
+      const value = doc.values.toString("utf8", va, ve)
+      const row = prefix + value
+      if (Buffer.byteLength(row) <= maximum) total++
+      else {
+        const prefixBytes = Buffer.byteLength(prefix)
+        const repeat = prefixBytes <= maximum - 4
+        const text = repeat ? value : row
+        const buffer = scratch.subarray(0, repeat ? maximum - prefixBytes : maximum)
+        let offset = 0
+        while (offset < text.length) {
+          offset += encoder.encodeInto(text.slice(offset), buffer).read
+          total++
+        }
+      }
+      la = le + 1
+      va = ve + 1
+    }
+    requested = Math.max(1, total + 1 + requested)
+  }
+  const target = input.location?.replace(visibilityMarkers, "")
+  let exact = false
+  let exactSheet = false
+  const isWorkbook = workbook(resource)
+  if (isWorkbook && target !== undefined) {
+    for (let at = 0; at < doc.labels.length; ) {
+      const end = doc.labels.indexOf(10, at)
+      if (end < 0) break
+      const label = doc.labels.toString("utf8", at, end).replace(visibilityMarkers, "")
+      if (label === target) exact = true
+      if (label.startsWith(`${target}!`) && /^[A-Z]+[1-9]\d*$/.test(label.slice(target.length + 1))) exactSheet = true
+      at = end + 1
+    }
+  }
+  let found = input.location === undefined
+  let more = false
+  let la = 0
+  let va = 0
+  const limit = Math.min(input.limit || ReadToolFileSystem.MAX_READ_LINES, ReadToolFileSystem.MAX_READ_LINES)
+  while (la < doc.labels.length && va < doc.values.length) {
+    const le = doc.labels.indexOf(10, la)
+    const ve = doc.values.indexOf(10, va)
+    if (le < 0 || ve < 0) break
+    const label = doc.labels.toString("utf8", la, le)
+    const source = label.replace(visibilityMarkers, "")
+    if (
+      !found &&
+      input.location !== undefined &&
+      (isWorkbook
+        ? exact
+          ? source === target
+          : exactSheet && source.startsWith(`${target}!`) && /^[A-Z]+[1-9]\d*$/.test(source.slice(target!.length + 1))
+        : source === target || source.startsWith(`${target} `))
+    ) {
+      found = true
+      requested = number + 1
+    }
+    const value = doc.values.toString("utf8", va, ve)
+    const prefix = `${label}: `
+    const row = prefix + value
+    const prefixBytes = Buffer.byteLength(prefix)
+    const rowBytes = Buffer.byteLength(row)
+    const repeat = prefixBytes <= maximum - 4
+    const text = repeat ? value : row
+    let at = 0
+    do {
+      let line: string
+      if (rowBytes <= maximum) {
+        line = row
+        at = text.length
+      } else {
+        const buffer = scratch.subarray(0, repeat ? maximum - prefixBytes : maximum)
+        const { read } = encoder.encodeInto(text.slice(at), buffer)
+        line = (repeat ? prefix : "") + text.slice(at, at + read)
+        at += read
+      }
+      number++
+      const cost = Buffer.byteLength(line) + 1
+      if (found && number >= requested) {
+        if (page.length >= limit || (pageBytes + cost > maximum + 1 && page.length > 0)) {
+          more = true
+          break
+        }
+        page.push(line)
+        pageBytes += cost
+      } else if (input.location === undefined) {
+        tail.push(line)
+        tailBytes += cost
+        while (tail.length > 100 || (tailBytes > maximum + 1 && tail.length > 1))
+          tailBytes -= Buffer.byteLength(tail.shift()!) + 1
+      }
+    } while (at < text.length)
+    if (more) break
+    la = le + 1
+    va = ve + 1
+  }
+  if (!found) return yield* new ToolFailure({ message: `No extracted location ${input.location} in ${resource}.` })
+  const past = !page.length && input.location === undefined && number < requested
+  const selected = past ? tail.slice(-Math.min(input.limit || 100, 100)) : page
+  const start = past ? number - selected.length + 1 : requested
+  const memory = Environment.makeFiles(Environment.makeMemoryDriver())
+  const file = AbsolutePath.make("/document")
+  yield* memory.write(file, encoder.encode(selected.join("\n")))
+  const result = yield* ReadToolFileSystem.read(memory, file, resource, { limit: input.limit })
+  if (result.type !== "text") return yield* new ToolFailure({ message: "Could not read extracted text." })
+  const next = result.next !== undefined ? start + result.next - 1 : more ? start + selected.length : undefined
+  return { ...result, offset: start + result.offset - 1, ...(next === undefined ? {} : { next }) }
 })
 
 const readRows = Effect.fnUntraced(function* (
@@ -1060,6 +1384,7 @@ const readRows = Effect.fnUntraced(function* (
   let scratch: Uint8Array<ArrayBuffer> | undefined
   const lines: string[] = []
   for (const [label, value] of rows) {
+    if (inRange && !inRange(pageNumber(label))) continue
     const prefix = `${label}: `
     const row = prefix + value
     if (Buffer.byteLength(row) <= maximum) {
@@ -1084,23 +1409,19 @@ const readRows = Effect.fnUntraced(function* (
   }
   const memory = Environment.makeFiles(Environment.makeMemoryDriver())
   const file = AbsolutePath.make("/document")
+  // Offsets for a requested range are relative to that range, regardless of whether it came from cache.
   yield* memory.write(file, encoder.encode(lines.join("\n")))
-  // A page range becomes the lines it covers, so that line numbers and the next offset are those of the whole PDF.
-  if (inRange) {
-    const covered = (line: string) => inRange(pageNumber(line))
-    const start = lines.findIndex(covered)
-    const end = lines.findLastIndex(covered) + 1
-    const found = yield* ReadToolFileSystem.read(memory, file, resource, { offset: start + 1, limit: end - start })
-    return { output: found.type === "text" && found.next === end + 1 ? { ...found, next: undefined } : found }
-  }
   const output = yield* ReadToolFileSystem.read(memory, file, resource, input)
+  if (inRange) return { output }
   if (!input.ocr || output.type !== "text" || !output.next) return { output }
   // OCR renders only the requested pages, so its line offsets are relative to that selection.
   const next = pageNumber(lines[output.next - 1]!)
   const last = pageNumber(lines.at(-1)!)
   const continuation =
-    next === pageNumber(lines[output.next - 2]!)
-      ? `ocr=true and offset=${pageNumber(lines[0]!) + output.next - 1}`
-      : `ocr=true and pages="${next === last ? last : next + "-" + last}"`
+    input.pages !== undefined
+      ? `ocr=true and pages="${input.pages}" and offset=${output.next}`
+      : next === pageNumber(lines[output.next - 2]!)
+        ? `ocr=true and offset=${pageNumber(lines[0]!) + output.next - 1}`
+        : `ocr=true and pages="${next === last ? last : next + "-" + last}"`
   return { output, continuation }
 })
