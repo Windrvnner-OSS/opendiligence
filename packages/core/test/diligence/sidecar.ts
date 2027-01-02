@@ -454,7 +454,9 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const checkSource = Effect.fnUntraced(function* (file: string, marker: string) {
       expect(JSON.stringify((yield* call("read", { path: file })).content)).toContain(marker)
       expect(JSON.stringify((yield* call("grep", { pattern: marker, fresh: true })).content)).toContain(marker)
-      expect(JSON.stringify((yield* call("glob", { pattern: "**/*.txt" })).content)).toContain(path.basename(file))
+      expect(JSON.stringify((yield* call("glob", { pattern: "**/*.txt", fresh: true })).content)).toContain(
+        path.basename(file),
+      )
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
@@ -1797,6 +1799,26 @@ it.live("a search saves the text of text files only on a slow drive, and finds t
       removals: saved.removals(project.id),
     })
     expect(yield* search("needle")).toMatchObject([{ entry: { path: path.normalize("Share/b.csv") }, line: 1 }])
+
+    const scope = yield* Diligence.current((yield* Database.Service).db, project.id, location.project.directory)
+    const listing = yield* Effect.promise((signal) => Diligence.list(scope, signal))
+    const info = yield* Effect.promise(() => fs.stat(at("b.csv"), { bigint: true }))
+    Inventory.record(scope, {
+      listing,
+      stamps: new Map([["Share/b.csv", Environment.stampOf(info)]]),
+      refreshedAt: Date.now(),
+    })
+    const copied = () =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", name: "grep", id: "grep", input: { pattern: "needle", include: "b.csv" } },
+      })
+    expect((yield* copied()).output).toMatchObject([{ entry: { path: path.normalize("Share/b.csv") } }])
+    yield* Effect.promise(() => fs.rename(at("b.csv"), at("b-away.csv")))
+    expect((yield* copied()).output).toMatchObject([{ entry: { path: path.normalize("Share/b.csv") } }])
+    yield* Effect.promise(() => fs.rename(at("b-away.csv"), at("b.csv")))
+    Inventory.remove(scope)
 
     // A changed file is read again, and a deleted one is not found.
     yield* Effect.promise(() => Bun.write(at("b.csv"), "changed clause"))

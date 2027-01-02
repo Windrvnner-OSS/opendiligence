@@ -1,6 +1,7 @@
 import { AppProcess } from "@opencode/util/process"
 import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
+import { Inventory } from "../../diligence/inventory.js"
 import { DealSearch } from "../../diligence/search.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
@@ -361,7 +362,16 @@ export const Plugin = {
         yield* Effect.forEach(
           documents,
           Effect.fnUntraced(function* (file) {
-            const from = { store: saved, deal: scope.projectId, removals: saved.removals(scope.projectId) }
+            const observed: { version?: string } = {}
+            const owner = Inventory.search(scope)
+            const from = {
+              store: saved,
+              deal: scope.projectId,
+              removals: saved.removals(scope.projectId),
+              observe: (version: string) => {
+                observed.version = version
+              },
+            }
             const version = stamps?.get(file)
             const canRead = ToolSearch.readable(
               access,
@@ -391,6 +401,15 @@ export const Plugin = {
             const current = prepared ? yield* canRead(file) : yield* unchanged(file)
             yield* advance(1)
             if (!current) return
+            if (
+              doc._tag === "Success" &&
+              doc.success?.values &&
+              observed.version &&
+              saved.removals(scope.projectId) === from.removals
+            ) {
+              const latest = yield* scoped(context.sessionID)
+              Inventory.credit(latest, owner, file, observed.version)
+            }
             if (doc._tag === "Failure") {
               notes.push({ kind: "unread", file, text: doc.failure.message.replace(`Unreviewed ${file}: `, "") })
               return

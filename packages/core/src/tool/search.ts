@@ -94,7 +94,7 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
   fresh = false,
 ) {
   // This positive glob overrides ignore rules for every file and directory in rg. Other patterns retain native matching.
-  const available = !fresh && input === "." ? Inventory.get(scope) : undefined
+  const available = !fresh && input === "." ? Inventory.search(scope) : undefined
   const snapshot =
     available && !available.listing.missing.length && !available.listing.unread.length ? available : undefined
   const key = JSON.stringify([pattern, hidden])
@@ -147,7 +147,7 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
         }
       }),
   })
-  if (snapshot && Inventory.get(scope) === snapshot && !listing.missing.length && !unread.size && !general.size) {
+  if (snapshot && Inventory.search(scope) === snapshot && !listing.missing.length && !unread.size && !general.size) {
     const saved = candidates.get(snapshot) ?? new Map()
     if (saved.size >= 32) saved.delete(saved.keys().next().value!)
     saved.set(key, { listing, entries: matches })
@@ -172,6 +172,6 @@ export const selected = Effect.fn("ToolSearch.selected")(function* (
     closed,
     general,
     archives,
-    stamps: snapshot && Inventory.get(scope) === snapshot && complete ? snapshot.stamps : undefined,
+    stamps: snapshot && Inventory.search(scope) === snapshot && complete ? snapshot.stamps : undefined,
   }
 })

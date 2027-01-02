@@ -167,6 +167,7 @@ export const Plugin = {
       )
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
+    let preparing: { scope: Diligence.Scope; snapshot: Inventory.Snapshot } | undefined
     const read = Effect.gen(function* () {
       if (stopped.has(deal)) return
       const generation = generations.get(deal) ?? 0
@@ -197,7 +198,19 @@ export const Plugin = {
       )
       const removals = store.removals(deal)
       yield* SameDeal.remember(scope, files.sort())
+      if (!valid()) return
+      const current = yield* Diligence.current(db, deal, scope.root)
+      if (
+        !valid() ||
+        current.revision !== scope.revision ||
+        JSON.stringify([current.folders.toSorted(), current.files.toSorted()]) !==
+          JSON.stringify([scope.folders.toSorted(), scope.files.toSorted()])
+      )
+        return
       const stamps = new Map<string, string>()
+      const snapshot = { listing, stamps, refreshedAt: startedAt }
+      preparing = { scope, snapshot }
+      Inventory.begin(scope, snapshot)
       const documents = files.filter(Documents.supports)
       const versions = previous
         ? yield* look((signal) =>
@@ -217,6 +230,15 @@ export const Plugin = {
           Effect.gen(function* () {
             const searchable = yield* Effect.gen(function* () {
               if (!valid() || store.removals(deal) !== removals) return false
+              const credited = stamps.get(file)
+              if (credited) {
+                const cached = yield* Documents.cached(
+                  { store, deal, removals },
+                  AbsolutePath.make(path.join(scope.root, file)),
+                  credited,
+                )
+                if (cached !== undefined) return cached
+              }
               const version = versions.get(file)
               if (version && version === previous?.stamps.get(file)) {
                 const cached = yield* Documents.cached(
@@ -273,6 +295,8 @@ export const Plugin = {
       Effect.ignoreCause({ log: "Warn", message: "Could not read the deal's documents ahead" }),
       Effect.ensuring(
         Effect.sync(() => {
+          if (preparing) Inventory.end(preparing.scope, preparing.snapshot)
+          preparing = undefined
           active.running = false
         }),
       ),
