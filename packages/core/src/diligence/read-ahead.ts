@@ -5,7 +5,7 @@ import path from "node:path"
 import { comparablePathKey } from "@opencode/util/path"
 import { Project } from "@opencode/schema/project"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Semaphore, Stream } from "effect"
+import { Clock, Effect, Queue, Semaphore, Stream } from "effect"
 import type { Event } from "@opencode/schema/event"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -16,6 +16,8 @@ import { AbsolutePath } from "../schema.js"
 import { inArchive } from "./archive.js"
 import { Documents } from "./documents.js"
 import { Inventory } from "./inventory.js"
+import { InventoryVersions } from "./inventory-versions.js"
+import { SessionEvent } from "../session/event.js"
 import { SameDeal } from "./same-deal.js"
 import { SavedText } from "./saved-text.js"
 import { Diligence } from "./scope.js"
@@ -24,6 +26,8 @@ import { Diligence } from "./scope.js"
 const turns = Semaphore.makeUnsafe(2)
 const passes = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>()
 const looks = new Map<string, { look: Promise<unknown> }>()
+const activity = new Map<string, { used: boolean; wake: Queue.Queue<void> }>()
+const hour = 60 * 60 * 1000
 
 // In-memory snapshots let a newly connected desktop see a pass already in progress.
 type PublishedProgress = Event.Data<typeof Project.Event.Preparation>
@@ -32,6 +36,15 @@ const progress = new Map<string, Map<symbol, Progress>>()
 const visible = new Map<string, PublishedProgress>()
 let sequence = 0
 export const snapshots = () => [...visible.values()]
+
+/** Requests another pass for an open local deal. A pass already running satisfies the request. */
+export function refresh(deal: string) {
+  const state = activity.get(deal)
+  if (!state) return false
+  const phase = visible.get(deal)?.phase
+  if (phase !== "listing" && phase !== "preparing") Queue.offerUnsafe(state.wake, undefined)
+  return true
+}
 
 /** Reads a deal's documents when it is opened or its selection changes, so that searches find their text saved. */
 export const Plugin = {
@@ -50,6 +63,8 @@ export const Plugin = {
 
     const pass = passes.get(deal) ?? Semaphore.makeUnsafe(1)
     passes.set(deal, pass)
+    const active = activity.get(deal) ?? { used: false, wake: yield* Queue.sliding<void>(1) }
+    activity.set(deal, active)
     const owner = Symbol()
     const instances = progress.get(deal) ?? new Map<symbol, Progress>()
     progress.set(deal, instances)
@@ -66,17 +81,19 @@ export const Plugin = {
       if ([...instances.keys()].at(-1) === owner) yield* publish(data)
     })
     const remove = Effect.fnUntraced(function* () {
-      const active = [...instances.keys()].at(-1) === owner
+      const wasActive = [...instances.keys()].at(-1) === owner
       instances.delete(owner)
       if (!instances.size) {
         progress.delete(deal)
         passes.delete(deal)
+        activity.delete(deal)
+        yield* Queue.shutdown(active.wake)
         void last.look.finally(() => {
           if (!progress.has(deal) && looks.get(deal) === last) looks.delete(deal)
         })
         Inventory.remove({ projectId: deal, root: location.project.directory })
       }
-      if (active) yield* publish([...instances.values()].at(-1) ?? closed)
+      if (wasActive) yield* publish([...instances.values()].at(-1) ?? closed)
     })
     yield* Effect.addFinalizer(remove)
 
@@ -108,12 +125,13 @@ export const Plugin = {
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
     const read = Effect.gen(function* () {
+      active.used = false
       yield* update({ projectID: deal, phase: "listing", total: 0, processed: 0, searchable: 0 })
       yield* clean
       const scope = yield* Diligence.current(db, deal, location.project.directory)
       const previous = Inventory.get(scope)
       Inventory.remove(scope)
-      const startedAt = Date.now()
+      const startedAt = yield* Clock.currentTimeMillis
       const listing = yield* look((signal) => Diligence.list(scope, signal))
       const files = listing.files
       if (!listing.missing.length && !listing.unread.length) {
@@ -133,18 +151,15 @@ export const Plugin = {
       yield* SameDeal.remember(scope, files.sort())
       const stamps = new Map<string, string>()
       const documents = files.filter(Documents.supports)
-      const metadata = previous
+      const versions = previous
         ? yield* look((signal) =>
-            Diligence.metadata(
+            InventoryVersions.read(
               scope,
-              signal,
               documents.filter((file) => previous.stamps.has(file)),
+              signal,
             ),
           )
-        : []
-      const versions = new Map(
-        metadata.flatMap(({ path, stat }) => (stat?.isFile() ? [[path, Environment.stampOf(stat)] as const] : [])),
-      )
+        : new Map<string, string>()
       const counts = { total: documents.length, processed: 0, searchable: 0 }
       yield* update({ projectID: deal, phase: "preparing", ...counts })
       let shown = 0
@@ -204,6 +219,36 @@ export const Plugin = {
       Effect.ignoreCause({ log: "Warn", message: "Could not read the deal's documents ahead" }),
     )
 
+    // A user message is deal activity. Synthetic work and an open but idle window do not schedule scans.
+    yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+      Stream.filter(({ data }) => data.item.type === "user"),
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          active.used = true
+          const scope = yield* Diligence.current(db, deal, location.project.directory)
+          const snapshot = Inventory.get(scope)
+          if (snapshot && (yield* Clock.currentTimeMillis) - snapshot.refreshedAt >= hour) {
+            active.used = false
+            yield* Queue.offer(active.wake, undefined)
+          }
+        }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* Effect.gen(function* () {
+      while (true) {
+        const scope = yield* Diligence.current(db, deal, location.project.directory)
+        const snapshot = Inventory.get(scope)
+        const wait = snapshot ? Math.max(1, snapshot.refreshedAt + hour - (yield* Clock.currentTimeMillis)) : hour
+        yield* Effect.sleep(wait)
+        const current = Inventory.get(scope)
+        if (active.used && current && (yield* Clock.currentTimeMillis) - current.refreshedAt >= hour) {
+          active.used = false
+          yield* Queue.offer(active.wake, undefined)
+        } else if (!active.used) yield* Effect.sleep(hour)
+      }
+    }).pipe(Effect.forkScoped({ startImmediately: true }))
+
     let observed = ""
     yield* bus.subscribe(Project.Event.Updated).pipe(
       Stream.filter(({ data }) => data.id === deal && !!data.selection),
@@ -216,6 +261,8 @@ export const Plugin = {
         observed = next
         return true
       }),
+      Stream.map(() => undefined),
+      Stream.merge(Stream.fromQueue(active.wake)),
       // Keep the sample watches after preparation until this selection changes or the deal closes.
       Stream.switchMap(() =>
         Stream.fromEffect(read.pipe(pass.withPermit)).pipe(Stream.concat(Stream.never), Stream.scoped),
