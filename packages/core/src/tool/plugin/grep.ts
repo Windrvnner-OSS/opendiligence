@@ -1,6 +1,7 @@
 import { AppProcess } from "@opencode/util/process"
 import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
+import { Inventory } from "../../diligence/inventory.js"
 import { DealSearch } from "../../diligence/search.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
@@ -18,12 +19,16 @@ import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { ToolOutput } from "../../tool-output.js"
-import { RelativePath } from "../../schema.js"
+import { AbsolutePath, RelativePath } from "../../schema.js"
 import { ToolSearch } from "../search.js"
 
 export const name = "grep"
 
 export const Input = Schema.Struct({
+  fresh: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Set true when the user asks for the latest or live files or contents; otherwise the prepared inventory may be used.",
+  }),
   pattern: FileSystem.GrepInput.fields.pattern
     .check(Schema.isMinLength(1, { message: "Pattern must not be empty" }))
     .annotate({
@@ -118,6 +123,7 @@ export const Plugin = {
       notes: DealSearch.Note[],
       general: Set<string>,
       files: RelativePath[],
+      stamps?: ReadonlyMap<string, string>,
     ) {
       if (!proc || !scoped || !saved) return []
       const onUnreadable = (files: readonly (string | undefined)[]) =>
@@ -305,7 +311,7 @@ export const Plugin = {
       })
 
       // A slow drive, such as a share over a VPN, would send its text files again for every search.
-      const plain = files.filter(Documents.plain)
+      const plain = files.filter((file) => Documents.plain(file) && !stamps?.has(file))
       const sample = new Set([0, 1, 2, 3, 4].map((part) => plain[Math.floor((part * plain.length) / 5)]))
       const sources = yield* Effect.forEach(
         [...sample].filter((file) => file !== undefined),
@@ -319,7 +325,8 @@ export const Plugin = {
       // Search a batch's text files before its documents, which can be slow to read.
       for (let i = 0; i < files.length; i += 64) {
         const batch = files.slice(i, i + 64)
-        const saves = (file: string) => Documents.supports(file) || (slow && Documents.plain(file))
+        const saves = (file: string) =>
+          Documents.supports(file) || (Documents.plain(file) && (slow || !!stamps?.has(file)))
         const documents = batch.filter(saves)
         const direct = batch.filter((file) => !documents.includes(file))
         yield* texts(yield* converted(yield* Effect.filter(direct, searchable, { concurrency: 16 })))
@@ -334,18 +341,57 @@ export const Plugin = {
         yield* Effect.forEach(
           documents,
           Effect.fnUntraced(function* (file) {
-            const from = { store: saved, deal: scope.projectId, removals: saved.removals(scope.projectId) }
-            const source = yield* check(file)
-            if (!source) return yield* advance(1)
-            const doc = yield* Effect.gen(function* () {
-              if (Documents.supports(file))
-                return yield* Documents.text(proc, source.environment.files, source.absolute, file, from)
-              const text = yield* Documents.copy(source.environment.files, source.absolute, from)
-              return text && { ...text, labels: undefined }
-            }).pipe(Effect.result)
-            const current = yield* unchanged(file)
+            const observed: { version?: string } = {}
+            const owner = Inventory.search(scope)
+            const from = {
+              store: saved,
+              deal: scope.projectId,
+              removals: saved.removals(scope.projectId),
+              observe: (version: string) => {
+                observed.version = version
+              },
+            }
+            const version = stamps?.get(file)
+            const canRead = ToolSearch.readable(
+              access,
+              permission,
+              yield* scoped(context.sessionID),
+              Permission.invocation(context),
+            )
+            const absolute = path.resolve(scope.root, file)
+            const lookup =
+              version && (yield* canRead(file))
+                ? Documents.plain(file)
+                  ? yield* Documents.preparedCopy(from, AbsolutePath.make(absolute), version).pipe(
+                      Effect.map(
+                        (copy) => copy && { _tag: "Success" as const, success: { ...copy, labels: undefined } },
+                      ),
+                    )
+                  : yield* Documents.prepared(from, AbsolutePath.make(absolute), file, version).pipe(Effect.result)
+                : undefined
+            const prepared = lookup && (lookup._tag === "Failure" || lookup.success !== undefined) ? lookup : undefined
+            const source = prepared ? undefined : yield* check(file)
+            if (!prepared && !source) return yield* advance(1)
+            const doc =
+              prepared ??
+              (yield* Effect.gen(function* () {
+                if (Documents.supports(file))
+                  return yield* Documents.text(proc, source!.environment.files, source!.absolute, file, from)
+                const text = yield* Documents.copy(source!.environment.files, source!.absolute, from)
+                return text && { ...text, labels: undefined }
+              }).pipe(Effect.result))
+            const current = prepared ? yield* canRead(file) : yield* unchanged(file)
             yield* advance(1)
             if (!current) return
+            if (
+              doc._tag === "Success" &&
+              doc.success?.values &&
+              observed.version &&
+              saved.removals(scope.projectId) === from.removals
+            ) {
+              const latest = yield* scoped(context.sessionID)
+              Inventory.credit(latest, owner, file, observed.version)
+            }
             if (doc._tag === "Failure") {
               notes.push({ kind: "unread", file, text: doc.failure.message.replace(`Unreviewed ${file}: `, "") })
               return
@@ -424,6 +470,7 @@ export const Plugin = {
                   input.path ?? ".",
                   input.include ?? "**/*",
                   true,
+                  input.fresh,
                 )
                 const { general, archives } = selection
                 const notes: DealSearch.Note[] = [
@@ -437,6 +484,7 @@ export const Plugin = {
                   notes,
                   general,
                   selection.entries.map((item) => item.path).sort(),
+                  "stamps" in selection ? selection.stamps : undefined,
                 )
                 const visible = yield* Effect.filter(notes, (note) => canRead(note.file))
                 if (visible.length !== notes.length) general.add(ToolSearch.unpermitted)

@@ -19,6 +19,10 @@ import { Permission } from "../../permission.js"
 export const name = "glob"
 
 export const Input = Schema.Struct({
+  fresh: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Set true when the user asks for the latest or live files or contents; otherwise the prepared inventory may be used.",
+  }),
   pattern: FileSystem.GlobInput.fields.pattern.annotate({ description: "Glob pattern to match files against" }),
   path: Schema.optionalKey(RelativePath).annotate({
     description: "Directory to search. Defaults to the current working directory.",
@@ -99,6 +103,7 @@ export const Plugin = {
                   searchPath,
                   input.pattern,
                   input.hidden ?? false,
+                  input.fresh,
                 )
                 const current = yield* scoped(context.sessionID)
                 if (current.revision !== latest.revision || current.root !== latest.root) return yield* Effect.interrupt

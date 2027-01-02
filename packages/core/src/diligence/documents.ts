@@ -594,6 +594,16 @@ export const prepared = Effect.fn("Documents.prepared")(function* (
   )
 })
 
+/** Look up a saved plain-text copy without accessing the source. */
+export const preparedCopy = Effect.fn("Documents.preparedCopy")(function* (
+  saved: Saved,
+  absolute: AbsolutePath,
+  version: string,
+) {
+  const found = yield* saved.store.get(absolute, [`${VERSION}:${version}`])
+  return found && { values: found.values, warnings: found.warnings }
+})
+
 /** Reads a document in the background so that a later search finds its text saved. */
 export const save = Effect.fn("Documents.save")(function* (
   proc: AppProcess.Interface,
@@ -653,6 +663,7 @@ export const copy = Effect.fn("Documents.copy")(
   function* (files: Environment.Files, absolute: AbsolutePath, saved: Saved) {
     const removals = saved.removals ?? saved.store.removals(saved.deal)
     const info = yield* files.stat(absolute)
+    saved.observe?.(Environment.versionOf(info))
     if (info.size > copyLimit) return
     return yield* Effect.gen(function* () {
       const stamp = stamps(info, 0).always
@@ -821,6 +832,7 @@ export const text = Effect.fn("Documents.text")(function* (
     const day = Math.floor(yield* localSerial)
     const keeping = numbers === "display" ? saved : undefined
     const info = yield* files.stat(absolute)
+    saved?.observe?.(Environment.versionOf(info))
     const stamp = stamps(info, day)
     const found = keeping && (yield* keeping.store.get(absolute, [stamp.always, stamp.today]))
     const existing = caches.get(files)

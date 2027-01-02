@@ -147,6 +147,7 @@ export const review = Effect.fn("WorkbookTools.review")(function* (
   if (!pattern || number !== 1) return { working, evidence: undefined }
   const { content, metadata } = yield* tools.call("grep", {
     pattern,
+    fresh: true,
     ...(include && { include }),
     caseSensitive: false,
     limit: 12,
