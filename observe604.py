@@ -37,8 +37,12 @@ def resolver(tmp):
         """
 fn main() {
     let a: Vec<_> = std::env::args().collect();
-    match classify(&a[2], "", &a[1], "") {
-        Link::Inside{path,..} => println!("inside|{path}"),
+    match classify(&a[2], a.get(3).map(String::as_str).unwrap_or(""), &a[1], "") {
+        Link::Inside{path,heading,lines} => {
+            if a[2].ends_with("#page=1") { assert_eq!(heading.as_deref(),Some("page=1")); }
+            if a[2].ends_with("#L5") { assert_eq!(lines, Some((5,5))); }
+            println!("inside|{path}")
+        },
         Link::Outside{path,..} => println!("outside|{path}"),
         x => panic!("{x:?}"),
     }
@@ -51,6 +55,7 @@ fn main() {
 
 probe = """
         const names604 = ["Sample File.pdf", "Slides.pptx"]
+        const viewerFiles = yield* FileSystem.Service
         const deals604 = yield* SameDeal.make
         const opened604 = yield* deals604.open(AbsolutePath.make(process.env.OD_ROOT!))
         const root604 = opened604.directory
@@ -83,15 +88,32 @@ probe = """
           const viewer604 = path.resolve(root604,path604)
           const exists604 = yield* Effect.promise(()=>fs604.stat(viewer604).then(s=>s.isFile(),()=>false))
           console.log("OBS target", JSON.stringify({name, viewer604, exists604}))
+          expect(kind).toBe("inside")
+          expect(path604).toBe(name)
+          const payload = yield* viewerFiles.read({path:path604})
+          const chunks = yield* Stream.runCollect(payload.stream())
+          const streamed = Buffer.concat(Array.from(chunks))
+          const original = yield* Effect.promise(()=>fs604.readFile(viewer604))
+          expect(streamed.equals(original)).toBeTrue()
+          console.log("OBS viewer service",name,streamed.length,"bytes identical")
           const direct = yield* check604(chat604.id, {file:name})
           const resolved = yield* check604(chat604.id, {file:path604})
           const page = pdf ? {
             directPage: (yield* check604(chat604.id,{file:name,location:"Page 1"})).status,
             resolvedPage: (yield* check604(chat604.id,{file:path604,location:"Page 1"})).status,
           } : {}
+          expect(resolved.status).toBe("available")
+          if (pdf) {
+            expect(page.resolvedPage).toBe("available")
+            expect((yield* check604(chat604.id, {file:path604,location:"Page 9999"})).status).toBe("stale")
+          }
           console.log("OBS file",JSON.stringify({href,kind,target:path604,...access604,direct:direct.status,resolved:resolved.status,...page}))
         }
-        console.log("OBS unselected", (yield* check604(chat604.id, {file:"Other.pdf"})).status)
+        expect((yield* check604(chat604.id, {file:"Other.pdf"})).status).toBe("unavailable")
+        yield* projects.update({projectID: active604.id, selection: {files:["Slides.pptx"],folders:[]}})
+        expect((yield* check604(chat604.id,{file:"Sample File.pdf",location:"Page 1"})).status).toBe("unavailable")
+        expect((yield* check604(chat604.id,{file:"Slides.pptx"})).status).toBe("available")
+        console.log("OBS unselected and revoked files unavailable, missing PDF page stale, selected deck still available")
         return
 """
 
@@ -114,8 +136,15 @@ def run(tmp, exe, mode, directory, fixture):
 with tempfile.TemporaryDirectory() as temp:
     tmp = Path(temp)
     exe = resolver(tmp)
-    for example in ["C:/Deals/Atlas", "//server/share/Atlas", "Z:/Atlas"]:
-        subprocess.run([exe,example,"Sample%20File.pdf#page=1"],check=True)
+    project = "//server/share/Atlas"
+    for example in ["C:/Deals/Atlas", project, "Z:/Atlas", "/home/deal", "//server/share", r"\\server\share\Atlas"]:
+        for link,base in [("Sample%20File.pdf#page=1",""),("Reports/../Sample%20File.pdf",""),("../Sample%20File.pdf#L5","Reports")]:
+            out = subprocess.check_output([exe,example,link,base],text=True).strip()
+            assert out == "inside|Sample File.pdf", (example,link,out)
+    for example, link in [(project,"../Other.pdf"),(project,"%2e%2e%5cOther.pdf"),(project,"//elsewhere/share/Other.pdf"),(project,"file://elsewhere/share/Other.pdf"),(project,"C:/Other.pdf"),("//?/UNC/server/share","Other.pdf"),("//./share","Other.pdf")]:
+        out = subprocess.check_output([exe,example,link],text=True).strip()
+        assert out.startswith("outside|"), (example,link,out)
+    print("OBS 18 inside path and fragment checks, 7 outside path checks passed")
     root = Path(sys.argv[1]) if len(sys.argv)>1 else tmp / "deal"
     root.mkdir(exist_ok=True)
     for source,target in [("pdf/plain.pdf","Sample File.pdf"),("office/deck.pptx","Slides.pptx"),("pdf/plain.pdf","Other.pdf")]:
@@ -124,11 +153,12 @@ with tempfile.TemporaryDirectory() as temp:
     anchor = '        const empty = yield* sessions.create({ location, model, title: "Empty" })'
     assert src.count(anchor)==1
     src = src.replace(anchor,probe+anchor).replace('path.join(path.dirname(file), "Atlas")','dir604')
-    src = src.replace("      KV.node,", "      Global.node, FileAccess.node, Permission.node, AppProcess.node, KV.node,")
+    src = src.replace("      KV.node,", "      FileSystem.node, Global.node, FileAccess.node, Permission.node, AppProcess.node, KV.node,")
     fixture = core/"test/diligence/observe604.ts"
     assert not fixture.exists()
     try:
         fixture.write_text('''
+import { FileSystem } from "@opencode/core/filesystem"
 import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Citation } from "@opencode/core/diligence/citation"
 import { FileAccess } from "@opencode/core/file-access"

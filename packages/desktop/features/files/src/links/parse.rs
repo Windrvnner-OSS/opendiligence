@@ -77,6 +77,22 @@ fn parse_range(s: &str) -> Option<(u32, u32)> {
     Some((a, b.parse::<u32>().ok()?.max(a)))
 }
 
+/// Collapse only the relative part of a link in a UNC project. Collapsing the joined path
+/// loses the second leading slash and lets `..` consume the share or server.
+pub(super) fn unc_relative(dir: &str, rel: &str) -> Option<String> {
+    let mut root = dir.strip_prefix("//")?.split('/');
+    for part in [root.next()?, root.next()?] {
+        if matches!(part, "" | "." | ".." | "?" | "??") {
+            return None;
+        }
+    }
+    let path = collapse(&rel.replace('\\', "/"));
+    if path.is_empty() || path == ".." || path.starts_with("../") || is_absolute(&path) {
+        return None;
+    }
+    Some(path)
+}
+
 /// `a/./b/../c` → `a/c`; leading `..` stay on a relative path and drop at `/` (or a drive root
 /// `C:/`). Root paths keep their trailing `/`.
 pub(super) fn collapse(path: &str) -> String {
