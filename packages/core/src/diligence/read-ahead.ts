@@ -77,7 +77,7 @@ export function reopen(deal: string) {
 export function refresh(deal: string) {
   const state = activity.get(deal)
   if (!state || stopped.has(deal)) return false
-  if (!state.running) Queue.offerUnsafe(state.wake, undefined)
+  if (!state.running || visible.get(deal)?.phase === "finished") Queue.offerUnsafe(state.wake, undefined)
   return true
 }
 

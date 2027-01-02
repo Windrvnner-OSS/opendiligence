@@ -280,6 +280,7 @@ const models = [
   },
   { pattern: "financial models retain separate working copies", skip: !calc },
   { pattern: "manual refresh prepares changed documents", skip: false },
+  { pattern: "closing a deal stops an in-flight preparation", skip: false },
 ]
 
 async function sidecar(pattern: string) {

@@ -94,6 +94,8 @@ const withoutFiles = [
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
 const release = Deferred.makeUnsafe<void>()
+const heldPreparation = Deferred.makeUnsafe<void>()
+const releasePreparation = Deferred.makeUnsafe<void>()
 // The files that have saved text. Other suites leave their text database in the same folder.
 const savedFiles = (data: string) => {
   const db = new SQLite(path.join(data, `opendiligence-text-${Installation.current()!.id}.db`), { readonly: true })
@@ -154,6 +156,11 @@ const it = testEffect(
               Effect.tap(() =>
                 path.basename(file) === "held.txt"
                   ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                  : Effect.void,
+              ),
+              Effect.tap(() =>
+                path.basename(file) === "held-refresh.pdf"
+                  ? Deferred.succeed(heldPreparation, undefined).pipe(Effect.andThen(Deferred.await(releasePreparation)))
                   : Effect.void,
               ),
               Effect.tap(({ bytes }) =>
@@ -1651,6 +1658,45 @@ it.live("manual refresh prepares changed documents and selection removal clears 
     const removed = yield* Diligence.current(db, project.id, location.directory)
     expect(Inventory.get(removed)?.listing.files ?? []).toEqual([])
     expect(yield* Documents.cached({ store, deal: project.id }, AbsolutePath.make(file), next!)).toBeUndefined()
+  }),
+)
+
+it.live("closing a deal stops an in-flight preparation from saving its text", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const location = yield* Location.Service
+    const store = yield* SavedText.Service
+    const bus = yield* Bus.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const folder = path.join(location.directory, "HeldRefresh")
+    const file = path.join(folder, "held-refresh.pdf")
+    yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+    yield* Effect.promise(() => fs.copyFile(new URL("../fixtures/pdf/plain.pdf", import.meta.url), file))
+    const version = Environment.stampOf(yield* Effect.promise(() => fs.stat(file, { bigint: true })))
+    const closed = yield* Deferred.make<void>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id && data.phase === "closed"),
+      Stream.runForEach(() => Deferred.succeed(closed, undefined)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* projects.update({ projectID: project.id, selection: { folders: ["HeldRefresh"], files: [] } })
+    yield* Deferred.await(heldPreparation).pipe(Effect.timeout("15 seconds"))
+    yield* ReadAhead.deactivate(project.id)
+    yield* store.remove(project.id)
+    yield* Deferred.succeed(releasePreparation, undefined)
+    yield* Deferred.await(closed).pipe(Effect.timeout("15 seconds"))
+    expect(ReadAhead.refresh(project.id)).toBe(false)
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    const settled = yield* Deferred.make<void>()
+    yield* bus.subscribe(Event.Preparation).pipe(
+      Stream.filter(({ data }) => data.projectID === project.id && data.phase === "closed"),
+      Stream.runForEach(() => Deferred.succeed(settled, undefined)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    ReadAhead.reopen(project.id)
+    yield* Deferred.await(settled).pipe(Effect.timeout("15 seconds"))
+    expect(yield* Documents.cached({ store, deal: project.id }, AbsolutePath.make(file), version)).toBeUndefined()
   }),
 )
 
